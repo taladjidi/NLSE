@@ -165,6 +165,13 @@ def test_the_optical_intensity_panel_is_drawn_in_w_per_cm2():
     np.testing.assert_allclose(panel, W_PER_CM2, rtol=PANEL_RTOL)
 
 
+def test_the_fourier_panel_is_labelled_as_an_amplitude():
+    """The panel draws |FFT(A)|, which is not an intensity."""
+    _, _, labels = draw(nlse(), 1)
+    # Three panels, then their three colorbars.
+    assert labels[5] == "Amplitude (a.u.)"
+
+
 def test_a_figure_is_shown_where_it_can_be(monkeypatch):
     """The guard must skip only the backends that cannot show anything."""
     from NLSE.solvers import nlse as nlse_module

@@ -109,29 +109,20 @@ class CNLSE_1d(LineGrid, CNLSE):
             z (float): Propagation distance in m.
         """
         A_plot = self._to_plot_array(A_plot, 2)
-        A_1_plot = A_plot[0]
-        A_2_plot = A_plot[1]
         fig, ax = plt.subplots(2, 2, layout="constrained", figsize=(10, 10))
         fig.suptitle(rf"Field at $z$ = {z:.2e} m")
         # plot amplitudes and phases
-        ax[0, 0].plot(
-            self.X * MM_PER_M, self._plot_density_scale * np.abs(A_1_plot) ** 2
-        )
-        ax[0, 0].set_title(r"$|\psi_1|^2$")
-        ax[0, 0].set_xlabel("x in mm")
-        ax[0, 0].set_ylabel(r"Intensity $\frac{\epsilon_0 c}{2}|\psi_1|^2$ in W/cm$^2$")
-        ax[0, 1].plot(self.X * MM_PER_M, np.unwrap(np.angle(A_1_plot)))
-        ax[0, 1].set_title(r"$\mathrm{arg}(\psi_1)$")
-        ax[0, 1].set_xlabel("x in mm")
-        ax[0, 1].set_ylabel(r"Phase in rad")
-        ax[1, 0].plot(
-            self.X * MM_PER_M, self._plot_density_scale * np.abs(A_2_plot) ** 2
-        )
-        ax[1, 0].set_title(r"$|\psi_2|^2$")
-        ax[1, 0].set_xlabel("x in mm")
-        ax[1, 0].set_ylabel(r"Intensity $\frac{\epsilon_0 c}{2}|\psi_2|^2$ in W/cm$^2$")
-        ax[1, 1].plot(self.X * MM_PER_M, np.unwrap(np.angle(A_2_plot)))
-        ax[1, 1].set_title(r"$\mathrm{arg}(\psi_2)$")
-        ax[1, 1].set_xlabel("x in mm")
-        ax[1, 1].set_ylabel(r"Phase in rad")
+        for row, name in enumerate((r"\psi_1", r"\psi_2")):
+            ax[row, 0].plot(
+                self.X * MM_PER_M, self._plot_density_scale * np.abs(A_plot[row]) ** 2
+            )
+            ax[row, 0].set_title(rf"$|{name}|^2$")
+            ax[row, 0].set_ylabel(
+                rf"Intensity $\frac{{\epsilon_0 c}}{{2}}|{name}|^2$ in W/cm$^2$"
+            )
+            ax[row, 1].plot(self.X * MM_PER_M, np.unwrap(np.angle(A_plot[row])))
+            ax[row, 1].set_title(rf"$\mathrm{{arg}}({name})$")
+            ax[row, 1].set_ylabel(r"Phase in rad")
+        for a in ax.flat:
+            a.set_xlabel("x in mm")
         show_if_possible()

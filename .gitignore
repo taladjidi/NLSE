@@ -7,7 +7,6 @@ __pycache__/
 .DS_Store
 build/*
 NLSE.egg-info/*
-img/inheritance_graph.svg
 docs/_build/
 docs/api/generated/
 docs/auto_examples/
@@ -20,9 +19,6 @@ examples/output/
 
 .git-session-note.txt
 
-# Metal backend (work in progress, not included in main branch)
-NLSE/kernels/metal/
-NLSE/kernels/metal_native/
 .coverage
 .ruff_cache/
 .pytest_cache/

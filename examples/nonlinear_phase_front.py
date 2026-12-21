@@ -225,6 +225,28 @@ def power_along(field_z, powers):
     return np.interp(CURVE_Z, [0.0, *field_z, L_CELL], [1.0, *powers])
 
 
+def vapour(temperature_c, detuning, waist_mm):
+    """Return the vapour's pumping table and its transport.
+
+    Args:
+        temperature_c (float): The vapour's temperature in C.
+        detuning (float): Hz from F = 2 to F' = 3 of the D2 line.
+        waist_mm (float): The Gaussian's 1/e^2 radius in mm, which sets the
+            table's top intensity.
+
+    Returns:
+        tuple: The pumping table and the transport in the cell.
+    """
+    top = TOP_MARGIN * PEAK_OVER_MEAN * POWER / (np.pi * (waist_mm / MM) ** 2)
+    table = build_pumping_table(temperature_c + KELVIN, detuning, intensity_max=top)
+    transport = default_transport(
+        table,
+        CELL_RADIUS,
+        velocity_changing_cross_section=VELOCITY_CHANGING_CROSS_SECTION,
+    )
+    return table, transport
+
+
 def solve(power, waist_mm, temperature_c, detuning, nodes):
     """Return the run's five numbers, its phase and its power along the cell.
 
@@ -244,13 +266,7 @@ def solve(power, waist_mm, temperature_c, detuning, nodes):
         on ``CURVE_POINTS`` positions along the cell, in rad. Third the power
         over the entrance's on the same positions.
     """
-    top = TOP_MARGIN * PEAK_OVER_MEAN * POWER / (np.pi * (waist_mm / MM) ** 2)
-    table = build_pumping_table(temperature_c + KELVIN, detuning, intensity_max=top)
-    transport = default_transport(
-        table,
-        CELL_RADIUS,
-        velocity_changing_cross_section=VELOCITY_CHANGING_CROSS_SECTION,
-    )
+    table, transport = vapour(temperature_c, detuning, waist_mm)
     simu = NLSE_radial(
         alpha=0, power=power, window=WINDOW_OVER_REACH * REACH, n2=0, V=None,
         L=L_CELL, NX=nodes, wvl=table.wavelength,
@@ -603,13 +619,7 @@ def pair_run(temperature_c, detuning):
         fraction of the power and the largest on the window's border, over
         both runs' fields; ``"transport_length"`` in m.
     """
-    top = TOP_MARGIN * PEAK_OVER_MEAN * POWER / (np.pi * (PAIR_WAIST / MM) ** 2)
-    table = build_pumping_table(temperature_c + KELVIN, detuning, intensity_max=top)
-    transport = default_transport(
-        table,
-        CELL_RADIUS,
-        velocity_changing_cross_section=VELOCITY_CHANGING_CROSS_SECTION,
-    )
+    table, transport = vapour(temperature_c, detuning, PAIR_WAIST)
     began = time.perf_counter()
     runs = []
     for done, charges in enumerate(PAIR_RUNS, 1):

@@ -13,7 +13,6 @@ of 0 is one unbatched grid. One JSON line per cell, after one of configuration.
 """
 
 import argparse
-import contextlib
 import json
 import platform
 import sys
@@ -24,10 +23,16 @@ import cupy as cp
 import numpy as np
 from NLSE import CNLSE, NLSE, Splitting
 from NLSE.backends import cupy_backend, get_backend
-from profile_backends import WAIST, check_step_kept, interleave, step_slope
+from profile_backends import (
+    N2,
+    POWER,
+    WAIST,
+    callbacks,
+    check_step_kept,
+    interleave,
+    step_slope,
+)
 
-POWER = 1.05  # W
-N2 = -1.6e-9  # m^2/W
 ALPHA = 0.5  # 1/m, the first member's intensity loss
 DELTA_Z = 3e-6  # m, under the split-step limit at 4096^2 (3.87e-6, NLSE warns)
 SPREAD = 0.5  # the members' n2 and alpha run from 1 to 1 + SPREAD times these
@@ -108,18 +113,6 @@ def per_step(cls: type, n: int, batch: int, splitting: Splitting, swept: bool, t
     del simu, E
     cp.get_default_memory_pool().free_all_blocks()
     return cost
-
-
-def refuse_callback(plan, symbol: str) -> bool:
-    """Stand for a cuFFT that takes no store callback."""
-    return False
-
-
-def callbacks(enabled: bool):
-    """Return a context in which cuFFT plans take their store callbacks, or not."""
-    if enabled:
-        return contextlib.nullcontext()
-    return mock.patch.object(cupy_backend._CuFFTPlan, "_callback_plan", refuse_callback)
 
 
 def cell(cls: type, n: int, batch: int, splitting: Splitting, args) -> dict:

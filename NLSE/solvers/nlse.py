@@ -1961,7 +1961,7 @@ class NLSE(StepSize):
             ext_fourier,
             "Fourier space",
             (r"$k_x$ (mm$^{-1}$)", r"$k_y$ (mm$^{-1}$)"),
-            "Intensity (a.u.)",
+            "Amplitude (a.u.)",
             cmap="nipy_spectral",
         )
         show_if_possible()

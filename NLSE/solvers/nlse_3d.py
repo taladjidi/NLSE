@@ -211,7 +211,7 @@ class NLSE_3d(NLSE):
             ext_real,
             r"Intensity in $xy$ plane at $t$=0",
             XY_MM_LABELS,
-            r"Intensity (W/cm$^2$)",
+            self._plot_density_label,
         )
         plot_panel(
             fig,
@@ -230,7 +230,7 @@ class NLSE_3d(NLSE):
             ext_time,
             r"Intensity in $xt$ plane at $y$=0",
             time_labels,
-            r"Intensity (W/cm$^2$)",
+            self._plot_density_label,
             aspect="auto",
         )
         plot_panel(
