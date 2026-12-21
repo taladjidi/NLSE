@@ -757,8 +757,8 @@ class NLSE(StepSize):
 
         Args:
             E_in (np.ndarray or mx.array): Input field. With normalize=True
-                (the default) only its shape matters, as it is rescaled to the
-                solver's power; with normalize=False it is the field in V/m
+                (the default) only its profile and phase matter: it is rescaled to
+                the solver's power; with normalize=False it is the field in V/m
                 (GPE: its density amplitude). An MLX array only on the MLX
                 backend.
             z (float): Propagation distance in m, not negative.

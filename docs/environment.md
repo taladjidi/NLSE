@@ -34,7 +34,7 @@ created when first needed.
 | `cpu_kernels.lock` | The process measuring `cpu_kernels.json` | While it measures |
 | `cuda_tuning.json` | The CUDA fused-axis passes' points per thread and column tile, per device and grid | By the first CUPY run on a grid the passes serve |
 | `cuda_tuning.lock` | The process measuring `cuda_tuning.json` | While it measures |
-| `metal_tuning.json` | The Metal step's VkFFT settings per grid, and which matrix product steps NLSE_radial | By the first run of the native Metal step on a grid |
+| `metal_tuning.json` | The Metal step's VkFFT settings per grid, and which matrix product steps NLSE_radial | By the first run of the native Metal step on a grid, or the first `NLSE_radial` run on MLX |
 | `metal_tuning.lock` | The process measuring `metal_tuning.json` | While it measures |
 | `fftw_wisdom/` | FFTW's wisdom: one file per FFTW version, dtype, thread count and machine, and per row length for the blocked step's row plans | By the first CPU transform of a grid on a machine, at `FFTW_MEASURE` |
 | `fftw_wisdom/*.lock` | The process planning a grid's 2D transform | While it plans |

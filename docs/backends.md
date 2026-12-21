@@ -32,8 +32,9 @@ too.
 Every backend cuts a run into calls of about 0.1 s, so Ctrl-C stops it between
 two calls. With a callback a call is one step, unless every callback says how
 many it can skip ([`steps_ahead`](callbacks.md#skipping-steps-steps_ahead)).
-With an excitation the run calls itself, as a `DDGPE` run's own, or
-`laser_excitation` beside another callback, a call is one step.
+With an excitation the run calls itself, a call is one step: a custom one, or
+`DDGPE`'s `laser_excitation` beside another callback or with time profiles that
+are not 1D NumPy arrays.
 
 ## NLSE_radial's transform
 
