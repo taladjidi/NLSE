@@ -69,7 +69,6 @@ class MLXBackend(Backend):
     """
 
     has_linear_step = True
-    normalizes_on_host = True
     has_fused_split_step = True
     broadcasts_parameters_natively = True
     takes_nonlocal_segments = True

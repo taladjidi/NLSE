@@ -374,11 +374,6 @@ class Backend(ABC):
     # matrix. Where False NLSE_radial steps on a HostStepper.
     takes_hankel_segments = False
 
-    # The field is normalized on the host: the reduction is done in numpy and
-    # the result sent back. For backends whose array type cannot do the
-    # reduction in place, or does it more slowly than the round trip costs.
-    normalizes_on_host = False
-
     def __init__(self) -> None:
         """Start with no FFT plan cached: ``build_fft`` adds them."""
         self._fft_plans: dict = {}
@@ -687,6 +682,19 @@ class Backend(ABC):
         if hasattr(array, "copy"):
             return array.copy()
         return self.from_numpy(np.asarray(self.to_numpy(array)).copy())
+
+    def scaled_field(self, array: Any, factors: np.ndarray) -> Any:
+        """Return ``factors * array`` as a new array of the array's width.
+
+        Args:
+            array (Any): Row-major field, ``(*lead, *grid)``, on this backend.
+            factors (np.ndarray): Host array of the field's real width,
+                ``(*lead, 1, ...)``: one factor per grid.
+
+        Returns:
+            Any: The scaled field.
+        """
+        return array * self.from_numpy(factors)
 
     @abstractmethod
     def broadcast_field(self, array: Any, batch: tuple, grid_rank: int) -> Any:

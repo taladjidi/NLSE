@@ -89,7 +89,6 @@ class OpenCLBackend(Backend):
     """
 
     has_linear_step = True
-    normalizes_on_host = True
     supports_unnormalized_ifft = True
     has_fused_split_step = True
     has_fused_rk4_stage = True
@@ -172,6 +171,15 @@ class OpenCLBackend(Backend):
         for member, source in enumerate(sources):
             out[member] = rows[int(source)]
         return out.reshape(*batch, *grid)
+
+    def scaled_field(self, array: Any, factors: np.ndarray) -> Any:
+        """Return ``factors * array``: a copy, each grid scaled in place."""
+        scaled = self.copy_field(array)
+        rows = scaled.reshape(factors.size, -1)
+        for member, factor in enumerate(factors.ravel()):
+            row = rows[member]
+            row *= factor
+        return scaled
 
     def take_component(self, A: Any, component: int, grid_rank: int) -> Any:
         """Copy one component of a coupled field into a contiguous array.

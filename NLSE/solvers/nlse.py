@@ -2838,78 +2838,57 @@ class NLSE(StepSize):
             tuple[np.ndarray, np.ndarray]: The output field array ``A`` and
             its modulus squared ``A_sq``.
         """
-        # Allocate arrays on the backend
-        A = self._backend.allocate_field(E_in.shape, E_in.dtype)
-        A_sq = self._backend.allocate_real_field(E_in.shape, E_in.real.dtype)
-        E_in = self._backend.from_numpy(E_in)
-
-        if normalize:
-            arr = self._power_density(E_in)
-            if self._backend.normalizes_on_host:
-                A = self._backend.from_numpy(
-                    self._normalized_on_host(
-                        self._backend.to_numpy(E_in), self._backend.to_numpy(arr)
-                    )
-                )
-            else:
-                integral = np.sum(arr, axis=self._last_axes)
-                integral = integral * self._norm_constant
-                target = self._norm_target(integral.ndim)
-                if getattr(target, "ndim", 0) > 0:
-                    # One target per component: an array operand has to be on
-                    # the same device as the integral it divides.
-                    target = self._backend.from_numpy(
-                        np.asarray(target, dtype=integral.dtype)
-                    )
-                E_00 = self._normalization_factor(target, integral)
-                np.multiply(E_00.T, E_in.T, out=A.T)
+        if isinstance(E_in, np.ndarray):
+            # Row-major on the device too: cupy would keep a Fortran order.
+            E_in = np.ascontiguousarray(E_in)
+        field = self._backend.from_numpy(E_in)
+        on_device = self._backend.is_device_backend
+        given_on_device = on_device and not isinstance(E_in, np.ndarray)
+        # A transfer already made the run's own copy, and scaled_field makes one.
+        if given_on_device or not (on_device or normalize):
+            A = self._backend.allocate_field(E_in.shape, E_in.dtype)
+            A[:] = field
         else:
-            A[:] = E_in
+            A = field
+        if normalize:
+            A = self._backend.scaled_field(A, self._normalization_factors(A))
+        A_sq = self._backend.allocate_real_field(E_in.shape, E_in.real.dtype)
         return A, A_sq
 
-    def _power_density(self, E_in: Any) -> Any:
-        """Return a field's power per pixel over ``c epsilon_0 / 2``, where it is.
+    def _field_sums(self, A: Any, members: int) -> np.ndarray:
+        """Return ``sum |A|^2`` of each member, reduced where the field is, in float64.
 
-        Args:
-            E_in (Any): The field, ``(*batch, *grid)``, on the host or the backend.
-
-        Returns:
-            Any: ``|E_in|^2`` times the pixel's area, at the field's real width.
-        """
-        # The contiguous formula: abs() ** 2 would take a square root first.
-        return (E_in * E_in.conj()).real * self._norm_grid_factor
-
-    def _field_norm(self, A: Any) -> float:
-        """Return ``sum |A|^2`` over the field, reduced where it is, in float64.
-
-        The ``norm`` callback's value; a grid of unequal cells weighs them.
+        A grid of unequal cells weighs them by their area over the mean one.
 
         Args:
             A (Any): The field, where the backend keeps it.
+            members (int): Equal contiguous blocks A is cut into.
 
         Returns:
-            float: The sum.
+            np.ndarray: One sum per member, on the host.
         """
-        return float(self._backend.kernels.intensity_moments(A, 1)[0, moments.SUM])
+        return self._backend.kernels.intensity_moments(A, members)[:, moments.SUM]
 
-    def _normalized_on_host(self, E_in: np.ndarray, density: np.ndarray) -> np.ndarray:
-        """Return E_in scaled to ``_norm_target``, as ``normalize=True`` scales it.
+    def _field_norm(self, A: Any) -> float:
+        """Return ``_field_sums`` of the whole field, the ``norm`` callback's value."""
+        return float(self._field_sums(A, 1)[0])
+
+    def _normalization_factors(self, A: Any) -> np.ndarray:
+        """Return what scales each grid of A to ``_norm_target``, at A's real width.
 
         Args:
-            E_in (np.ndarray): The field, ``(*batch, *grid)``.
-            density (np.ndarray): Its ``_power_density``.
+            A (Any): The field, ``(*lead, *grid)``, where the backend keeps it.
 
         Returns:
-            np.ndarray: The scaled field, at E_in's width.
+            np.ndarray: Host array ``(*lead, 1, ...)``, one factor per grid.
         """
-        integral = np.sum(density, axis=self._last_axes)
-        integral = integral * self._norm_constant
-        E_00 = self._normalization_factor(self._norm_target(integral.ndim), integral)
-        # E_00 is float64, so the bare product would be a complex128
-        # temporary twice the field's size; write it at the field's.
-        result = np.empty_like(E_in)
-        np.multiply(E_00.T, E_in.T, out=result.T)
-        return result
+        rank = len(self._last_axes)
+        lead = tuple(A.shape[: A.ndim - rank])
+        sums = self._field_sums(A, math.prod(lead)).reshape(lead)
+        integral = sums * self._norm_grid_factor * self._norm_constant
+        factors = self._normalization_factor(self._norm_target(len(lead)), integral)
+        real = self._real_dtype(self._field_dtype(A))
+        return np.broadcast_to(factors, lead).reshape(*lead, *(1,) * rank).astype(real)
 
     @staticmethod
     def _normalization_factor(target, integral):
@@ -2924,14 +2903,13 @@ class NLSE(StepSize):
 
         Args:
             target (Any): Power asked for, per component where there are several.
-            integral (Any): Power the field carries.
+            integral (np.ndarray): Power the field carries.
 
         Returns:
-            Any: The factor, 1 wherever the field carries nothing.
+            np.ndarray: The factor, 1 wherever the field carries nothing.
         """
         empty = integral == 0
-        safe = integral + empty  # 1 where the field is empty, untouched elsewhere
-        return ((target / safe) ** 0.5) * (1 - empty) + empty
+        return np.where(empty, 1.0, (target / (integral + empty)) ** 0.5)
 
     def _build_fft_plan(self, A: np.ndarray) -> list:
         """Build the FFT plan objects for propagation.

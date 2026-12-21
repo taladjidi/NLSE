@@ -1255,8 +1255,8 @@ def _normalized(simu: NLSE, E_in: Any) -> np.ndarray:
     Returns:
         np.ndarray: The field at its own width.
     """
-    field = np.asarray(simu._as_host_array(E_in))
-    return simu._normalized_on_host(field, simu._power_density(field))
+    field = np.ascontiguousarray(simu._as_host_array(E_in))
+    return field * simu._normalization_factors(simu._backend.from_numpy(field))
 
 
 def _radial_factors(grid: "RadialGrid", simu: NLSE_radial) -> tuple[int]:
