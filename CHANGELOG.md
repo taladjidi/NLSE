@@ -5,7 +5,7 @@
 ### Added
 
 - **A callback may skip steps.** An optional `steps_ahead(simu, z)` says how
-  many steps pass before it acts next, and the run takes them in one launch
+  many steps pass before it acts next, and the run may take them in one launch
   ([Callbacks](docs/callbacks.md#skipping-steps-steps_ahead)).
 
 ### Changed
