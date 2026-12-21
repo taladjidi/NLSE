@@ -223,8 +223,15 @@ and batches. `CNLSE` and `CNLSE_1d` run there as well, split or RK4, each pair
 of components as two members, on full propagators, the potential shared by
 every pair or one per pair.
 
-A lone plane on the separable propagator runs each linear sub-step as one
-VkFFT convolution, the transforms and the product fused, on a full propagator
+A plane of powers of two from 32 to 4096 a side, on the separable propagator,
+runs each linear sub-step as two passes in place, the columns then the lines,
+each a transform, its product, the inverse and the add; the second takes the
+Kerr interaction too (its saturation, loss and potential), which a `chi` table or
+a non-local response keeps in a pass of its own. The tuner measures them against
+VkFFT's passes once per grid, and the faster runs.
+
+Elsewhere, or where VkFFT's are the faster, a lone plane on the separable
+propagator runs each linear sub-step as one VkFFT convolution, the transforms and the product fused, on a full propagator
 grid per sub-step (128 MiB at 4096 x 4096, counted in the context's size)
 filled once per step size: by a run of several steps, or by the second of a
 callback's one-step runs on that step, a callback that changes the step at

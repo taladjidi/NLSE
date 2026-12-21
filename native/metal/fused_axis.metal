@@ -1,0 +1,256 @@
+// The linear step of a plane in two passes, each real space to real space in place: columns
+// A += IFFTy((R - 1) FFTy A), then lines A += IFFTx((C - 1) FFTx A), whose last add takes the
+// pending nonlinear lengths too. (1 + (R - 1)) (1 + (C - 1)) = R C, the whole propagator.
+// CMakeLists.txt inlines this file at the end of kernels.metal.
+//
+// A thread holds AXIS_RADIX points, slot m of thread j point j + m AXIS_POINTS / AXIS_RADIX: both
+// transforms are Stockham's, radices FIRST, 16 and, past 256 points, 16 again, exchanging points
+// through threadgroup memory between two stages; the multiply needs no exchange.
+#define AXIS_RADIX 16                        // points a thread holds, step.cpp's
+#define AXIS_TWO_STAGES (AXIS_RADIX * AXIS_RADIX)  // points up to which two stages do
+#define AXIS_TWIDDLE_SLOT 6
+#define AXIS_FACTOR_SLOT 7   // the rows, or the lines' columns
+#define AXIS_OFFSETS_SLOT 8  // the lines' offsets
+#define AXIS_PARAMS_SLOT 9
+#define FFT_FORWARD -1
+#define FFT_INVERSE 1
+#define UNROLL _Pragma("clang loop unroll(full)")
+
+constant uint AXIS_POINTS [[function_constant(6)]];   // the axis' points, a power of two
+constant uint AXIS_COLUMNS [[function_constant(7)]];  // columns a group transforms, column_pass'
+constant uint AXIS_FIRST = AXIS_POINTS > AXIS_TWO_STAGES ? AXIS_POINTS / AXIS_TWO_STAGES : AXIS_POINTS / AXIS_RADIX;
+constant uint AXIS_STRIDE = AXIS_POINTS / AXIS_RADIX;  // points between a thread's, and threads a line
+
+struct AxisParams {
+    uint ny;
+    uint nx;
+    uint factors;  // factor vectors one after the other: 1 for every member, PAIR for each of a pair
+    float scale;   // the factors' 1 / (ny nx) to the pass' own 1 / ny or 1 / nx
+};
+
+typedef thread float2* Slots;
+
+template <int DIR> inline float2 turn_i(float2 v) { return DIR > 0 ? float2(-v.y, v.x) : float2(v.y, -v.x); }
+
+template <int DIR> inline void dft4(Slots x, int a, int b, int c, int d) {
+    const float2 s0 = x[a] + x[c], s1 = x[a] - x[c], s2 = x[b] + x[d], s3 = turn_i<DIR>(x[b] - x[d]);
+    x[a] = s0 + s2;
+    x[b] = s1 + s3;
+    x[c] = s0 - s2;
+    x[d] = s1 - s3;
+}
+
+inline void swap_slots(Slots x, int a, int b) {
+    const float2 t = x[a];
+    x[a] = x[b];
+    x[b] = t;
+}
+
+constant float ROOT_HALF = 0.70710678118654752f;  // cos(pi / 4)
+constant float COS_16TH = 0.92387953251128674f;   // cos(pi / 8)
+constant float SIN_16TH = 0.38268343236508977f;   // sin(pi / 8)
+
+// The discrete Fourier transform of R points in place, natural order both ways.
+template <int R, int DIR> struct Dft;
+template <int DIR> struct Dft<2, DIR> {
+    static void run(Slots x) {
+        const float2 a = x[0], b = x[1];
+        x[0] = a + b;
+        x[1] = a - b;
+    }
+};
+template <int DIR> struct Dft<4, DIR> {
+    static void run(Slots x) { dft4<DIR>(x, 0, 1, 2, 3); }
+};
+template <int DIR> struct Dft<8, DIR> {
+    static void run(Slots x) {
+        dft4<DIR>(x, 0, 2, 4, 6);
+        dft4<DIR>(x, 1, 3, 5, 7);
+        const float2 i3 = turn_i<DIR>(x[3]), i7 = turn_i<DIR>(x[7]);
+        const float2 o0 = x[1], o1 = ROOT_HALF * (x[3] + i3), o2 = turn_i<DIR>(x[5]), o3 = ROOT_HALF * (i7 - x[7]);
+        const float2 e0 = x[0], e1 = x[2], e2 = x[4], e3 = x[6];
+        x[0] = e0 + o0;
+        x[1] = e1 + o1;
+        x[2] = e2 + o2;
+        x[3] = e3 + o3;
+        x[4] = e0 - o0;
+        x[5] = e1 - o1;
+        x[6] = e2 - o2;
+        x[7] = e3 - o3;
+    }
+};
+template <int DIR> struct Dft<16, DIR> {
+    static void run(Slots x) {
+        UNROLL for (int k = 0; k < 4; ++k) { dft4<DIR>(x, k, k + 4, k + 8, k + 12); }
+        const float2 first = float2(COS_16TH, DIR * SIN_16TH), third = float2(SIN_16TH, DIR * COS_16TH);
+        x[5] = cmul(x[5], first);
+        x[6] = ROOT_HALF * (x[6] + turn_i<DIR>(x[6]));
+        x[7] = cmul(x[7], third);
+        x[9] = ROOT_HALF * (x[9] + turn_i<DIR>(x[9]));
+        x[10] = turn_i<DIR>(x[10]);
+        x[11] = ROOT_HALF * (turn_i<DIR>(x[11]) - x[11]);
+        x[13] = cmul(x[13], third);
+        x[14] = ROOT_HALF * (turn_i<DIR>(x[14]) - x[14]);
+        x[15] = cmul(x[15], -first);
+        UNROLL for (int k = 0; k < 16; k += 4) { dft4<DIR>(x, k, k + 1, k + 2, k + 3); }
+        // output k1 + 4 k2 sits in slot 4 k1 + k2
+        swap_slots(x, 1, 4);
+        swap_slots(x, 2, 8);
+        swap_slots(x, 3, 12);
+        swap_slots(x, 6, 9);
+        swap_slots(x, 7, 13);
+        swap_slots(x, 11, 14);
+    }
+};
+
+// exp(DIR 2 pi i k / AXIS_POINTS) from step.cpp's table of the forward's.
+template <int DIR> inline float2 axis_root(constant float2* table, uint k) {
+    const float2 w = table[k];
+    return float2(w.x, DIR > 0 ? -w.y : w.y);
+}
+
+// v[r] times root^(r step), r < 16: from the table's step and 4 step, three products deep at most.
+template <int DIR> inline void twiddle(Slots v, uint step, constant float2* table) {
+    const float2 w1 = axis_root<DIR>(table, step), w4 = axis_root<DIR>(table, 4u * step);
+    const float2 w2 = cmul(w1, w1), w8 = cmul(w4, w4);
+    const float2 low[4] = {float2(1.0f, 0.0f), w1, w2, cmul(w2, w1)};
+    const float2 high[4] = {float2(1.0f, 0.0f), w4, w8, cmul(w8, w4)};
+    UNROLL for (int r = 1; r < AXIS_RADIX; ++r) {
+        const float2 w = r < 4 ? low[r] : r % 4 == 0 ? high[r / 4] : cmul(high[r / 4], low[r % 4]);
+        v[r] = cmul(v[r], w);
+    }
+}
+
+// Every slot of thread j to position to[m] of line c of width, and back in natural order.
+inline void exchange(Slots x, thread const uint* to, uint j, uint c, uint width, threadgroup float2* shared) {
+    UNROLL for (int m = 0; m < AXIS_RADIX; ++m) { shared[to[m] * width + c] = x[m]; }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    UNROLL for (int m = 0; m < AXIS_RADIX; ++m) { x[m] = shared[(j + m * AXIS_STRIDE) * width + c]; }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+}
+
+// The first stage: AXIS_RADIX / R butterflies of R points, no twiddle, then an exchange.
+template <int R, int DIR>
+inline void first_stage(Slots x, uint j, uint c, uint width, threadgroup float2* shared) {
+    const int count = AXIS_RADIX / R;
+    float2 y[AXIS_RADIX];
+    uint to[AXIS_RADIX];
+    UNROLL for (int b = 0; b < count; ++b) {
+        float2 v[R];
+        UNROLL for (int r = 0; r < R; ++r) { v[r] = x[b + r * count]; }
+        Dft<R, DIR>::run(v);
+        UNROLL for (int r = 0; r < R; ++r) {
+            y[b * R + r] = v[r];
+            to[b * R + r] = (j + b * AXIS_STRIDE) * R + r;
+        }
+    }
+    exchange(y, to, j, c, width, shared);
+    UNROLL for (int m = 0; m < AXIS_RADIX; ++m) { x[m] = y[m]; }
+}
+
+// A stage of one 16-point butterfly, done points of the line combined before it; where it is the
+// last, its outputs are the thread's own slots.
+template <int DIR>
+inline void later_stage(Slots x, uint done, uint j, uint c, uint width, constant float2* table,
+                        threadgroup float2* shared) {
+    const uint k = j % done;
+    twiddle<DIR>(x, k * (AXIS_STRIDE / done), table);
+    Dft<AXIS_RADIX, DIR>::run(x);
+    if (done < AXIS_STRIDE) {
+        uint to[AXIS_RADIX];
+        UNROLL for (int r = 0; r < AXIS_RADIX; ++r) { to[r] = (j - k) * AXIS_RADIX + k + r * done; }
+        exchange(x, to, j, c, width, shared);
+    }
+}
+
+// Line c of width lines interleaved in shared, unnormalized, by its AXIS_STRIDE threads j.
+template <int DIR>
+inline void axis_fft(Slots x, uint j, uint c, uint width, constant float2* table, threadgroup float2* shared) {
+    if (AXIS_FIRST == 2u) {
+        first_stage<2, DIR>(x, j, c, width, shared);
+    } else if (AXIS_FIRST == 4u) {
+        first_stage<4, DIR>(x, j, c, width, shared);
+    } else if (AXIS_FIRST == 8u) {
+        first_stage<8, DIR>(x, j, c, width, shared);
+    } else {
+        first_stage<16, DIR>(x, j, c, width, shared);
+    }
+    later_stage<DIR>(x, AXIS_FIRST, j, c, width, table, shared);
+    if (AXIS_POINTS > AXIS_TWO_STAGES) {
+        later_stage<DIR>(x, AXIS_FIRST * AXIS_RADIX, j, c, width, table, shared);
+    }
+}
+
+// A += IFFTy((R - 1) FFTy A) of AXIS_COLUMNS columns a group: group.x counts them, group.y the members.
+kernel void column_pass(device float2* field [[buffer(0)]],
+                        constant float2* table [[buffer(AXIS_TWIDDLE_SLOT)]],
+                        constant float2* rows [[buffer(AXIS_FACTOR_SLOT)]],
+                        constant AxisParams& p [[buffer(AXIS_PARAMS_SLOT)]],
+                        threadgroup float2* shared [[threadgroup(0)]],
+                        uint thread_index [[thread_index_in_threadgroup]],
+                        uint2 group [[threadgroup_position_in_grid]]) {
+    const uint c = thread_index % AXIS_COLUMNS;
+    const uint j = thread_index / AXIS_COLUMNS;
+    device float2* column = field + group.y * p.ny * p.nx + group.x * AXIS_COLUMNS + c;
+    float2 x[AXIS_RADIX], a[AXIS_RADIX];
+    UNROLL for (int m = 0; m < AXIS_RADIX; ++m) {
+        a[m] = column[(j + m * AXIS_STRIDE) * p.nx];
+        x[m] = a[m];
+    }
+    axis_fft<FFT_FORWARD>(x, j, c, AXIS_COLUMNS, table, shared);
+    rows += group.y % p.factors * p.ny;
+    UNROLL for (int m = 0; m < AXIS_RADIX; ++m) { x[m] = cmul(x[m], p.scale * rows[j + m * AXIS_STRIDE]); }
+    axis_fft<FFT_INVERSE>(x, j, c, AXIS_COLUMNS, table, shared);
+    UNROLL for (int m = 0; m < AXIS_RADIX; ++m) { column[(j + m * AXIS_STRIDE) * p.nx] = a[m] + x[m]; }
+}
+
+// A += IFFTx((C - 1) FFTx A) of one line a group, then nl.count nonlinear lengths as nl_step's,
+// the first's change added to the linear one's before A: group.x is the line, group.y the member.
+kernel void line_pass(device float2* field [[buffer(0)]],
+                      device const float* real_v [[buffer(1), function_constant(REAL_V)]],
+                      constant NlParams& nl [[buffer(2)]],
+                      device const float2* complex_v [[buffer(3), function_constant(COMPLEX_V)]],
+                      device const packed_float3* members [[buffer(4)]],
+                      constant float2* table [[buffer(AXIS_TWIDDLE_SLOT)]],
+                      constant float2* columns [[buffer(AXIS_FACTOR_SLOT)]],
+                      constant float2* offsets [[buffer(AXIS_OFFSETS_SLOT)]],
+                      constant AxisParams& p [[buffer(AXIS_PARAMS_SLOT)]],
+                      device const float* alpha_map [[buffer(MEDIUM_FIRST_SLOT), function_constant(GRID_MEDIUM)]],
+                      device const float* g_map [[buffer(MEDIUM_FIRST_SLOT + 1), function_constant(GRID_MEDIUM)]],
+                      device const float* isat_map [[buffer(MEDIUM_FIRST_SLOT + 2), function_constant(GRID_MEDIUM)]],
+                      constant MediumParams& mp [[buffer(MEDIUM_SLOT), function_constant(GRID_MEDIUM)]],
+                      threadgroup float2* shared [[threadgroup(0)]],
+                      uint j [[thread_index_in_threadgroup]],
+                      uint2 group [[threadgroup_position_in_grid]]) {
+    device float2* line = field + (group.y * p.ny + group.x) * p.nx;
+    float2 x[AXIS_RADIX], a[AXIS_RADIX];
+    UNROLL for (int m = 0; m < AXIS_RADIX; ++m) {
+        a[m] = line[j + m * AXIS_STRIDE];
+        x[m] = a[m];
+    }
+    axis_fft<FFT_FORWARD>(x, j, 0u, 1u, table, shared);
+    const uint first = group.y % p.factors * p.nx;
+    UNROLL for (int m = 0; m < AXIS_RADIX; ++m) {
+        const uint k = first + j + m * AXIS_STRIDE;
+        x[m] = cmul(x[m], p.scale * cmul(offsets[k], columns[k]));
+    }
+    axis_fft<FFT_INVERSE>(x, j, 0u, 1u, table, shared);
+    UNROLL for (int m = 0; m < AXIS_RADIX; ++m) {
+        const uint i = j + m * AXIS_STRIDE;
+        const uint point = group.x * p.nx + i;
+        const uint v = group.y * nl.v_stride + point;
+        float v_re = 0.0f;
+        float v_im = 0.0f;
+        if (REAL_V) {
+            v_re = real_v[v];
+        } else if (COMPLEX_V) {
+            v_re = complex_v[v].x;
+            v_im = complex_v[v].y;
+        }
+        packed_float3 medium = members[group.y];  // alpha, g, inv_isat
+        if (GRID_MEDIUM) {
+            medium = medium_row(medium, alpha_map, g_map, isat_map, mp, 0u, group.y, point);
+        }
+        line[i] = interact(a[m], x[m], nl, v_re, v_im, medium);
+    }
+}

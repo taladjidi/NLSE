@@ -186,7 +186,7 @@ RADIAL_SPREAD = {Method.SPLIT_STEP: 1.6, Method.RK4: 2.2}
 # A grid with a prime factor above 13, transformed by Rader's algorithm.
 NON_SMOOTH_N = 170
 # What a tuned grid may run with: a candidate, not the default.
-TUNED = (16,)
+TUNED = (16, 2)
 # Gaussian diffraction, as test_closed_forms.py runs it: w(zR) = sqrt(2) w0,
 # in a medium longer than zR, 0.16 m, so in one segment.
 DIFFRACTION_N, DIFFRACTION_WINDOW, DIFFRACTION_WAIST = 256, 4e-3, 200e-6
@@ -698,8 +698,10 @@ def test_a_coupled_run_is_as_close_to_cpu_as_mlx(
     with monkeypatch.context() as patch:
         patch.setattr(mlx_backend.MLXBackend, "open_segment", decline)
         mlx = propagate_pair(cls, "MLX", np.complex64, **stepping)
-    assert [(p.coupled, p.nonlocal_response) for p, _ in runs] == [
-        (1, int(nl_length > 0))
+    factors = cls is CNLSE and method is Method.SPLIT_STEP  # a plane's exponentials
+    kind = metal_step.PROPAGATOR_SEPARABLE if factors else metal_step.PROPAGATOR_GRID
+    assert [(p.coupled, p.nonlocal_response, p.propagator) for p, _ in runs] == [
+        (1, int(nl_length > 0), kind)
     ]
     assert relative_error(native, reference) <= error_bound(
         relative_error(mlx, reference)
@@ -964,7 +966,7 @@ def test_a_tuned_setting_is_as_close_to_cpu_as_mlx(runs, monkeypatch):
     native, mlx = errors(monkeypatch, Splitting.STRANG)
     assert len(runs) == 1
     step = metal_tuning.tuned_step((N, N))
-    assert (step.coalesced_bytes,) == TUNED
+    assert (step.coalesced_bytes, step.fused_columns) == TUNED
     assert native <= error_bound(mlx)
 
 

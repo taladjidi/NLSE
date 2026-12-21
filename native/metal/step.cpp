@@ -1,12 +1,17 @@
 // 1D, 2D and 3D split and RK4 steps encoded into a caller's command buffer: the kernels of
 // kernels.metal around VkFFT's Metal transform (VKFFT_BACKEND=5), forward from the field to
-// the context's increment and inverse in place there, as nlse_metal_run_params' program says. vkFFT.h defines metal-cpp's implementation: included here only.
+// the context's increment and inverse in place there, or a plane's two fused passes
+// (fused_axis.metal), as nlse_metal_run_params' program says. vkFFT.h defines metal-cpp's
+// implementation: included here only.
+#include <algorithm>
 #include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <mutex>
+#include <numbers>
 #include <stdexcept>
 #include <string>
 
@@ -80,6 +85,7 @@ constexpr NS::UInteger CHI_GROUP = 256;
 // of the separable P - 1, propagator_mul's and propagator_outer's buffer(4).
 constexpr NS::UInteger INCREMENT_SLOT = 11;
 constexpr NS::UInteger OFFSETS_SLOT = 4;
+constexpr NS::UInteger FACTORS_SLOT = 5;  // propagator_mul's alone
 // A coupled pair's second potential map, kernels.metal's REAL_V2_SLOT and COMPLEX_V2_SLOT.
 constexpr NS::UInteger REAL_V2_SLOT = 12;
 constexpr NS::UInteger COMPLEX_V2_SLOT = 13;
@@ -87,6 +93,17 @@ constexpr NS::UInteger COMPLEX_V2_SLOT = 13;
 // on, and its MediumParams at MEDIUM_SLOT.
 constexpr NS::UInteger MEDIUM_FIRST_SLOT = 14;
 constexpr NS::UInteger MEDIUM_SLOT = 22;
+// A plane's fused passes, column_pass and line_pass (fused_axis.metal): their function constants,
+// buffers, and the lengths they transform. A thread holds AXIS_RADIX points of a line.
+constexpr NS::UInteger AXIS_POINTS_CONSTANT = 6;
+constexpr NS::UInteger AXIS_COLUMNS_CONSTANT = 7;
+constexpr NS::UInteger AXIS_TWIDDLE_SLOT = 6;
+constexpr NS::UInteger AXIS_FACTOR_SLOT = 7;
+constexpr NS::UInteger AXIS_OFFSETS_SLOT = 8;
+constexpr NS::UInteger AXIS_PARAMS_SLOT = 9;
+constexpr uint32_t AXIS_RADIX = 16;
+constexpr uint32_t AXIS_MIN_POINTS = 32;    // two stages, the first of 2 points
+constexpr uint32_t AXIS_MAX_POINTS = 4096;  // three of 16, a line of 32 KB, every Apple GPU's threadgroup memory
 // What a profiled pass nlse_metal_fail_next_passes marked reports as Metal's description.
 constexpr const char* INJECTED_FAILURE = "injected by nlse_metal_fail_next_passes, as a test's GPU failure";
 // What a failed command buffer reports when Metal gives no error with it.
@@ -124,6 +141,13 @@ struct NlParams {  // matches kernels.metal
     uint32_t inner;
     uint32_t padded;
     uint32_t add;
+};
+
+struct AxisParams {  // matches fused_axis.metal
+    uint32_t ny;
+    uint32_t nx;
+    uint32_t factors;
+    float scale;
 };
 
 struct SmoothParams {  // matches kernels.metal
@@ -243,6 +267,22 @@ struct Interaction {
 static std::mutex medium_mutex;
 static Interaction medium_interactions[INTERACTION_KERNELS][NONLOCAL_KINDS][POTENTIAL_KINDS];
 
+// What a fused pass' pipeline is specialised by: columns a column_pass' group, 0 for a line_pass,
+// whose potential and grid medium are those of the lengths it takes.
+struct AxisKey {
+    uint32_t points;
+    uint32_t columns;
+    int potential;
+    bool medium;
+    auto operator<=>(const AxisKey&) const = default;
+};
+
+// Each fused pass' pipeline and each length's twiddles, exp(-2 pi i k / n) for k < n, built by the
+// first run that takes them (ensure_fused) and kept until the process exits, as Shared's.
+static std::mutex axis_mutex;
+static std::map<AxisKey, MTL::ComputePipelineState*> axis_pipelines;
+static std::map<uint32_t, MTL::Buffer*> axis_twiddles;
+
 // Each hankel_gemm pipeline, by class, real, forward and aligned, built by the first run that
 // encodes it (hankel_pipeline) and kept until the process exits, as Shared's.
 static std::mutex hankel_mutex;
@@ -294,6 +334,11 @@ struct nlse_metal_step {
     uint64_t filled_serial = 0;    // the run serial kernel[] hold, 0 for none (ready_convolution)
     int32_t filled_linear = 0;     // the sub-steps of that run: the kernels filled
     uint64_t previous_serial = 0;  // the last convolving run's
+    // Columns a group of a fused step's column pass, 0 where the context keeps VkFFT's step; and the
+    // run's two pipelines, set by ensure_fused.
+    uint32_t fused_columns = 0;
+    MTL::ComputePipelineState* column_pass = nullptr;
+    MTL::ComputePipelineState* line_pass = nullptr;
     std::string error;
     Profile* profile = nullptr;  // set during nlse_metal_profile alone: each pass its own command buffer
     Interaction medium;  // the run's GRID_MEDIUM interaction, set by ensure_medium where it binds a medium
@@ -424,6 +469,37 @@ static MTL::ComputePipelineState* make_hankel_pipeline(MTL::Device* device, MTL:
         } else {
             return pipe;
         }
+    }
+}
+
+// column_pass or line_pass specialised by key: nullptr with error set where Metal makes none, or
+// one whose groups take fewer threads than the pass needs.
+static MTL::ComputePipelineState* make_axis_pipeline(const Shared* made, const AxisKey& key, std::string& error) {
+    const char* name = key.columns > 0 ? "column_pass" : "line_pass";
+    const uint32_t threads = key.points / AXIS_RADIX * std::max(key.columns, 1u);
+    const bool nonlocal = false;
+    NS::Error* ns_error = nullptr;
+    MTL::FunctionConstantValues* values = MTL::FunctionConstantValues::alloc()->init();
+    values->setConstantValue(&key.potential, MTL::DataTypeInt, POTENTIAL_CONSTANT);
+    values->setConstantValue(&nonlocal, MTL::DataTypeBool, NONLOCAL_CONSTANT);
+    values->setConstantValue(&key.medium, MTL::DataTypeBool, GRID_MEDIUM_CONSTANT);
+    values->setConstantValue(&key.points, MTL::DataTypeUInt, AXIS_POINTS_CONSTANT);
+    values->setConstantValue(&key.columns, MTL::DataTypeUInt, AXIS_COLUMNS_CONSTANT);
+    MTL::Function* function =
+        made->library->newFunction(NS::String::string(name, NS::UTF8StringEncoding), values, &ns_error);
+    values->release();
+    MTL::ComputePipelineState* pipe = function ? made->device->newComputePipelineState(function, &ns_error) : nullptr;
+    function->release();  // a message to nil where there is none: a no-op
+    if (pipe == nullptr) {
+        error = std::string(name) + ": " + describe(ns_error);
+        return nullptr;
+    } else if (pipe->maxTotalThreadsPerThreadgroup() < threads) {
+        error = std::string(name) + ": a group takes " + std::to_string(pipe->maxTotalThreadsPerThreadgroup()) +
+                " threads, the pass " + std::to_string(threads);
+        pipe->release();
+        return nullptr;
+    } else {
+        return pipe;
     }
 }
 
@@ -622,6 +698,11 @@ static bool build_transform(nlse_metal_step* s) {
     return s->vkfft != nullptr;
 }
 
+// Whether n points are a length the fused passes transform.
+static bool axis_length(int n) {
+    return n >= (int)AXIS_MIN_POINTS && n <= (int)AXIS_MAX_POINTS && std::has_single_bit((uint32_t)n);
+}
+
 static bool build(nlse_metal_step* s, int coalesced_bytes) {
     s->shared = acquire_shared(s->error);
     if (s->shared == nullptr) {
@@ -655,8 +736,8 @@ static bool build(nlse_metal_step* s, int coalesced_bytes) {
     }
 }
 
-static bool valid_request(int batch, int ny, int nx, int nz, int coalesced_bytes, nlse_metal_step** out,
-                          std::string& error) {
+static bool valid_request(int batch, int ny, int nx, int nz, int coalesced_bytes, int fused_columns,
+                          nlse_metal_step** out, std::string& error) {
     if (out == nullptr) {
         error = "out is null";
         return false;
@@ -675,6 +756,16 @@ static bool valid_request(int batch, int ny, int nx, int nz, int coalesced_bytes
         return false;
     } else if (coalesced_bytes < 0) {
         error = "coalesced_bytes must be >= 0, got " + std::to_string(coalesced_bytes);
+        return false;
+    } else if (fused_columns != 0 && !(nz == 1 && axis_length(ny) && axis_length(nx))) {
+        error = "a fused step takes a plane of powers of two from " + std::to_string(AXIS_MIN_POINTS) + " to " +
+                std::to_string(AXIS_MAX_POINTS) + ", got " + std::to_string(ny) + " x " + std::to_string(nx) + " x " +
+                std::to_string(nz);
+        return false;
+    } else if (fused_columns != 0 && !(fused_columns > 0 && std::has_single_bit((uint32_t)fused_columns) &&
+                                       fused_columns <= nx && fused_columns <= (int)AXIS_MAX_POINTS / ny)) {
+        error = "fused_columns must be 0 or a power of two up to nx and " + std::to_string(AXIS_MAX_POINTS) +
+                " / ny, got " + std::to_string(fused_columns);
         return false;
     } else {
         return true;
@@ -725,12 +816,12 @@ extern "C" long long nlse_metal_working_set_bytes(void) {
     }
 }
 
-static int create(int batch, int ny, int nx, int nz, int coalesced_bytes, bool hankel, nlse_metal_step** out,
-                  char* err, int errlen) {
+static int create(int batch, int ny, int nx, int nz, int coalesced_bytes, int fused_columns, bool hankel,
+                  nlse_metal_step** out, char* err, int errlen) {
     nlse_metal_step* s = nullptr;
     try {
         std::string error;
-        if (!valid_request(batch, ny, nx, nz, coalesced_bytes, out, error)) {
+        if (!valid_request(batch, ny, nx, nz, coalesced_bytes, fused_columns, out, error)) {
             copy_error(error.c_str(), err, errlen);
             return 1;
         } else {
@@ -741,6 +832,7 @@ static int create(int batch, int ny, int nx, int nz, int coalesced_bytes, bool h
             s->nx = (uint32_t)nx;
             s->nz = (uint32_t)nz;
             s->hankel = hankel;
+            s->fused_columns = (uint32_t)fused_columns;
             bool ok = false;
             {
                 Pool pool;
@@ -762,13 +854,13 @@ static int create(int batch, int ny, int nx, int nz, int coalesced_bytes, bool h
     }
 }
 
-extern "C" int nlse_metal_create(int batch, int ny, int nx, int nz, int coalesced_bytes, nlse_metal_step** out,
-                                 char* err, int errlen) {
-    return create(batch, ny, nx, nz, coalesced_bytes, false, out, err, errlen);
+extern "C" int nlse_metal_create(int batch, int ny, int nx, int nz, int coalesced_bytes, int fused_columns,
+                                 nlse_metal_step** out, char* err, int errlen) {
+    return create(batch, ny, nx, nz, coalesced_bytes, fused_columns, false, out, err, errlen);
 }
 
 extern "C" int nlse_metal_create_hankel(int batch, int nodes, nlse_metal_step** out, char* err, int errlen) {
-    return create(batch, 1, nodes, 1, 0, true, out, err, errlen);
+    return create(batch, 1, nodes, 1, 0, 0, true, out, err, errlen);
 }
 
 // Frees what the context holds, nothing encoded on it in flight (the caller
@@ -845,15 +937,15 @@ static void* lazy(nlse_metal_step* s, MTL::Buffer** slot, int j, size_t bytes, c
 }
 
 extern "C" void* nlse_metal_rows(nlse_metal_step* s, int j) {
-    return s ? lazy(s, s->rows, j, (size_t)s->ny * COMPLEX64_BYTES, "rows") : nullptr;
+    return s ? lazy(s, s->rows, j, (size_t)PAIR * s->ny * COMPLEX64_BYTES, "rows") : nullptr;
 }
 
 extern "C" void* nlse_metal_columns(nlse_metal_step* s, int j) {
-    return s ? lazy(s, s->columns, j, (size_t)s->nx * s->nz * COMPLEX64_BYTES, "columns") : nullptr;
+    return s ? lazy(s, s->columns, j, (size_t)PAIR * s->nx * s->nz * COMPLEX64_BYTES, "columns") : nullptr;
 }
 
 extern "C" void* nlse_metal_offsets(nlse_metal_step* s, int j) {
-    return s ? lazy(s, s->offsets, j, (size_t)s->nx * s->nz * COMPLEX64_BYTES, "offsets") : nullptr;
+    return s ? lazy(s, s->offsets, j, (size_t)PAIR * s->nx * s->nz * COMPLEX64_BYTES, "offsets") : nullptr;
 }
 
 extern "C" void* nlse_metal_grid(nlse_metal_step* s, int j) {
@@ -1196,6 +1288,9 @@ static MTL::Buffer* linear_buffer(const nlse_metal_step* s, const nlse_metal_run
     }
 }
 
+// The planes a run's row, column and offset factors hold: one for every member, or a pair's two.
+static uint32_t factor_planes(const nlse_metal_run_params& p) { return p.coupled == 1 ? PAIR : 1; }
+
 // Sub-step j's propagator on the spectrum, which the forward transform wrote to the increment.
 static void encode_propagator(const nlse_metal_step* s, MTL::ComputeCommandEncoder* enc,
                               const nlse_metal_run_params& p, int j) {
@@ -1216,6 +1311,8 @@ static void encode_propagator(const nlse_metal_step* s, MTL::ComputeCommandEncod
         enc->setBuffer(linear_buffer(s, p, NLSE_METAL_LINEAR_COLUMNS, j), 0, 2);
         enc->setBytes(shape, sizeof shape, 3);
         enc->setBuffer(linear_buffer(s, p, NLSE_METAL_LINEAR_OFFSETS, j), 0, OFFSETS_SLOT);
+        const uint32_t factors = factor_planes(p);
+        enc->setBytes(&factors, sizeof factors, FACTORS_SLOT);
         enc->dispatchThreads(MTL::Size(shape[0], s->ny, s->batch), s->shared->prop_threads);
     }
 }
@@ -1476,6 +1573,75 @@ static bool refills(const nlse_metal_step* s, const nlse_metal_run_params& p) {
     return p.serial != s->filled_serial && (p.n_steps > 1 || p.serial == s->previous_serial);
 }
 
+// Whether p's split steps run each linear sub-step as the two fused passes, in place on the field.
+static bool fuses(const nlse_metal_step* s, const nlse_metal_run_params& p) {
+    return s->fused_columns > 0 && p.method == NLSE_METAL_METHOD_SPLIT &&
+           p.propagator == NLSE_METAL_PROPAGATOR_SEPARABLE;
+}
+
+// Whether p's line passes take the nonlinear lengths that follow them: Kerr's, on the intensity of
+// each point, and not a chi table's, a non-local response's or a pair's, which keep their own passes.
+static bool lines_interact(const nlse_metal_step* s, const nlse_metal_run_params& p) {
+    return fuses(s, p) && p.coupled == 0 && p.chi == 0 && p.nonlocal_response == 0;
+}
+
+static MTL::Buffer* axis_table(uint32_t points) {
+    std::lock_guard<std::mutex> guard(axis_mutex);
+    return axis_twiddles.at(points);  // ensure_fused made it
+}
+
+// Sub-step j's column pass, every member's: A += IFFTy((R - 1) FFTy A).
+static void encode_columns(const nlse_metal_step* s, MTL::ComputeCommandEncoder* enc, const nlse_metal_run_params& p,
+                           int j) {
+    const AxisParams params{s->ny, s->nx, factor_planes(p), (float)s->nx};  // the rows carry 1 / (ny nx)
+    enc->setComputePipelineState(s->column_pass);
+    enc->setBuffer(s->field, 0, 0);
+    enc->setBuffer(axis_table(s->ny), 0, AXIS_TWIDDLE_SLOT);
+    enc->setBuffer(linear_buffer(s, p, NLSE_METAL_LINEAR_ROWS, j), 0, AXIS_FACTOR_SLOT);
+    enc->setBytes(&params, sizeof params, AXIS_PARAMS_SLOT);
+    enc->setThreadgroupMemoryLength((NS::UInteger)s->ny * s->fused_columns * COMPLEX64_BYTES, 0);
+    enc->dispatchThreadgroups(MTL::Size(s->nx / s->fused_columns, s->batch, 1),
+                              MTL::Size(s->ny / AXIS_RADIX * s->fused_columns, 1, 1));
+}
+
+// Sub-step j's line pass, every member's: A += IFFTx((C - 1) FFTx A), then the pending lengths,
+// none where p's lines do not interact.
+static void encode_lines(const nlse_metal_step* s, MTL::ComputeCommandEncoder* enc, const nlse_metal_run_params& p,
+                         const Pending& pending, int j) {
+    const uint32_t size = member_points(s);
+    const AxisParams params{s->ny, s->nx, factor_planes(p), (float)s->ny};  // the offsets carry 1 / (ny nx)
+    const NlParams lengths{{pending.dz[0], pending.dz[1]},
+                           pending.count,
+                           size,
+                           map_stride(s, p, NLSE_METAL_MAP_POTENTIAL, size),
+                           inner_points(s),
+                           padded_row(s),
+                           0u};
+    enc->setComputePipelineState(s->line_pass);
+    if (lines_interact(s, p)) {
+        bind_interaction(s, enc, p);
+    } else {
+        enc->setBuffer(s->field, 0, 0);
+        enc->setBuffer(s->members, 0, 4);
+    }
+    enc->setBytes(&lengths, sizeof lengths, 2);
+    enc->setBuffer(axis_table(s->nx), 0, AXIS_TWIDDLE_SLOT);
+    enc->setBuffer(linear_buffer(s, p, NLSE_METAL_LINEAR_COLUMNS, j), 0, AXIS_FACTOR_SLOT);
+    enc->setBuffer(linear_buffer(s, p, NLSE_METAL_LINEAR_OFFSETS, j), 0, AXIS_OFFSETS_SLOT);
+    enc->setBytes(&params, sizeof params, AXIS_PARAMS_SLOT);
+    enc->setThreadgroupMemoryLength((NS::UInteger)s->nx * COMPLEX64_BYTES, 0);
+    enc->dispatchThreadgroups(MTL::Size(s->ny, s->batch, 1), MTL::Size(s->nx / AXIS_RADIX, 1, 1));
+}
+
+// Linear sub-step j on the field, as the fused passes, the pending lengths in the second.
+static void encode_fused(nlse_metal_step* s, MTL::ComputeCommandEncoder*& enc, const nlse_metal_run_params& p,
+                         const Pending& pending, int j) {
+    encode_columns(s, enc, p, j);
+    pass_end(s, enc, NLSE_METAL_PASS_COLUMNS);
+    encode_lines(s, enc, p, pending, j);
+    pass_end(s, enc, NLSE_METAL_PASS_LINES);
+}
+
 // Linear sub-step j into the increment: FFT, propagator, inverse FFT, as one convolution where it runs.
 static int encode_linear(nlse_metal_step* s, MTL::ComputeCommandEncoder*& enc, const nlse_metal_run_params& p,
                          int j) {
@@ -1553,6 +1719,37 @@ static void close_submit(nlse_metal_step* s, MTL::ComputeCommandEncoder* enc) {
     }
 }
 
+// The length that follows sub-step j's after[j] in step i of p: the next before[], or close.
+static double next_length(const nlse_metal_run_params& p, int step, int j) {
+    if (j + 1 < p.n_linear) {
+        return p.before[j + 1];
+    } else {
+        return step + 1 < p.n_steps ? p.before[0] : p.close;
+    }
+}
+
+// One serial pass: a whole step whose line passes take every length after them
+// (lines_interact); pending, the run's opening ones, is emptied by the first.
+static int submit_fused(nlse_metal_step* s, const nlse_metal_run_params& p, Pending& pending, int step) {
+    Pool pool;
+    MTL::ComputeCommandEncoder* enc = open_pass(s);
+    if (enc == nullptr) {
+        return 1;
+    } else {
+        const int kind = pending_kind(pending);
+        const int status = encode_pending(s, enc, p, pending);
+        pass_end(s, enc, kind);
+        for (int j = 0; j < p.n_linear; ++j) {
+            Pending lengths;
+            lengths.add(p.after[j], false);
+            lengths.add(next_length(p, step, j), true);
+            encode_fused(s, enc, p, lengths, j);
+        }
+        close_submit(s, enc);
+        return status;
+    }
+}
+
 // One serial pass: a whole step (whole = true), or the pending lengths
 // alone. pending is what is left for the next pass.
 static int submit(nlse_metal_step* s, const nlse_metal_run_params& p, bool whole, Pending& pending, int step) {
@@ -1567,8 +1764,12 @@ static int submit(nlse_metal_step* s, const nlse_metal_run_params& p, bool whole
             const int kind = pending_kind(pending);
             status |= encode_pending(s, enc, p, pending);
             pass_end(s, enc, kind);
-            status |= encode_linear(s, enc, p, j);
-            pending.owed = true;
+            if (fuses(s, p)) {  // on the field: no increment to add
+                encode_fused(s, enc, p, Pending(), j);
+            } else {
+                status |= encode_linear(s, enc, p, j);
+                pending.owed = true;
+            }
             pending.add(p.after[j], false);
         }
         if (whole && p.drive == 1) {
@@ -1682,8 +1883,6 @@ static std::string params_refusal(const nlse_metal_step* s, const nlse_metal_run
         return "coupled must be 0 or 1, got " + std::to_string(p.coupled);
     } else if (p.coupled == 1 && s->batch % PAIR != 0) {
         return "a coupled run needs an even batch, got " + std::to_string(s->batch);
-    } else if (p.coupled == 1 && p.propagator != NLSE_METAL_PROPAGATOR_GRID) {
-        return "a coupled run takes the GRID propagator";
     } else if (p.coupled == 1 && s->coupling == nullptr) {
         return "the coupling was never requested (nlse_metal_coupling)";
     } else if (p.drive != 0 && p.drive != 1) {
@@ -1869,8 +2068,8 @@ static int ensure_convolution(nlse_metal_step* s, const nlse_metal_run_params& p
 // 0, or 1 with s->error set. Runs execute in the order they encode (one queue, one
 // fence), so the serials are the GPU's; a failed encode clears filled_serial.
 static int ready_convolution(nlse_metal_step* s, const nlse_metal_run_params& p) {
-    if (p.n_steps == 0 || !convolves(s, p)) {
-        return 0;  // the separable step runs, or no linear sub-step does
+    if (p.n_steps == 0 || fuses(s, p) || !convolves(s, p)) {
+        return 0;  // the fused or the separable step runs, or no linear sub-step does
     } else {
         const bool fill = refills(s, p);
         s->previous_serial = p.serial;
@@ -1923,6 +2122,64 @@ static int ensure_medium(nlse_metal_step* s, const nlse_metal_run_params& p) {
     return 0;
 }
 
+// The twiddles of a line of points, made on its first run: false where allocation fails. axis_mutex held.
+static bool ensure_twiddles(const nlse_metal_step* s, uint32_t points) {
+    MTL::Buffer*& table = axis_twiddles[points];
+    if (table != nullptr) {
+        return true;
+    }
+    table = new_zeroed(s, points * COMPLEX64_BYTES);
+    if (table == nullptr) {
+        return false;
+    } else {
+        float* values = (float*)table->contents();
+        for (uint32_t k = 0; k < points; ++k) {
+            const double angle = -2.0 * std::numbers::pi * k / points;
+            values[2 * k] = (float)std::cos(angle);
+            values[2 * k + 1] = (float)std::sin(angle);
+        }
+        return true;
+    }
+}
+
+// key's pipeline, built on its first run: nullptr with s->error set. axis_mutex held.
+static MTL::ComputePipelineState* axis_pipeline(nlse_metal_step* s, const AxisKey& key) {
+    MTL::ComputePipelineState*& pipe = axis_pipelines[key];
+    if (pipe == nullptr) {
+        pipe = make_axis_pipeline(s->shared, key, s->error);
+    }
+    return pipe;
+}
+
+// Sets s->column_pass and s->line_pass to p's pipelines, and makes both axes' twiddles: 0, or 1
+// with s->error set.
+static int ensure_fused(nlse_metal_step* s, const nlse_metal_run_params& p) {
+    std::lock_guard<std::mutex> guard(axis_mutex);
+    const bool interact = lines_interact(s, p);
+    const AxisKey columns{s->ny, s->fused_columns, NLSE_METAL_POTENTIAL_NONE, false};
+    const AxisKey lines{s->nx, 0, interact ? p.potential : NLSE_METAL_POTENTIAL_NONE, interact && medium_bound(p)};
+    if (!ensure_twiddles(s, s->ny) || !ensure_twiddles(s, s->nx)) {
+        s->error = "fused step: buffer allocation failed for the twiddles";
+        return 1;
+    } else {
+        s->column_pass = axis_pipeline(s, columns);
+        s->line_pass = s->column_pass ? axis_pipeline(s, lines) : nullptr;
+        return s->line_pass == nullptr ? 1 : 0;
+    }
+}
+
+// p's steps where its line passes interact: every length but the run's opening ones in a line pass.
+static int run_fused(nlse_metal_step* s, const nlse_metal_run_params& p) {
+    Pending pending;
+    pending.add(p.open, true);
+    pending.add(p.before[0], true);
+    int status = 0;
+    for (int i = 0; i < p.n_steps && status == 0; ++i) {
+        status = submit_fused(s, p, pending, i);
+    }
+    return status;
+}
+
 static int run_program(nlse_metal_step* s, const nlse_metal_run_params& p) {
     Pool pool;
     if (p.nonlocal_response == 1 && ensure_smoothing(s) != 0) {
@@ -1931,6 +2188,10 @@ static int run_program(nlse_metal_step* s, const nlse_metal_run_params& p) {
         return 1;
     } else if (p.method == NLSE_METAL_METHOD_RK4) {
         return run_rk4(s, p);
+    } else if (p.n_steps > 0 && fuses(s, p) && ensure_fused(s, p) != 0) {
+        return 1;
+    } else if (p.n_steps > 0 && lines_interact(s, p)) {
+        return run_fused(s, p);
     }
     Pending pending;
     pending.add(p.open, true);
@@ -1965,6 +2226,8 @@ extern "C" int nlse_metal_prepare(nlse_metal_step* s, const nlse_metal_run_param
                 return 1;  // built here, not in the caller's encode
             } else if (p->method == NLSE_METAL_METHOD_RK4 && p->n_steps > 0) {
                 return ensure_rk4(s);
+            } else if (p->n_steps > 0 && fuses(s, *p)) {
+                return ensure_fused(s, *p);
             } else if (p->n_steps > 0 && convolves(s, *p) && refills(s, *p)) {
                 return ensure_convolution(s, *p);  // else at encode, where a lazy chain repeats a serial
             } else {

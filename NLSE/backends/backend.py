@@ -133,7 +133,8 @@ class LinearStep:
     unnorm_ifft: bool
     # (rows, columns) of it from _propagator_factors, (rows, columns, offsets)
     # where the field steps by increment, or None where the dispersion has a
-    # cross term or the propagator is not one the solver built.
+    # cross term or the propagator is not one the solver built. A coupled
+    # solver's are one such tuple per component (_plane_factors).
     factors: tuple | None
 
 

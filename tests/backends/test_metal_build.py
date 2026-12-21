@@ -88,7 +88,7 @@ def test_a_request_without_somewhere_to_write_fails(metal_step):
     """A create without ``out``, and a device name without room, return 1."""
     lib = metal_step._library()
     error = ctypes.create_string_buffer(ERROR_BYTES)
-    assert lib.nlse_metal_create(1, 8, 8, 1, 0, None, error, ERROR_BYTES) == 1
+    assert lib.nlse_metal_create(1, 8, 8, 1, 0, 0, None, error, ERROR_BYTES) == 1
     assert error.value == b"out is null"
     assert lib.nlse_metal_device_name(None, ERROR_BYTES) == 1
     assert lib.nlse_metal_device_name(error, 0) == 1

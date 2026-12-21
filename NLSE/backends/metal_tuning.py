@@ -12,6 +12,11 @@ setting lets VkFFT make one, and kept in ``metal_tuning.json`` in the cache
 directory for ``tuning_cache.CACHE_LIFETIME``, under the lock and with the
 helpers of ``tuning_cache``. ``NLSE_FORCE_TUNING=1`` measures again.
 
+Then whether a plane of powers of two steps its split runs on the two fused
+passes (native/metal/fused_axis.metal) rather than VkFFT, and how many columns
+a group of the first takes: 4 at 1024x1024, 2 at 2048x2048, 1 at 4096x4096 on
+an M3 Max, where they take about half of VkFFT's time ("Fused axis passes").
+
 A radial line's run (``Segment.hankel``) has no VkFFT setting: what is measured
 there, per rows, nodes and non-locality and kept alike, is whether libnlse_metal's
 Hankel product (kernels.metal hankel_gemm) steps at least ``NATIVE_MARGIN``
@@ -36,6 +41,8 @@ import mlx.core as mx
 
 from .. import _native
 from ..kernels.metal_step import (
+    AXIS_MAX_POINTS,
+    AXIS_MIN_POINTS,
     PROPAGATOR_GRID,
     PROPAGATOR_SEPARABLE,
     MetalStep,
@@ -57,20 +64,25 @@ from . import tuning_cache
 # Bytes of VkFFT's coalescedMemory measured: its own 64 and below, the
 # fastest of each grid among them.
 COALESCED_BYTES = (8, 16, 32, 64)
+# Columns a group of the fused column pass takes, measured where they fit.
+FUSED_COLUMNS = (1, 2, 4, 8, 16)
 # coalescedMemory that leaves VkFFT's own choice; used, uncached, where all fail.
 VKFFT_DEFAULT = 0
 # 3: measured on MLX's command buffer, without the queue depth of 2's own queue;
 # 4: on a lone plane's convolution where the setting lets it run; 5: the step by
-# increment, out of place, its nonlinear pass reading the increment too.
-CACHE_VERSION = "5"
+# increment, out of place, its nonlinear pass reading the increment too; 6: the
+# fused passes' columns beside it.
+CACHE_VERSION = "6"
 CACHE_NAME = "Metal tuning"
 LOCK_NAME = "metal_tuning.lock"
 LABEL = "Metal"
 # Steps run before and while timing a candidate, and passes over all of them,
-# the second in reverse order so a drifting load favours none.
+# every other one in reverse order so a drifting load favours none.
 WARMUP_STEPS = 2
 TUNE_STEPS = 20
-TUNE_PASSES = 2
+# Beside a process stepping 2048² on the GPU, 2 passes picked a coalescedMemory 12 to
+# 50% slower 8 times of 20 at 1024² and at 2048², 8 passes 0 and 2 times (M3 Max).
+TUNE_PASSES = 8
 # Steps a radial product's candidate is timed over: 20 take 1 to 10 ms, near a
 # run's fixed cost, and spread 16 to 80% run to run; 100 spread 1 to 13%
 # (M3 Max, 515 to 2048 nodes, 9 and 16 rows).
@@ -92,6 +104,7 @@ class Setting(NamedTuple):
     """What a grid's context is made with."""
 
     coalesced_bytes: int
+    fused_columns: int = 0  # 0 keeps VkFFT's step
 
 
 class Product(Enum):
@@ -112,9 +125,10 @@ UNTUNED = Setting(VKFFT_DEFAULT)
 _SETTLED: dict[tuple[str | None, str], Setting | Product] = {}
 
 
-# The contexts kept, by thread, batch size, kind (a radial line's or not) and grid, the least recently used
-# first, and their lock. One a thread: a context's last run is an MLX array, which
-# MLX evaluates only in the thread that made it, and the next fill waits for it.
+# The contexts kept, by thread, batch size, kind (a radial line's or not) and grid,
+# the least recently used first, and their lock. One a thread: a context's last run
+# is an MLX array, which MLX evaluates only in the thread that made it, and the next
+# fill waits for it.
 _contexts: OrderedDict = OrderedDict()
 _contexts_lock = threading.Lock()
 
@@ -138,7 +152,7 @@ def tuned_step(grid: tuple, batch: int = 1, *, hankel: bool = False) -> MetalSte
         if step is None and hankel:
             step = MetalStep(grid, batch=batch, hankel=True)
         elif step is None:
-            step = MetalStep(grid, *setting(grid), batch)
+            step = MetalStep(grid, *setting(grid), batch=batch)
         _contexts[key] = step
         _drop_over_budget()
     return step
@@ -188,7 +202,8 @@ def setting(grid: tuple) -> Setting:
         Setting: ``UNTUNED`` while another process measures it, or where every
             candidate failed, which is not cached.
     """
-    chosen = _chosen(_cache_key(grid), functools.partial(_measured, grid), _usable)
+    measure = functools.partial(_measured, grid)
+    chosen = _chosen(_cache_key(grid), measure, functools.partial(_usable, grid))
     return UNTUNED if chosen is None else chosen
 
 
@@ -287,10 +302,11 @@ def _usable_product(entry: object) -> Product | None:
     return Product(product) if tuning_cache.fresh(entry) else None
 
 
-def _usable(entry: object) -> Setting | None:
+def _usable(grid: tuple, entry: object) -> Setting | None:
     """Return a cached entry's setting if ``_entry`` could have made it, fresh.
 
     Args:
+        grid (tuple): The entry's grid.
         entry (object): What the cache holds under a key.
 
     Returns:
@@ -298,10 +314,12 @@ def _usable(entry: object) -> Setting | None:
     """
     if not isinstance(entry, dict):
         return None
-    coalesced = entry.get("coalesced_bytes")
+    coalesced, columns = entry.get("coalesced_bytes"), entry.get("fused_columns")
     if type(coalesced) is not int or coalesced not in COALESCED_BYTES:
         return None
-    return Setting(coalesced) if tuning_cache.fresh(entry) else None
+    if type(columns) is not int or columns not in (0, *_fused_columns(grid)):
+        return None
+    return Setting(coalesced, columns) if tuning_cache.fresh(entry) else None
 
 
 def _entry(value: Setting | Product) -> dict:
@@ -357,15 +375,28 @@ def _measured(grid: tuple) -> Setting | None:
     if best is None:
         say(f"Metal step on {_name(grid)}: every candidate failed, the defaults kept.")
     else:
+        fused = best.fused_columns
+        passes = f"fused passes, {fused} columns a group" if fused else "VkFFT's step"
         say(
             f"Metal step on {_name(grid)}: VkFFT coalescedMemory"
-            f" {best.coalesced_bytes} B."
+            f" {best.coalesced_bytes} B, {passes}."
         )
     return best
 
 
+def _fused_columns(grid: tuple) -> list[int]:
+    """Return the ``FUSED_COLUMNS`` the grid's context takes; [] where none."""
+    fused = len(grid) == 2 and all(
+        n.bit_count() == 1 and AXIS_MIN_POINTS <= n <= AXIS_MAX_POINTS for n in grid
+    )
+    return [c for c in FUSED_COLUMNS if c * grid[0] <= AXIS_MAX_POINTS] if fused else []
+
+
 def _measure(grid: tuple) -> Setting | None:
-    """Return the fastest of ``COALESCED_BYTES``, best of ``TUNE_PASSES`` each.
+    """Return the fastest of ``COALESCED_BYTES``, then of it and the fused steps.
+
+    Best of ``TUNE_PASSES`` each. The fused step does not read ``coalescedMemory``,
+    which the grid's other runs (a coupled pair's, RK4's) do.
 
     Args:
         grid (tuple): ``(ny, nx)``, ``(1, nx)`` or ``(ny, nx, nz)``.
@@ -374,8 +405,12 @@ def _measure(grid: tuple) -> Setting | None:
         Setting or None:
             The smaller value on a tie; None if every ``coalescedMemory`` failed.
     """
-    candidates = [Setting(c) for c in COALESCED_BYTES]
-    return _fastest(candidates, functools.partial(_time_candidate, grid))
+    time_candidate = functools.partial(_time_candidate, grid)
+    best = _fastest([Setting(c) for c in COALESCED_BYTES], time_candidate)
+    if best is None:
+        return None
+    fused = [best._replace(fused_columns=c) for c in _fused_columns(grid)]
+    return _fastest([best, *fused], time_candidate) if fused else best
 
 
 def _measured_product(nodes: int, rows: int, non_local: bool) -> Product | None:

@@ -1,13 +1,14 @@
 import functools
 import math
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any, ClassVar
 
 import matplotlib.pyplot as plt
 import numpy as np
 from scipy.constants import c, epsilon_0
 
-from ..backends.backend import Coupling, Splitting
+from ..backends.backend import Coupling, LinearStep, Splitting
 from ..kernels import moments
 from ..kernels.batching import scalar_value
 from ..kernels.templating import Rk4StageMode
@@ -969,6 +970,12 @@ class CNLSE(NLSE):
     def _native_bypassed(self, *, rk4: bool) -> tuple[type, tuple]:
         """Return CNLSE and the coupled steps' names a native segment replaces."""
         return CNLSE, COUPLED_RK4_BYPASSED if rk4 else COUPLED_BYPASSED
+
+    def _linear_step(self, delta_z: float, rows: int) -> LinearStep:
+        """Return NLSE's, its factors one tuple per component (``_plane_factors``)."""
+        step = super()._linear_step(delta_z, rows)
+        factors = self._plane_factors(step.propagator, step.unnorm_ifft)
+        return replace(step, factors=factors)
 
     def _native_coupling(self) -> Coupling:
         """Return the second component's constants and the cross terms, per component."""

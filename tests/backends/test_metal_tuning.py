@@ -131,7 +131,7 @@ def test_the_tuned_step_uses_the_measured_values():
     step = metal_tuning.tuned_step((NY, NX))
     assert step.coalesced_bytes in metal_tuning.COALESCED_BYTES
     measured = metal_tuning.setting((NY, NX))
-    assert metal_tuning.Setting(step.coalesced_bytes) == measured
+    assert measured == (step.coalesced_bytes, step.fused_columns)
     assert metal_tuning.tuned_step((NY, NX)) is step
 
 
@@ -186,23 +186,66 @@ def test_a_failure_left_unchecked_raises_before_tuning():
         step.close()
 
 
-def test_each_pass_times_every_coalesced_memory_the_second_in_reverse(monkeypatch):
-    """Every ``coalescedMemory`` a pass, so a drifting load favours none; the fastest wins."""
+@pytest.mark.parametrize("columns", [0, 4], ids=["VkFFT's step", "fused"])
+def test_every_other_pass_times_the_candidates_in_reverse(monkeypatch, columns):
+    """Every ``coalescedMemory``, then its best against each fused step; the fastest wins."""
+    fastest = FAKE_BEST._replace(fused_columns=columns)
     timed = []
     monkeypatch.setattr(
         metal_tuning,
         "_time_candidate",
-        lambda grid, candidate: timed.append(candidate) or fake_seconds(candidate),
+        lambda grid, candidate: (
+            timed.append(candidate) or fake_seconds(candidate, fastest)
+        ),
     )
-    assert metal_tuning._measure((NY, NX)) == FAKE_BEST
-    candidates = [metal_tuning.Setting(c) for c in metal_tuning.COALESCED_BYTES]
-    assert len(timed) == metal_tuning.TUNE_PASSES * len(candidates)
-    assert timed[: 2 * len(candidates)] == candidates + candidates[::-1]
+    assert metal_tuning._measure((NY, NX)) == fastest
+    plain = [metal_tuning.Setting(c) for c in metal_tuning.COALESCED_BYTES]
+    fused = [FAKE_BEST._replace(fused_columns=c) for c in metal_tuning.FUSED_COLUMNS]
+    second = [FAKE_BEST, *fused]
+    assert timed == [
+        candidate
+        for stage in (plain, second)
+        for p in range(metal_tuning.TUNE_PASSES)
+        for candidate in (stage if p % 2 == 0 else stage[::-1])
+    ]
 
 
-def fake_seconds(candidate) -> float:
-    """Return a time least at ``FAKE_BEST``'s value."""
-    return abs(candidate.coalesced_bytes - FAKE_BEST.coalesced_bytes)
+def fake_seconds(candidate, fastest) -> float:
+    """Return a time least at ``fastest``."""
+    return sum(abs(a - b) for a, b in zip(candidate, fastest, strict=True))
+
+
+@pytest.mark.parametrize(
+    ("grid", "columns"),
+    [
+        ((1024, 1024), [1, 2, 4]),
+        ((4096, 32), [1]),
+        ((32, 8192), []),
+        ((48, 64), []),
+        ((1, 64), []),
+        ((64, 64, 64), []),
+    ],
+    ids=["1024", "4096 along y", "8192 along x", "48", "line", "volume"],
+)
+def test_the_fused_steps_timed_are_those_a_context_takes(grid, columns):
+    """A group's columns within 4096 points; none on a line, a volume or other lengths."""
+    assert metal_tuning._fused_columns(grid) == columns
+
+
+@pytest.mark.parametrize(
+    "columns", [None, "4", 3, 256], ids=["missing", "text", "three", "past the grid"]
+)
+def test_an_entry_of_no_candidate_is_measured_again(measures, columns):
+    """Fused columns ``_measure`` could not have chosen are not used."""
+    metal_tuning.setting((NY, NX))
+    metal_tuning._SETTLED.clear()  # as a new process
+    path = get_metal_tuning_cache_path()
+    cache = json.loads(path.read_text())
+    for entry in cache["entries"].values():
+        entry["fused_columns"] = columns
+    path.write_text(json.dumps(cache))
+    assert metal_tuning.setting((NY, NX)) == FAKE_BEST
+    assert len(measures) == 2
 
 
 @pytest.fixture
@@ -216,10 +259,10 @@ def made(monkeypatch):
     return grids
 
 
-def counted_step(grids, grid, *setting):
+def counted_step(grids, grid, *setting, **options):
     """``MetalStep``, its grid appended to ``grids`` first."""
     grids.append(tuple(grid))
-    return metal_step.MetalStep(grid, *setting)
+    return metal_step.MetalStep(grid, *setting, **options)
 
 
 def budget(monkeypatch, nbytes):
