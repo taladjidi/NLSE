@@ -9,6 +9,9 @@ Nothing here imports cupy or pyopencl, and nothing here touches a device: a
 template is text until a backend compiles it. That is deliberate — it means
 the CUDA variants can be generated and checked on a machine with no CUDA,
 which is otherwise the half of this code that no local test can reach.
+
+It also holds the small array formulas several backends share, such as
+``rabi_slope``: plain operators, on whichever arrays they are given.
 """
 
 import enum
