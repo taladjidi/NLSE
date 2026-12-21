@@ -756,8 +756,11 @@ class NLSE(StepSize):
         calling the split step function in a loop.
 
         Args:
-            E_in (np.ndarray or mx.array): Normalized input field (between 0
-                and 1). An MLX array only on the MLX backend.
+            E_in (np.ndarray or mx.array): Input field. With normalize=True
+                (the default) only its shape matters, as it is rescaled to the
+                solver's power; with normalize=False it is the field in V/m
+                (GPE: its density amplitude). An MLX array only on the MLX
+                backend.
             z (float): Propagation distance in m, not negative.
             delta_z (float, optional):
                 Step to propagate with. Defaults to None, meaning the solver
