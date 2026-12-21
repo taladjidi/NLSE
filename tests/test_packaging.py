@@ -389,17 +389,6 @@ def test_the_wheel_publishes_only_the_user_extras(wheel_path):
     )
 
 
-def ignored_package_dirs() -> tuple[str, ...]:
-    """Return the .gitignore entries under NLSE/, which the build leaves out.
-
-    Returns:
-        tuple of str: Entries such as ``NLSE/kernels/metal/``, as written in .gitignore.
-    """
-    # shortcut: literal NLSE/ prefixes only; use pathspec if globs appear there.
-    lines = (PROJECT_ROOT / ".gitignore").read_text().splitlines()
-    return tuple(line.strip() for line in lines if line.startswith("NLSE/"))
-
-
 def test_every_source_module_is_packaged(wheel_contents):
     """Every source module is in the wheel, not only in the editable install."""
     source = {
@@ -407,7 +396,6 @@ def test_every_source_module_is_packaged(wheel_contents):
         for path in (PROJECT_ROOT / "NLSE").rglob("*.py")
         if "__pycache__" not in path.parts
     }
-    source = {name for name in source if not name.startswith(ignored_package_dirs())}
     missing = sorted(source - set(wheel_contents))
     assert not missing, f"left out of the wheel: {missing}"
 
