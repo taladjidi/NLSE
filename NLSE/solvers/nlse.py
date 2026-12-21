@@ -2523,24 +2523,39 @@ class NLSE(StepSize):
         fused kernels keep using a propagator derived from the previous one.
         Records the twin's origin where ``_build_propagator`` built the
         propagator, which is what ``_propagator_factors`` offers from.
+        A propagator with an origin is replaced, never edited in place.
         """
         if self._backend.supports_unnormalized_ifft and self.propagator is not None:
-            N_fft = 1
-            for ax in self._last_axes:
-                N_fft *= self.propagator.shape[ax]
-            inv_N = (
-                np.float32(1.0 / N_fft)
-                if self.propagator.dtype == np.complex64
-                else np.float64(1.0 / N_fft)
-            )
-            self._propagator_fft = self.propagator * inv_N
-            built = self._built_step(self.propagator)
-            self._propagator_fft_origin = (
-                None if built is None else (self._propagator_fft, *built)
-            )
+            kept = self._kept_twin
+            # No origin: not from the cache, so the buffer may have been refilled.
+            if kept is None or kept[0] is not self.propagator or kept[2] is None:
+                kept = self._kept_twin = self._normalized_twin(self.propagator)
+            _, self._propagator_fft, self._propagator_fft_origin = kept
         else:
             self._propagator_fft = None
             self._propagator_fft_origin = None
+
+    def _normalized_twin(self, propagator: Any) -> tuple:
+        """Return propagator with its pre-normalized twin and the twin's origin.
+
+        Args:
+            propagator (Any): The propagator on the backend.
+
+        Returns:
+            tuple: ``(propagator, twin, origin)``, origin None where
+                ``_build_propagator`` did not build the propagator.
+        """
+        N_fft = 1
+        for ax in self._last_axes:
+            N_fft *= propagator.shape[ax]
+        inv_N = (
+            np.float32(1.0 / N_fft)
+            if propagator.dtype == np.complex64
+            else np.float64(1.0 / N_fft)
+        )
+        twin = propagator * inv_N
+        built = self._built_step(propagator)
+        return propagator, twin, None if built is None else (twin, *built)
 
     def _propagator_factors(
         self, propagator: Any, unnorm_ifft: bool, rows: int
@@ -2690,10 +2705,13 @@ class NLSE(StepSize):
             None: The block runs with whatever linear state it sets.
         """
         saved = self._linear_state()
+        # The run's twin too: a swapped-in step's would evict it from the next run.
+        kept_twin = self._kept_twin
         try:
             yield
         finally:
             self._restore_linear_state(saved)
+            self._kept_twin = kept_twin
 
     @contextlib.contextmanager
     def _trial_state_kept(self) -> Generator[None, None, None]:
@@ -3315,6 +3333,9 @@ class NLSE(StepSize):
         """
         self.propagator = None
         self.plans = None
+        # (propagator, twin, origin): the last run's pre-normalized propagator, so
+        # the next skips the multiply. Held between runs: 128 MiB at 4096^2 c64.
+        self._kept_twin: tuple | None = None
         # Each bounded, least-recently-used, through _cached. The dispersion
         # cache holds the operators and the grids a run sends with them.
         self._propagator_cache: OrderedDict[tuple, tuple] = OrderedDict()

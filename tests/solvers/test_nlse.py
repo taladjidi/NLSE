@@ -76,6 +76,7 @@ NORM_PARAMETERS = {
 }
 NORM_SOLVERS = [NLSE, NLSE_1d, NLSE_3d, CNLSE, CNLSE_1d, GPE, DDGPE]
 RUN_STEPS = 4  # steps of DZ_TEST: a run short enough to repeat
+CUT_STEPS = 4.5  # a run that ends on half a step
 NORM_BATCH = 3  # fields side by side in a batched run
 NORM_POWER2_RATIO = 0.25  # second component's power over the first's
 CACHE_CHANGES = [
@@ -319,3 +320,40 @@ def test_a_normalized_run_leaves_the_callers_field(backend, on_device):
         given = simu._backend.from_numpy(given)
     short_run(simu, given)
     np.testing.assert_array_equal(as_numpy(simu, given), field)
+
+
+@pytest.mark.parametrize("steps", [RUN_STEPS, CUT_STEPS], ids=["whole", "cut"])
+def test_runs_at_changing_steps_equal_those_of_fresh_solvers(backend, steps):
+    """What one solver keeps between runs follows the run's own propagator."""
+    kept = make_solver(backend, n=CACHE_N)
+    field = random_field(kept.XX.shape)
+    for delta_z in (DZ_TEST, DZ_TEST, STEP_CHANGE * DZ_TEST, DZ_TEST):
+        got = short_run(kept, field, steps, delta_z)
+        fresh = make_solver(backend, n=CACHE_N)
+        expected = short_run(fresh, field, steps, delta_z)
+        np.testing.assert_array_equal(got, expected, err_msg=f"step {delta_z}")
+
+
+class RefillingNLSE(NLSE):
+    """A subclass that builds every propagator into one array of its own."""
+
+    _buffer = None
+
+    def _build_propagator(self, dtype, delta_z):
+        built = super()._build_propagator(dtype, delta_z)
+        if self._buffer is None:
+            self._buffer = self._backend.copy_field(built)
+        else:
+            self._buffer[:] = built
+        return self._buffer
+
+
+def test_a_refilled_propagator_buffer_is_read_again(backend):
+    """The same array with new values is not the kept propagator."""
+    kept = make(RefillingNLSE, backend, n=CACHE_N, L=L)
+    field = random_field(kept.XX.shape)
+    short_run(kept, field)
+    got = short_run(kept, field, delta_z=STEP_CHANGE * DZ_TEST)
+    fresh = make(RefillingNLSE, backend, n=CACHE_N, L=L)
+    expected = short_run(fresh, field, delta_z=STEP_CHANGE * DZ_TEST)
+    np.testing.assert_array_equal(got, expected)
