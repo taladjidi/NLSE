@@ -130,6 +130,27 @@ def rabi_rotation_terms(angle):
     return -HALF_ANGLE_FACTOR * half_sin * half_sin, np.sin(angle)
 
 
+def rabi_slope(k1, k2, A1, A2, omega):
+    """Add the Rabi coupling to the two components' RK4 slopes.
+
+    ``k1 - 1j * omega * A2`` and ``k2 - 1j * omega * A1``: the slope of the
+    rotation ``rabi_coupling`` applies over a step. A batched omega
+    broadcasts against the components.
+
+    Args:
+        k1 (array): Slope of the first component
+        k2 (array): Slope of the second component
+        A1 (array): First component the slopes were evaluated at
+        A2 (array): Second component the slopes were evaluated at
+        omega (float or np.ndarray): Rabi coupling strength
+
+    Returns:
+        tuple[array, array]: The two slopes with the coupling added.
+    """
+    rate = -1j * omega
+    return k1 + rate * A2, k2 + rate * A1
+
+
 class RabiPlacement(enum.IntEnum):
     """Where coupled_nl_prop_c rotates the Rabi coupling (kernels.cu)."""
 

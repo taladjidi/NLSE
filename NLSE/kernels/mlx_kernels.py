@@ -24,6 +24,7 @@ from .batching import (
     uploaded_scales,
 )
 from .chi import check_chi_arguments, check_noise_arguments, chi_potential
+from .templating import rabi_slope as rabi_slope
 
 # nlse_turn and nlse_rotate, the Metal kernels' rotation (native/metal's too).
 ROTATION_HEADER = Path(__file__).parent / "mlx_source" / "rotation.metal"
@@ -1138,27 +1139,6 @@ def reservoir_step(
     return _c_reservoir_step(A1, A2, n, *(_to_mx(v) for v in coefficients))
 
 
-def rabi_slope(k1, k2, A1, A2, omega):
-    """Add the Rabi coupling to the two components' RK4 slopes.
-
-    ``k1 - 1j * omega * A2`` and ``k2 - 1j * omega * A1``: the slope of the
-    rotation ``rabi_coupling`` applies over a step. A batched omega
-    broadcasts against the components.
-
-    Args:
-        k1 (mx.array): Slope of the first component
-        k2 (mx.array): Slope of the second component
-        A1 (mx.array): First component the slopes were evaluated at
-        A2 (mx.array): Second component the slopes were evaluated at
-        omega (float or np.ndarray): Rabi coupling strength
-
-    Returns:
-        tuple[mx.array, mx.array]: The two slopes with the coupling added.
-    """
-    rate = -1j * omega
-    return k1 + rate * A2, k2 + rate * A1
-
-
 # ── Fused linear step (FFT + propagator + IFFT) ──────────────────────────────
 
 
@@ -1702,47 +1682,27 @@ def rk4_nl_rhs_c_v(
 # ── Fused RK4 split step (nl_length == 0, uncoupled only) ────────────────────
 
 
+def _rk4_slope(A, propagator, axes, rhs, *terms):
+    A_prop = mx.fft.fftn(A, axes=axes)
+    A_prop = A_prop * propagator
+    A_prop = mx.fft.ifftn(A_prop, axes=axes)
+    return rhs(A_prop, A, *terms)
+
+
 def _make_split_step_rk4(has_V, axes):
-    if not has_V:
+    rhs = _square_mod_rk4_nl_rhs_v_pure if has_V else _square_mod_rk4_nl_rhs_pure
 
-        def _pure(A, propagator, dz, alpha, g, Isat):
-            def rhs(A_in):
-                A_prop = mx.fft.fftn(A_in, axes=axes)
-                A_prop = A_prop * propagator
-                A_prop = mx.fft.ifftn(A_prop, axes=axes)
-                A_sq = (A_in * mx.conj(A_in)).real
-                sat = 1 / (1 + A_sq / Isat)
-                return A_prop + (1j * g * A_sq * sat - alpha * sat) * A_in
-
-            k1 = rhs(A)
-            k2 = rhs(A + dz / 2 * k1)
-            k3 = rhs(A + dz / 2 * k2)
-            k4 = rhs(A + dz * k3)
-            return A + dz / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
-
-    else:
-
-        def _pure(A, propagator, V_scaled, dz, alpha, g, Isat):
-            def rhs(A_in):
-                A_prop = mx.fft.fftn(A_in, axes=axes)
-                A_prop = A_prop * propagator
-                A_prop = mx.fft.ifftn(A_prop, axes=axes)
-                A_sq = (A_in * mx.conj(A_in)).real
-                sat = 1 / (1 + A_sq / Isat)
-                return (
-                    A_prop + (1j * g * A_sq * sat - alpha * sat + 1j * V_scaled) * A_in
-                )
-
-            k1 = rhs(A)
-            k2 = rhs(A + dz / 2 * k1)
-            k3 = rhs(A + dz / 2 * k2)
-            k4 = rhs(A + dz * k3)
-            return A + dz / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
+    def _pure(A, propagator, dz, *terms):
+        k1 = _rk4_slope(A, propagator, axes, rhs, *terms)
+        k2 = _rk4_slope(A + dz / 2 * k1, propagator, axes, rhs, *terms)
+        k3 = _rk4_slope(A + dz / 2 * k2, propagator, axes, rhs, *terms)
+        k4 = _rk4_slope(A + dz * k3, propagator, axes, rhs, *terms)
+        return A + dz / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
 
     return mx.compile(_pure)
 
 
-_SPLIT_STEP_RK4_CACHE: dict[tuple, object] = {}
+_SPLIT_STEP_RK4_CACHE: dict[tuple, Callable] = {}
 
 
 def split_step_rk4_fused(
@@ -1776,17 +1736,16 @@ def split_step_rk4_fused(
     if key not in _SPLIT_STEP_RK4_CACHE:
         _SPLIT_STEP_RK4_CACHE[key] = _make_split_step_rk4(V_scaled is not None, axes)
     fn = _SPLIT_STEP_RK4_CACHE[key]
-    if V_scaled is not None:
-        return fn(
-            A,
-            propagator,
-            V_scaled,
-            _to_mx(dz),
-            _to_mx(alpha),
-            _to_mx(g),
-            _to_mx(Isat),
-        )
-    return fn(A, propagator, _to_mx(dz), _to_mx(alpha), _to_mx(g), _to_mx(Isat))
+    potential = () if V_scaled is None else (V_scaled,)
+    return fn(
+        A,
+        propagator,
+        _to_mx(dz),
+        *potential,
+        _to_mx(alpha),
+        _to_mx(g),
+        _to_mx(Isat),
+    )
 
 
 # ── Fused coupled split step (nl_length == 0) ─────────────────────────────
@@ -1992,68 +1951,31 @@ def split_step_coupled_fused(
 
 
 def _make_rk4_rhs_coupled(has_V, axes):
-    if not has_V:
-
-        def _pure(
-            A_in,
-            propagator,
-            alpha1,
-            alpha2,
-            g11,
-            g12,
-            g21,
-            g22,
-            Isat1,
-            Isat2,
-        ):
-            k = mx.fft.fftn(A_in, axes=axes)
-            k = k * propagator
-            k = mx.fft.ifftn(k, axes=axes)
-            a1, a2 = _components(A_in, axes)
-            sq1 = (a1 * mx.conj(a1)).real
-            sq2 = (a2 * mx.conj(a2)).real
-            sat = 1 / (1 + sq1 / Isat1 + sq2 / Isat2)
-            interact1 = 1j * (g11 * sq1 + g12 * sq2) * sat
-            interact2 = 1j * (g22 * sq2 + g21 * sq1) * sat
-            l1, l2 = _components(k, axes)
-            k1 = l1 + (interact1 - alpha1 * sat) * a1
-            k2 = l2 + (interact2 - alpha2 * sat) * a2
-            return _pair(k1, k2, axes)
-
-    else:
-
-        def _pure(
-            A_in,
-            propagator,
-            V1,
-            V2,
-            alpha1,
-            alpha2,
-            g11,
-            g12,
-            g21,
-            g22,
-            Isat1,
-            Isat2,
-        ):
-            k = mx.fft.fftn(A_in, axes=axes)
-            k = k * propagator
-            k = mx.fft.ifftn(k, axes=axes)
-            a1, a2 = _components(A_in, axes)
-            sq1 = (a1 * mx.conj(a1)).real
-            sq2 = (a2 * mx.conj(a2)).real
-            sat = 1 / (1 + sq1 / Isat1 + sq2 / Isat2)
-            interact1 = 1j * (g11 * sq1 + g12 * sq2) * sat
-            interact2 = 1j * (g22 * sq2 + g21 * sq1) * sat
-            l1, l2 = _components(k, axes)
-            k1 = l1 + (interact1 - alpha1 * sat + 1j * V1) * a1
-            k2 = l2 + (interact2 - alpha2 * sat + 1j * V2) * a2
-            return _pair(k1, k2, axes)
+    def _pure(A_in, propagator, *rest):
+        potentials = rest[:2] if has_V else ()
+        alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2 = rest[len(potentials) :]
+        k = mx.fft.fftn(A_in, axes=axes)
+        k = k * propagator
+        k = mx.fft.ifftn(k, axes=axes)
+        a1, a2 = _components(A_in, axes)
+        sq1 = (a1 * mx.conj(a1)).real
+        sq2 = (a2 * mx.conj(a2)).real
+        sat = 1 / (1 + sq1 / Isat1 + sq2 / Isat2)
+        interact1 = 1j * (g11 * sq1 + g12 * sq2) * sat
+        interact2 = 1j * (g22 * sq2 + g21 * sq1) * sat
+        l1, l2 = _components(k, axes)
+        rate1 = interact1 - alpha1 * sat
+        rate2 = interact2 - alpha2 * sat
+        if potentials:
+            V1, V2 = potentials
+            rate1 = rate1 + 1j * V1
+            rate2 = rate2 + 1j * V2
+        return _pair(l1 + rate1 * a1, l2 + rate2 * a2, axes)
 
     return mx.compile(_pure)
 
 
-_RK4_RHS_COUPLED_CACHE: dict[tuple, object] = {}
+_RK4_RHS_COUPLED_CACHE: dict[tuple, Callable] = {}
 
 
 def rk4_rhs_coupled_fused(
@@ -2104,38 +2026,8 @@ def rk4_rhs_coupled_fused(
     if key not in _RK4_RHS_COUPLED_CACHE:
         _RK4_RHS_COUPLED_CACHE[key] = _make_rk4_rhs_coupled(has_V, axes)
     fn = _RK4_RHS_COUPLED_CACHE[key]
-    a1_mx = _to_mx(alpha1)
-    a2_mx = _to_mx(alpha2)
-    g11_mx = _to_mx(g11)
-    g12_mx = _to_mx(g12)
-    g21_mx = _to_mx(g21)
-    g22_mx = _to_mx(g22)
-    Isat1_mx = _to_mx(Isat1)
-    Isat2_mx = _to_mx(Isat2)
-    if has_V:
-        return fn(
-            A_in,
-            propagator,
-            V1_scaled,
-            V2_scaled,
-            a1_mx,
-            a2_mx,
-            g11_mx,
-            g12_mx,
-            g21_mx,
-            g22_mx,
-            Isat1_mx,
-            Isat2_mx,
-        )
-    return fn(
-        A_in,
-        propagator,
-        a1_mx,
-        a2_mx,
-        g11_mx,
-        g12_mx,
-        g21_mx,
-        g22_mx,
-        Isat1_mx,
-        Isat2_mx,
+    potentials = (V1_scaled, V2_scaled) if has_V else ()
+    scalars = tuple(
+        _to_mx(value) for value in (alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2)
     )
+    return fn(A_in, propagator, *potentials, *scalars)
