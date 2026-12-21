@@ -1,6 +1,7 @@
 """Tests that backend capability flags match what the kernels actually provide."""
 
 import ast
+import inspect
 from pathlib import Path
 
 import numpy as np
@@ -145,6 +146,33 @@ def test_a_missing_capability_has_its_fallback(backend_name):
             f"{backend_name} does not declare {flag}, so the solver calls "
             f"{missing}, which its kernels lack"
         )
+
+
+def kernel_signatures(backend_name):
+    """Return the arguments of each public kernel of a backend, by its name."""
+    kernels = get_backend(backend_name).kernels
+    return {
+        name: tuple(inspect.signature(function).parameters)
+        for name, function in inspect.getmembers(kernels, inspect.isroutine)
+        if not name.startswith("_") and function.__module__.startswith("NLSE.")
+    }
+
+
+def test_a_kernel_backends_share_has_one_signature():
+    """Kernels the solvers call alike take the same arguments on every backend.
+
+    MLX's linear_step once dropped unnorm_ifft, and nothing compared them.
+    """
+    signatures = {}
+    for backend_name in AVAILABLE_BACKENDS:
+        for name, arguments in kernel_signatures(backend_name).items():
+            signatures.setdefault(name, {})[backend_name] = arguments
+    differing = {
+        name: by_backend
+        for name, by_backend in signatures.items()
+        if len(set(by_backend.values())) > 1
+    }
+    assert not differing
 
 
 def round_trip(backend, plans, field, normalize):
