@@ -2127,7 +2127,9 @@ class NLSE(StepSize):
         """Return what the dispersion operator depends on: the grid and k.
 
         Both cache keys are built from it, so a solver whose operator reads
-        more than this overrides it alone.
+        more than this overrides it alone. It also holds for the operator's terms
+        per axis, so an attribute read outside it (a loss of one's own) leaves a
+        stale propagator for a new step too.
 
         Returns:
             tuple: ``(NX, NY, k)``.
@@ -2295,6 +2297,9 @@ class NLSE(StepSize):
         operator = np.ascontiguousarray(
             self._compute_propagator_rk4(), dtype=np.complex128
         )
+        # A row operator broadcasts over the grid: its one axis is not the first.
+        if operator.ndim < rank:
+            return None
         lead, grid = operator.shape[:-rank], operator.shape[-rank:]
         planes = tuple(map(self._split_operator, operator.reshape(-1, *grid)))
         return None if any(axes is None for axes in planes) else (lead, planes)

@@ -1,10 +1,11 @@
 """Where the nonlinear step may run inside the linear step's transforms."""
 
+import threading
 from functools import partial
 
 import numpy as np
 import pytest
-from helpers import ARGUMENTS, WAIST, as_numpy, make
+from helpers import ARGUMENTS, AVAILABLE_BACKENDS, SMALL, WAIST, as_numpy, make
 from NLSE import CNLSE, GPE, NLSE, Method, NLSE_1d, NLSE_3d, Splitting
 from NLSE.callbacks import _trial_propagation
 from NLSE.solvers.nlse import YOSHIDA_WEIGHTS
@@ -34,6 +35,8 @@ OTHER_STEP = 2 * DELTA_Z  # m, a step the propagator is built for, not taken
 RETUNE = 2.0  # factor on the wavenumber once the propagator is built
 # rad, phase of the largest eigenvalue over the step the increment grid is checked at.
 GRID_PHASE = 3.0
+# rad, the same for a short step, where exp(z) - 1 keeps mostly the rounding of 1.
+SMALL_PHASE = 1e-3
 NEW_STEPS = 3  # step sizes asked for after the first propagator
 # Loss of Re(g) dz at the grid's edge along x over DELTA_Z (dimensionless): its
 # factor exp(85) is past INCREMENT_FACTOR_BOUND and still finite.
@@ -500,18 +503,80 @@ def test_one_field_then_a_batch_each_get_their_rows():
     assert np.abs(got - twin).max() <= tolerance(simu, np.complex64, DELTA_Z)
 
 
-@pytest.mark.parametrize("cls", [NLSE, CNLSE, NLSE_3d])
-def test_the_increment_grid_is_the_exponential_less_one(backend, cls):
-    """``P - 1`` built from its factors is expm1 of the operator's step."""
-    simu = cls(**ARGUMENTS[cls] | {"backend": backend, "V": None})
+def increment_case(cls, backend, phase):
+    """Return a solver, the step of that phase, and expm1 of its operator's step.
+
+    The plane has half as many rows as columns, and a pair's k2 is not its k.
+
+    Args:
+        cls (type): Solver class.
+        backend (str): Backend name.
+        phase (float): Phase of the largest eigenvalue over the step, in rad.
+
+    Returns:
+        tuple: ``(simu, delta_z, expected, bound)``, the bound per element:
+            ROUNDINGS float32 eps of the two terms ``expm1`` of each axis.
+    """
+    simu = cls(**ARGUMENTS[cls] | {"backend": backend, "V": None, "NY": SMALL // 2})
+    if cls is CNLSE:
+        simu.k2 = RETUNE * simu.k
     operator = np.asarray(simu._compute_propagator_rk4(), np.complex128)
-    delta_z = GRID_PHASE / np.abs(operator).max()
+    delta_z = phase / np.abs(operator).max()
+    exponent = operator * delta_z
+    # The operator is 0 at the origin, so these two are its terms per axis.
+    rank = len(simu._last_axes)
+    rest = np.take(exponent, [0], axis=-rank)
+    first = exponent
+    for axis in range(1 - rank, 0):
+        first = np.take(first, [0], axis=axis)
+    terms = np.abs(np.expm1(first)) + np.abs(np.expm1(rest))
+    bound = ROUNDINGS * np.finfo(np.float32).eps * terms
+    return simu, delta_z, np.expm1(exponent), bound
+
+
+@pytest.mark.parametrize("phase", [GRID_PHASE, SMALL_PHASE])
+@pytest.mark.parametrize("cls", [NLSE, CNLSE, NLSE_3d])
+def test_the_increment_grid_is_the_exponential_less_one(backend, cls, phase):
+    """``P - 1`` built from its factors is expm1 of the operator's step."""
+    simu, delta_z, expected, bound = increment_case(cls, backend, phase)
     assert simu._increment_planes(delta_z) is not None, "not built from factors"
     got = as_numpy(simu, simu._build_propagator(np.complex64, delta_z))
-    expected = np.expm1(operator * delta_z)
     assert got.shape == expected.shape
-    bound = (ROUNDINGS + GRID_PHASE) * np.finfo(np.float32).eps
-    assert np.abs(got - expected).max() <= bound
+    assert np.all(np.abs(got - expected) <= bound)
+
+
+class RowDispersion(NLSE):
+    """An NLSE diffracting along x alone, its operator one row."""
+
+    def _compute_propagator_rk4(self) -> np.ndarray:
+        """Return the operator as a row, which broadcasts over y."""
+        return -0.5j * self.Kx**2 / self.k
+
+
+def test_a_row_operator_is_not_split_and_broadcasts_along_x():
+    """One axis of an operator is the grid's last, not its first."""
+    simu = make(RowDispersion, "CPU", n=N, NY=NY)
+    assert simu._dispersion_planes() is None, "a row split as one axis of the grid"
+    got = simu._build_propagator(np.complex64, DELTA_Z)
+    row = np.expm1(-0.5j * simu.Kx**2 / simu.k * DELTA_Z).astype(np.complex64)
+    np.testing.assert_array_equal(
+        np.broadcast_to(got, (NY, N)), np.broadcast_to(row, (NY, N))
+    )
+
+
+@pytest.mark.skipif("MLX" not in AVAILABLE_BACKENDS, reason="needs MLX")
+def test_an_increment_grid_built_on_another_thread_reads_here():
+    """A cached grid left unscheduled is tied to the stream of its builder."""
+    simu, delta_z, _, bound = increment_case(NLSE, "MLX", GRID_PHASE)
+    built = []
+    worker = threading.Thread(
+        target=lambda: built.append(simu._build_propagator(np.complex64, delta_z))
+    )
+    worker.start()
+    worker.join()
+    twin = increment_case(NLSE, "CPU", GRID_PHASE)[0]
+    expected = twin._build_propagator(np.complex64, delta_z)
+    assert np.all(np.abs(as_numpy(simu, built[0]) - expected) <= bound)
 
 
 def test_a_new_step_does_not_rebuild_the_operator(monkeypatch, backend):
