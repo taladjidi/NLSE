@@ -30,11 +30,8 @@ import scipy
 from NLSE import NLSE, Splitting
 from NLSE.backends import cpu_fft, cpu_tuning, tune_cpu_step
 from NLSE.backends.cpu import CPUBackend
-from profile_backends import WAIST, interleave, step_slope
+from profile_backends import ISAT, N2, POWER, WAIST, interleave, step_slope
 
-POWER = 1.05  # W
-N2 = -1.6e-9  # m^2/W
-ISAT = 1e5  # W/m^2
 # Step at 1024^2, scaled by the cell area below: the split step's dispersion
 # cap scales so (NLSE/solvers/step_size.py, _dispersion_max_dz), and a capped
 # step is taken as several, which the slope would count as one.

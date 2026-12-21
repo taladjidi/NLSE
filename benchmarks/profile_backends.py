@@ -24,6 +24,7 @@ a different amount of work. What is compared is the cost of one step.
 """
 
 import argparse
+import contextlib
 import json
 import os
 import shutil
@@ -36,14 +37,15 @@ from collections.abc import Callable, Mapping
 from functools import partial
 from inspect import signature
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
 # Held fixed so a cell is the same work at both revisions.
 WAIST = 2.23e-3
-POWER = 1.05
-N2 = -1.6e-9
-ISAT = 1e5
+POWER = 1.05  # W
+N2 = -1.6e-9  # m^2/W
+ISAT = 1e5  # W/m^2
 DELTA_Z = 1e-4
 # Largest grid that takes DELTA_Z unchanged at this window. The split-step
 # limit is 6.19e-5 m at 1024² and the RK4 bound 4.35e-5 m at 2048² (the
@@ -78,6 +80,38 @@ MS_PER_S = 1e3  # milliseconds per second
 
 DEFAULT_SIZES = (128, 256, 512)
 DEFAULT_METHODS = ("split_step", "RK4")
+
+
+def refuse_callback(plan, symbol: str) -> bool:
+    """Stand in for ``_CuFFTPlan._callback_plan``: no plan takes a callback.
+
+    Args:
+        plan (_CuFFTPlan): The plan asking.
+        symbol (str): The callback it asks for.
+
+    Returns:
+        bool: False: the plan runs without the callback.
+    """
+    return False
+
+
+def callbacks(enabled: bool) -> contextlib.AbstractContextManager:
+    """Return a context in which new CUPY plans take their store callbacks, or not.
+
+    Args:
+        enabled (bool): Whether a plan built inside may fold steps into its transforms.
+
+    Returns:
+        contextlib.AbstractContextManager:
+            Nothing to undo when ``enabled``; otherwise the patch of
+            ``_CuFFTPlan._callback_plan`` that declines every callback.
+    """
+    if enabled:
+        return contextlib.nullcontext()
+    # Imported here: it needs CuPy, and the tests import this file without.
+    from NLSE.backends.cupy_backend import _CuFFTPlan
+
+    return mock.patch.object(_CuFFTPlan, "_callback_plan", refuse_callback)
 
 
 def load_package(root: str | None):

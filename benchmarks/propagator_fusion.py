@@ -18,26 +18,31 @@ than being divided by the step count -- the same reason profile_backends.py
 does it that way.
 
 The unfused side is the path a plan takes where cuFFT refuses every
-callback (``fusion_allowed`` below), and a plan settles what it fuses as it
-runs, so each side starts from the backend's plans cleared.
+callback (``callbacks`` in profile_backends.py), and a plan settles what it
+fuses as it runs, so each side starts from the backend's plans cleared.
 """
 
 import argparse
-import contextlib
 import statistics
 import sys
 import time
 from functools import partial
-from unittest import mock
 
 import numpy as np
 from NLSE import CNLSE, NLSE, Method, Splitting
 from NLSE.backends import get_backend
-from profile_backends import WAIST, check_step_kept, interleave, step_for, step_slope
+from profile_backends import (
+    ISAT,
+    N2,
+    POWER,
+    WAIST,
+    callbacks,
+    check_step_kept,
+    interleave,
+    step_for,
+    step_slope,
+)
 
-POWER = 1.05
-N2 = -1.6e-9
-ISAT = 1e5
 BACKEND = "CUPY"  # the only backend with a store callback
 STEPS_LOW = 20
 STEPS_HIGH = 220
@@ -89,42 +94,10 @@ def time_run(cls, n, steps, dtype, **kw):
     return elapsed
 
 
-def refuse_every_callback(plan, symbol):
-    """Stand in for ``_CuFFTPlan._callback_plan``: no plan takes a callback.
-
-    Args:
-        plan (_CuFFTPlan): The plan asking.
-        symbol (str): The callback it asks for.
-
-    Returns:
-        bool: False: the plan runs without the callback.
-    """
-    return False
-
-
-def fusion_allowed(fuse):
-    """Return a context in which new CUPY plans may take their callbacks, or not.
-
-    Args:
-        fuse (bool): Whether a plan built inside may fold steps into its transforms.
-
-    Returns:
-        contextlib.AbstractContextManager:
-            Nothing to undo when ``fuse``; otherwise the patch of
-            ``_CuFFTPlan._callback_plan`` that declines every callback.
-    """
-    if fuse:
-        return contextlib.nullcontext()
-    # Imported here: it needs CuPy, and the tests import this file without.
-    from NLSE.backends.cupy_backend import _CuFFTPlan
-
-    return mock.patch.object(_CuFFTPlan, "_callback_plan", refuse_every_callback)
-
-
 def per_step(cls, n, fuse, dtype, **kw):
     """Return the cost of one step, as the slope between two step counts."""
     get_backend(BACKEND).clear_fft_plans()
-    with fusion_allowed(fuse):
+    with callbacks(fuse):
         run = partial(time_run, cls, n, dtype=dtype, **kw)
         # The warm-up: the first run of a size compiles the kernels and the
         # callback, which belongs to neither point on the line.
