@@ -126,18 +126,9 @@ class NLSE_1d(LineGrid):
         A_plot = self._to_plot_array(A_plot, 2)
         fig, ax = plt.subplots(1, 2, layout="constrained", figsize=(10, 5))
         fig.suptitle(rf"Field at $z$ = {z:.2e} m")
-        if A_plot.ndim == 2:
-            for i in range(A_plot.shape[0]):
-                ax[0].plot(
-                    self.X * MM_PER_M,
-                    self._plot_density_scale * np.abs(A_plot[i, :]) ** 2,
-                )
-                ax[1].plot(self.X * MM_PER_M, np.unwrap(np.angle(A_plot[i, :])))
-        elif A_plot.ndim == 1:
-            ax[0].plot(
-                self.X * MM_PER_M, self._plot_density_scale * np.abs(A_plot) ** 2
-            )
-            ax[1].plot(self.X * MM_PER_M, np.unwrap(np.angle(A_plot)))
+        for line in np.atleast_2d(A_plot):
+            ax[0].plot(self.X * MM_PER_M, self._plot_density_scale * np.abs(line) ** 2)
+            ax[1].plot(self.X * MM_PER_M, np.unwrap(np.angle(line)))
         ax[0].set_title(r"$|\psi|^2$")
         ax[0].set_ylabel(r"Intensity $\frac{\epsilon_0 c}{2}|\psi|^2$ in W/cm$^2$")
         ax[1].set_title(r"Phase $\mathrm{arg}(\psi)$")
