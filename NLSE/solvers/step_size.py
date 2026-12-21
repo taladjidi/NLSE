@@ -185,6 +185,23 @@ class StepSize:
         """
         return {"kinetic": self._kinetic_rate(A), **self._real_space_rates(A)}
 
+    def _step_rates(self, A: np.ndarray, method: Method) -> dict[str, float]:
+        """Return the rates method's step limits read.
+
+        RK4's read all of ``_energy_rates``. A split step applies the dispersion
+        exactly: its limits leave the kinetic rate out, and with it the transform.
+
+        Args:
+            A (np.ndarray): Normalized field, wherever the backend keeps it.
+            method (Method): Integration method.
+
+        Returns:
+            dict: ``_energy_rates`` for RK4, else ``_real_space_rates``.
+        """
+        if method is Method.RK4:
+            return self._energy_rates(A)
+        return self._real_space_rates(A)
+
     def _kinetic_rate(self, A: np.ndarray) -> float:
         """Return the dispersion's rate, weighted by the field's spectral density.
 
@@ -433,8 +450,6 @@ class StepSize:
         RK4, which approximates the whole right-hand side, and the real-space
         terms alone for split-step, which applies the linear part exactly.
 
-        Costs one FFT, against a propagation about to run thousands.
-
         Args:
             A (np.ndarray): Normalized field (possibly on device).
             method (Method): Integration method.
@@ -442,14 +457,14 @@ class StepSize:
                 Distance about to be propagated, which bounds the step from
                 above. Without it the medium length stands in.
             rates (dict or None):
-                ``_energy_rates(A)``, if the caller already has it. Without it
-                the rates are reduced here.
+                ``_step_rates(A, method)``, if the caller already has it. Without
+                it the rates are reduced here.
 
         Returns:
             float: Step size.
         """
         if rates is None:
-            rates = self._energy_rates(A)
+            rates = self._step_rates(A, method)
         if method is Method.RK4:
             rate = sum(rates.values())
             phase = RK4_PHASE_PER_STEP
@@ -611,8 +626,8 @@ class StepSize:
         Args:
             A (np.ndarray): Normalized field (possibly on device).
             rates (dict or None):
-                ``_energy_rates(A)``, if the caller already has it. Without it
-                the real-space rates are reduced here, with no transform.
+                Rates of A, if the caller already has them. Without them the
+                real-space ones are reduced here, with no transform.
 
         Returns:
             float: Largest step keeping the real-space phase per step below pi, and
@@ -719,8 +734,8 @@ class StepSize:
             A (np.ndarray): Normalized field (possibly on device).
             method (Method): Integration method.
             rates (dict or None):
-                ``_energy_rates(A)``, if the caller already has it. Without it
-                the rates are reduced here, once.
+                ``_step_rates(A, method)``, if the caller already has it. Without
+                it the rates are reduced here, once.
             warn (bool, optional):
                 Warn when the step is lowered. Defaults to True; False for the
                 solver's own default, which the caller did not choose.
@@ -729,7 +744,7 @@ class StepSize:
             float: The step to actually take.
         """
         if rates is None:
-            rates = self._energy_rates(A)
+            rates = self._step_rates(A, method)
         if method is Method.RK4:
             max_dz = self._rk4_max_dz(A)
             label = "RK4 stability"

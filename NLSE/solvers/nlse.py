@@ -976,7 +976,7 @@ class NLSE(StepSize):
         Returns:
             float: The step, signed like the one given.
         """
-        rates = self._energy_rates(A)
+        rates = self._step_rates(A, method)
         warn = warn and delta_z is not None
         if delta_z is None:
             delta_z = self._default_delta_z(A, method, z, rates)
@@ -3915,7 +3915,7 @@ class NLSE(StepSize):
 
         Args:
             A (np.ndarray): Normalized field (possibly on device).
-            rates (dict or None): ``_energy_rates(A)``, if the caller already has it.
+            rates (dict or None): Rates of A, if the caller already has them.
 
         Returns:
             float: RK4's stability limit, or the split-step limit, divided by
