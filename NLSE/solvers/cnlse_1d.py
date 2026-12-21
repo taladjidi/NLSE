@@ -1,11 +1,10 @@
 from typing import ClassVar
 
-import matplotlib.pyplot as plt
 import numpy as np
 
 from ..utils import __BACKEND__
 from .cnlse import CNLSE
-from .nlse import LINE_ROWS, MM_PER_M, show_if_possible
+from .nlse import LINE_ROWS, MM_PER_M, panels, show_if_possible
 from .nlse_1d import LineGrid
 from .units import Unit, in_units
 
@@ -109,7 +108,7 @@ class CNLSE_1d(LineGrid, CNLSE):
             z (float): Propagation distance in m.
         """
         A_plot = self._to_plot_array(A_plot, 2)
-        fig, ax = plt.subplots(2, 2, layout="constrained", figsize=(10, 10))
+        fig, ax = panels(2, 2, (10, 10))
         fig.suptitle(rf"Field at $z$ = {z:.2e} m")
         # plot amplitudes and phases
         for row, name in enumerate((r"\psi_1", r"\psi_2")):

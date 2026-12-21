@@ -8,7 +8,6 @@ from typing import Any
 
 import numpy as np
 import numpy.typing as npt
-from scipy import fft as scipy_fft
 
 from ..kernels import cpu as kernels_cpu
 from ..kernels.cpu import BLOCKED_AXES
@@ -400,6 +399,9 @@ def _scipy_transformed(
     array: np.ndarray, axes: tuple, forward: bool, normalize: bool
 ) -> np.ndarray:
     """Transform with ``scipy.fft`` exactly as 5.0.0 did, for what FFTW does not take."""
+    # Loaded at first use: scipy.fft slows the package's import.
+    from scipy import fft as scipy_fft
+
     if forward:
         return scipy_fft.fftn(array, axes=axes, overwrite_x=True, workers=-1)
     return scipy_fft.ifftn(

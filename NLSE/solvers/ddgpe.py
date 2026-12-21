@@ -7,7 +7,6 @@ from collections.abc import Callable, Generator
 from typing import Any, ClassVar
 
 import numpy as np
-from scipy.linalg import expm
 
 from ..backends.backend import HALF_KICK, Drive, Method, Splitting
 from ..kernels.metal_step import DRIVE_TERMS
@@ -174,6 +173,9 @@ def _reservoir_member(
     Returns:
         tuple of float: amplitude, decay, gain, phase_n and phase_i.
     """
+    # Loaded at first use: scipy.linalg slows the package's import.
+    from scipy.linalg import expm
+
     flow = np.array(
         [[0.0, -g_r, 0.0], [0.0, -gamma_r, gamma_in], [0.0, 0.0, -gamma_in]]
     )
