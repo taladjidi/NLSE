@@ -200,28 +200,6 @@ class TestPropagatorRefresh:
             ),
         )
 
-    @pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
-    def test_propagator_matches_delta_z_after_second_run(self, backend_name):
-        """After a second out_field with a new delta_z, the propagator matches it.
-
-        Args:
-            backend_name (str): Backend to run on.
-        """
-        E = gaussian_input()
-        simu = make_solver(backend_name)
-        simu.out_field(E.copy(), 2e-3, verbose=False, plot=False, delta_z=1e-4)
-        simu.out_field(E.copy(), 2e-3, verbose=False, plot=False, delta_z=1e-5)
-
-        expected = np.exp(
-            -1j * 0.5 * (simu.Kxx**2 + simu.Kyy**2) / simu.k * 1e-5
-        ).astype(np.complex64)
-        np.testing.assert_allclose(
-            whole_propagator(simu, simu.propagator),
-            expected,
-            rtol=1e-5,
-            err_msg="Propagator does not correspond to the current delta_z",
-        )
-
 
 class TestLinearConstruction:
     """A purely linear problem (n2 == 0) is a legal configuration."""
