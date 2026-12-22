@@ -76,6 +76,17 @@ def spy_open_segment(backend, seg, *, serve, taken):
     return stepper
 
 
+def run_segment(backend, segment):
+    """Return a segment's field after one closed run of its steps, None if declined."""
+    stepper = backend.open_segment(segment)
+    if stepper is None:
+        return None
+    else:
+        return stepper.advance(
+            segment.field, segment.n_steps, opening=True, closing=True
+        )
+
+
 def noted_kernel(passes, name, *, kernel, builds, **defines):
     """Return the passes' kernel, noting the terms of a medium's build."""
     if "HAS_LOSS_" in defines:

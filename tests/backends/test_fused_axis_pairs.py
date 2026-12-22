@@ -18,6 +18,7 @@ from helpers import (
     CurvedOnGrid,
     full_terms,
     noted_kernel,
+    run_segment,
     set_curved_rk4,
     spy_open_segment,
     stub_tuner,
@@ -154,7 +155,7 @@ def is_flat(step):
 
 def run(gpu, seg):
     """Return a host segment's field after its steps in the passes, on the host."""
-    out = gpu.run_segment(on_device(gpu, seg))
+    out = run_segment(gpu, on_device(gpu, seg))
     assert out is not None, "the segment was not served"
     return gpu.to_numpy(out)
 
@@ -557,7 +558,7 @@ def test_what_the_passes_do_not_serve_is_handed_back(case, gpu):
     if isinstance(pair.g12, np.ndarray):
         coupling = dataclasses.replace(placed.coupling, g12=put(gpu, pair.g12))
         placed = dataclasses.replace(placed, coupling=coupling)
-    assert gpu.run_segment(placed) is None
+    assert run_segment(gpu, placed) is None
 
 
 def refuse_build(passes, name, defines, *, attempts):
@@ -585,11 +586,11 @@ def test_a_pass_that_does_not_build_is_asked_once(kind, gpu, monkeypatch):
     monkeypatch.setattr(fused_axis, "_WARNED", set())
     seg = on_device(gpu, lossy_segment(kind, Splitting.LIE))
     with pytest.warns(UserWarning, match="fused-axis passes failed"):
-        assert gpu.run_segment(seg) is None
+        assert run_segment(gpu, seg) is None
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         for _ in range(FAILED_RUNS):
-            assert gpu.run_segment(seg) is None
+            assert run_segment(gpu, seg) is None
     assert attempts
     assert len(attempts) == len(set(attempts)), attempts
 
