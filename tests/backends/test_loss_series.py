@@ -22,7 +22,7 @@ from .test_cuda_source_on_host import (
 
 pytestmark = needs_compiler
 
-# |u| at the end of the series' range (the spec of this test).
+# |u| at the end of the series' range: the kernels' NLSE_LOSS_SOLVED_LIMIT.
 REACH = 0.1
 INTENSITIES = (0, 1 / 3, 1, 3, 100)  # |A|^2 / Isat
 STEPS = tuple(t for t in np.linspace(-1, 1, 9) if t)  # of REACH
