@@ -11,7 +11,13 @@ import warnings
 
 import numpy as np
 import pytest
-from helpers import spy_open_segment, stub_tuner
+from helpers import (
+    CurvedExciton,
+    CurvedOnGrid,
+    set_curved_rk4,
+    spy_open_segment,
+    stub_tuner,
+)
 from NLSE import CNLSE, DDGPE, CNLSE_1d, Splitting
 from NLSE.backends import fused_axis, get_backend, list_available_backends
 from NLSE.backends.backend import Coupling, Drive, LinearStep, Method, Segment
@@ -547,12 +553,9 @@ def test_a_pass_that_does_not_build_is_asked_once(kind, gpu, monkeypatch):
     assert len(attempts) == len(set(attempts)), attempts
 
 
-def solver_runs(
-    gpu, make_solver, field, splitting, monkeypatch, served=True, **options
-):
-    """Return the passes' field and the FFT path's, the passes checked ``served``.
+def solver_runs(gpu, make_solver, field, splitting, monkeypatch, **options):
+    """Return the passes' field and the FFT path's, the passes checked taken.
 
-    ``served``: whether the passes are to take every segment or to decline every one.
     ``options`` holds what out_field takes besides.
     """
     taken, results = [], []
@@ -566,7 +569,7 @@ def solver_runs(
             field, STEPS * DZ, delta_z=DZ, splitting=splitting, verbose=False, **options
         )
         results.append(np.asarray(gpu.to_numpy(out)))
-    assert taken and set(taken) == {served}, f"passes taken: {taken}"
+    assert taken and all(taken), "the passes did not step it"
     return results
 
 
@@ -661,43 +664,9 @@ def test_a_driven_polariton_run_matches_the_fft_path(
     assert relative_l2(passes, fft) < FFT_PATH_RTOL
 
 
-class CurvedExciton(DDGPE):
-    """A DDGPE whose exciton disperses too: its propagator is not flat."""
-
-    def _branches(self):
-        """Return DDGPE's branches, the exciton's curved."""
-        branches = super()._branches()
-        branches[..., 0, :, :] += branches[..., 1, :, :] / 2
-        return branches
-
-
-def curve_exciton(operator):
-    """Return the operator with half the cavity's added to the exciton's."""
-    curved = operator.copy()
-    curved[..., 0, :, :] += curved[..., 1, :, :] / 2
-    return curved
-
-
-class CurvedOnGrid(DDGPE):
-    """A DDGPE whose exciton disperses on the grid's operator alone."""
-
-    def _operator_on_grid(self):
-        """Return DDGPE's operator, the exciton's curved."""
-        return curve_exciton(super()._operator_on_grid())
-
-
-def curved_rk4(own):
-    """Return ``own()``, a _compute_propagator_rk4, the exciton's curved."""
-    return curve_exciton(own())
-
-
 def curved_rk4_solver(backend):
     """Return DDGPE with a curved _compute_propagator_rk4 set on the instance."""
-    simu = polariton_solver(backend)
-    simu._compute_propagator_rk4 = functools.partial(
-        curved_rk4, simu._compute_propagator_rk4
-    )
-    return simu
+    return set_curved_rk4(polariton_solver(backend))
 
 
 # Solvers whose exciton disperses, by what was overridden.
@@ -718,21 +687,24 @@ def test_only_a_flat_exciton_is_said_to_be_flat(case, gpu):
 
 
 @pytest.mark.parametrize("case", ["operator on grid", "instance rk4"])
-def test_a_dispersing_exciton_s_run_matches_the_fft_path(case, gpu, monkeypatch):
-    """The passes decline a curved exciton, so it keeps its dispersion."""
+def test_a_dispersing_exciton_keeps_its_dispersion(case, gpu, monkeypatch):
+    """With the passes allowed, a curved exciton gives the CPU's complex128 field."""
     make_solver = DISPERSING_EXCITONS[case]
-    simu = make_solver(gpu.name)
-    passes, fft = solver_runs(
-        gpu,
-        make_solver,
-        polariton_field(simu),
-        Splitting.LIE,
-        monkeypatch,
-        served=False,
-        laser_excitation=None,
-        callback_args=[pump_and_probe(simu)],
+    taken = []
+    spy = functools.partialmethod(
+        spy_open_segment, serve=type(gpu).open_segment, taken=taken
     )
-    assert relative_l2(passes, fft) < FFT_PATH_RTOL
+    monkeypatch.setattr(type(gpu), "open_segment", spy)
+    simu = make_solver(gpu.name)
+    field = polariton_field(simu)
+    args = {"delta_z": DZ, "splitting": Splitting.LIE, "verbose": False}
+    args |= {"laser_excitation": None, "callback_args": [pump_and_probe(simu)]}
+    got = gpu.to_numpy(simu.out_field(field, STEPS * DZ, **args))
+    reference = make_solver("CPU").out_field(
+        field.astype(np.complex128), STEPS * DZ, **args
+    )
+    assert relative_l2(got, reference) < FFT_PATH_RTOL
+    assert taken and not any(taken), f"passes taken: {taken}"
 
 
 def pair_solver(backend, axes=2, grid=(N, N), wells=False, **medium):

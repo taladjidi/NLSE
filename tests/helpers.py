@@ -2,6 +2,7 @@
 
 import contextlib
 import ctypes
+import functools
 
 import numpy as np
 import pytest
@@ -32,6 +33,8 @@ AVAILABLE_BACKENDS = list_available_backends()
 # plane, M3 Max), 3e-12 in tests/solvers/test_callbacks.py; 0 on CPU, CL and the
 # radial line's Hankel program. About three times the most.
 METAL_LAUNCH_ATOL = 4e-9
+# Of the cavity's dispersion, given to the exciton by the curved DDGPEs, unitless.
+EXCITON_SHARE = 0.5
 
 
 # Convergence order of each splitting and of RK4: the slope
@@ -533,3 +536,39 @@ def skip_without_double(backend, dtype):
     """
     if dtype == np.complex128 and not get_backend(backend).supports_double_precision():
         pytest.skip(f"{backend} has no double precision")
+
+
+class CurvedExciton(DDGPE):
+    """A DDGPE whose exciton disperses too: its propagator is not flat."""
+
+    def _branches(self):
+        """Return DDGPE's branches, the exciton's curved."""
+        return curve_exciton(super()._branches())
+
+
+def curve_exciton(operator):
+    """Return the operator with a share of the cavity's added to the exciton's."""
+    curved = operator.copy()
+    curved[..., 0, :, :] += EXCITON_SHARE * curved[..., 1, :, :]
+    return curved
+
+
+class CurvedOnGrid(DDGPE):
+    """A DDGPE whose exciton disperses on the grid's operator alone."""
+
+    def _operator_on_grid(self):
+        """Return DDGPE's operator, the exciton's curved."""
+        return curve_exciton(super()._operator_on_grid())
+
+
+def curved_rk4(own):
+    """Return ``own()``, a _compute_propagator_rk4, the exciton's curved."""
+    return curve_exciton(own())
+
+
+def set_curved_rk4(simu):
+    """Return simu with a curved _compute_propagator_rk4 set on the instance."""
+    simu._compute_propagator_rk4 = functools.partial(
+        curved_rk4, simu._compute_propagator_rk4
+    )
+    return simu
