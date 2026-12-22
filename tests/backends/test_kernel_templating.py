@@ -319,7 +319,7 @@ GRID_MARKER = re.compile(r"^// \{\{(END_)?GRID_BLOCK\}\}.*\n", re.MULTILINE)
 GRID_TERMS = {
     "OpenCL": (
         r"__global const float* \1, const int \1_start",
-        r"\1[\1_start + idx - (int)get_global_offset(0)]",
+        r"\1[\1_start + GRID_ID]",
     ),
     "CUDA": (r"const float* \1", r"\1[idx]"),
 }

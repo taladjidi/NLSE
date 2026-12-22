@@ -4910,11 +4910,11 @@ of 5 interleaved rounds, load 1 to 3 on the RTX 3050 and 2 to 19 on the M3 Max:
 | 64 lines of 4096 | 2.77 | 0.0450 | 62x | 1.162 | 0.0333 | 35x |
 | 512 lines of 1024 | 21.06 | 0.0528 | 399x | 8.960 | 0.0363 | 247x |
 
-(The first three RTX 3050 rows are the table above's.) The last two gains are
-not the transforms': VkFFT's path launches its kernels once per member where a
-grid is shared by the batch (`_member_launches`), 41 us a line on the RTX
-3050, and the passes take the batch in one launch. What stays on VkFFT keeps
-that cost.
+(The first three RTX 3050 rows are the table above's.) The last two gains are not the
+transforms': VkFFT's path launches its kernels once per member where a grid is shared by
+the batch (`_member_launches`), 41 us a line on the RTX 3050, and the passes take the
+batch in one launch. What stayed on VkFFT kept that cost until members that share their
+numbers and grids took one launch (2026-12-22).
 
 **Error**, relative L2 against the complex128 CPU field after 200 steps of the
 same 16 cases: the passes are at 0.85 to 1.01 times VkFFT's on the RTX 3050
@@ -6915,6 +6915,58 @@ library / passes:
 Both trees chose the same step in every row, and the same shapes on CUPY. On
 OpenCL shapes differ between rounds of one tree as between trees, by 0.2% on a
 2048² pair (RTX 3050).
+
+### Many steps of a line in one launch (2026-12-22)
+
+**A 1D run takes up to 64 linear sub-steps a launch on CUPY and OpenCL —
+deployed** (2026-12-22). A line, or a coupled pair's two, fits in local memory
+from one step to the next, so `line_pass` and `pair_pass` loop there instead of
+writing the field out and reading it back, and a launch's fixed cost is shared
+by its steps. The field is that of one step a launch, bit for bit, on both
+backends and for every splitting, medium and pair
+(`tests/backends/test_fused_axis_lines.py`).
+
+`NLSE_1d.out_field`, Strang, complex64, lossless and saturable, us a step from
+the slope between a tenth of the steps and all, base (00cf1d3f) and patch
+interleaved in two processes, median of 7:
+
+| CUPY, RTX 3050: members x points | base | patch | gain | with V, base | patch | gain |
+|---|---|---|---|---|---|---|
+| 1 x 256 | 3.49 | 2.18 | 1.60 | 3.73 | 2.22 | 1.68 |
+| 1 x 1024 | 5.48 | 3.78 | 1.45 | 5.85 | 3.82 | 1.53 |
+| 1 x 4096 | 11.21 | 11.25 | 1.00 | 11.26 | 11.23 | 1.00 |
+| 64 x 256 | 4.51 | 2.74 | 1.65 | 4.99 | 2.82 | 1.77 |
+| 64 x 1024 | 11.13 | 7.54 | 1.48 | 11.75 | 8.45 | 1.39 |
+| 64 x 4096 | 45.98 | 40.34 | 1.14 | 48.18 | 40.42 | 1.19 |
+| 512 x 256 | 13.54 | 9.90 | 1.37 | 13.68 | 10.03 | 1.36 |
+| 512 x 1024 | 58.08 | 48.33 | 1.20 | 59.08 | 49.01 | 1.21 |
+| 512 x 4096 | 294.54 | 262.31 | 1.12 | 270.34 | 261.66 | 1.03 |
+
+The gain is largest where the launch weighs most, short and few lines. CUPY's
+base already replayed its steps from a captured graph, hence less than the
+probe's 1.3 to 5 times. On the same GPU's OpenCL only the probe is measured, the
+kernel alone, 1 to 64 steps a launch: 11.99 to 1.71 us a step for one line of
+256, 48.62 to 24.31 for 64 of 4096, 300.6 to 150.4 for 512 of 4096.
+
+- **Length of a launch.** 64 sub-steps are within 5% of 512 (RTX 3050, 1 to 512
+  lines of 256 to 4096); 8 give most of the gain. A launch also stops at 2^27
+  points times sub-steps, 14 ms at the RTX 3050's 0.1 ns each: Windows resets a
+  GPU after [2 s](https://learn.microsoft.com/en-us/windows-hardware/drivers/display/timeout-detection-and-recovery).
+- **Yoshida and Strang.** The nonlinear lengths are a table on the device, a row
+  a sub-step, then the closing one: a launch holds whole Yoshida steps (21), and
+  the opening and closing halves of a merged Strang run cost no launch.
+- **Potential.** Read at each step, not held in registers: it costs 0 to 3% of a
+  step in eight of the nine cells above, 12% at 64 x 1024.
+- **Grids.** Their line pass does not loop (`PART_` 1): the PTX of 40
+  builds (five lengths, 8 and 16 slots, three media and the pair) is the base's.
+  The half step that opens a Strang or Yoshida run on a grid uses the looping
+  build (`PART_` 0) once a run: its PTX is not the base's, and it is not timed.
+
+**Open:** `out_field` is not timed on OpenCL (RTX 3050, M3 Max), nor coupled
+pairs on any device. A line's shape is still raced at one step a launch, and so
+is the passes' race against the library's step. The probe's best shapes at 64
+steps were others: 512 lines of 4096 took 217 us a step on CUPY at the best one,
+against 262 at the one kept.
 
 ### What Python costs a CuPy step
 

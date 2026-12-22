@@ -73,6 +73,13 @@
   bytes a point instead of 624 and no copy a slope, where each parameter has one
   value a field (`libnlse_cpu` ABI 22). @@C2@@ (`docs/optimization-log.md`,
   "RK4 in the mixed domain on the CPU"). Such a run holds four more fields.
+- **A 1D run takes many steps in one launch on CUPY and OpenCL**, up to 64
+  linear sub-steps (`NLSE_1d`, `CNLSE_1d` and batches of them, complex64, 256
+  to 4096 points): the lines stay in the GPU's local memory between steps. A
+  Strang step of one field goes
+  from 3.49 to 2.18 us for one line of 256 points, 11.1 to 7.5 for 64 of 1024
+  and 295 to 262 for 512 of 4096; one line of 4096 gains nothing (CUPY, RTX
+  3050); pairs are not timed. The field is the same bit for bit.
 - **The phase-front page's scan runs its points side by side on Metal**
   (`SCAN_THREADS = 4`; serial on CPU, where four attempts oversubscribe
   FFTW's and alkalichi's thread pools, and on CuPy, whose workers have no

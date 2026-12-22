@@ -267,6 +267,8 @@ class FusedAxisStepper:
         closing = (*joins[:-1], self._join(after * lengths[-1], -half))
         # one of the two is 0: a merged run's body is Lie
         opening = half + before * lengths[0]
+        if self._column is None:
+            linear = self._line_run(linear, joins, closing[-1], opening)
         self._keep(segment, (linear, joins, closing, opening))
 
     def _keep(self, segment: Segment, run: tuple) -> None:
@@ -278,6 +280,25 @@ class FusedAxisStepper:
     def _join(self, a: float, b: float) -> Any:
         """Return N(a) then N(b) as line_pass takes it: N(a + b), the potential real."""
         return a + b
+
+    def _line_run(
+        self, linear: tuple, joins: tuple, closing: Any, opening: float
+    ) -> fa.LineRun:
+        """Return a line's step as ``line_steps`` repeats it.
+
+        Args:
+            linear (tuple): Each sub-step's increment.
+            joins (tuple): ``_join`` after each sub-step.
+            closing (Any): The last one's where a run closes.
+            opening (float): The nonlinear length a run opens with.
+        """
+        rows = np.array([*joins, closing], np.float32)
+        return fa.LineRun(
+            self._device.concatenate(linear),
+            len(linear),
+            self._device.upload(rows),
+            opening=opening,
+        )
 
     def _opening_step(self, field: Any) -> None:
         """Take the nonlinear step a run opens with, from ``field`` into the output."""
@@ -365,6 +386,9 @@ class FusedAxisStepper:
 
     def _run(self, field: Any, n_steps: int, opening: bool, closing: bool) -> None:
         """Run the passes of ``n_steps`` steps into this stepper's output."""
+        if self._column is None:
+            self._run_lines(field, n_steps, opening, closing)
+            return
         medium = self._medium
         if opening and self._opening_length != 0.0:
             self._opening_step(field)
@@ -393,6 +417,27 @@ class FusedAxisStepper:
                 self._closing_lengths,
                 medium,
             )
+
+    def _run_lines(
+        self, field: Any, n_steps: int, opening: bool, closing: bool
+    ) -> None:
+        """Run ``n_steps`` steps of lines into this stepper's output, many a launch.
+
+        The first launch reads ``field`` and opens the run, the last closes it.
+        """
+        out = self._out
+        many = self._linear.steps_a_launch(out.size)
+        whole, last = (n_steps - 1) // many, (n_steps - 1) % many + 1
+        steps = functools.partial(
+            self._line.line_steps, run=self._linear, medium=self._medium
+        )
+        source = self._device.readable(field)
+        if whole:
+            steps(source, out, steps=many, opens=opening)
+            again = functools.partial(steps, out, out, steps=many)
+            self._device.backend.execute_loop(again, whole - 1)
+            source, opening = out, False
+        steps(source, out, steps=last, opens=opening, closes=closing)
 
 
 class OneAxisStepper(FusedAxisStepper):
@@ -628,6 +673,26 @@ class PairStepper(FusedAxisStepper):
         else:
             return fa.PairJoin(a + b, None, 0.0)
 
+    def _line_run(
+        self, linear: tuple, joins: tuple, closing: Any, opening: float
+    ) -> fa.LineRun:
+        """Return a line's step as ``line_steps`` repeats it, R N its opening."""
+        first = fa.PairJoin(0.0, self._rotation(opening), opening)
+        rows = (*joins, closing, first)
+        lengths = np.array([(row.dz, row.dz2) for row in rows], np.float32)
+        rotations, members = None, 1
+        if self._half_omega is not None:
+            flat = tuple(row.rotation.reshape(-1) for row in rows)
+            rotations = self._device.concatenate(flat)
+            members = self._half_omega.size
+        return fa.LineRun(
+            self._device.concatenate(linear),
+            len(linear),
+            self._device.upload(lengths),
+            rotations,
+            members=members,
+        )
+
     def _rotation(self, h: float) -> Any:
         """Return R(h) as a line pass takes it, None for no Rabi coupling."""
         if self._half_omega is None:
@@ -833,32 +898,27 @@ def _on_last_axes(m: Any, shape: tuple, axes: int) -> bool:
 
 
 def _fused_axis_step(line, column, field, part, linear, joins, medium) -> None:
-    """Run one step's passes on the real-space field in place.
+    """Run one step's passes on a grid's real-space field in place.
 
     Each sub-step adds its increment, then takes its nonlinear step from
-    ``joins``. A grid's increment (P - 1)/N is ``(rows + offsets) columns``
+    ``joins``. The increment (P - 1)/N is ``(rows + offsets) columns``
     (``_device_ops``): col_pass takes the rows down the columns into ``part``,
     and line_pass adds FFT(part) to W FFT(field) along the lines, W the
     offsets times the rows' length, before the columns factor.
 
     Args:
         line (FusedAxisPasses): The last axis's kernels.
-        column (FusedAxisPasses or None): The first axis's, None for a line.
+        column (FusedAxisPasses): The first axis's.
         field (array): In real space.
-        part (array or None): A grid's col_pass output, of field's shape.
-        linear (tuple): Per sub-step, its increment (a line) or ``(rows,
-            columns, W)`` (a grid).
+        part (array): col_pass's output, of field's shape.
+        linear (tuple): Per sub-step, its ``(rows, columns, W)``.
         joins (tuple): The nonlinear step after each sub-step, a float, or a
             coupled pair's ``PairJoin``.
         medium (Any): The medium as line_pass takes it, or a ``PairMedium``,
             whose lines pair_pass steps two by two.
     """
-    for op, dz in zip(linear, joins, strict=True):
-        if column is None:
-            P, W = op, None
-        else:
-            rows, P, W = op
-            column.col_pass(field, part, rows)
+    for (rows, P, W), dz in zip(linear, joins, strict=True):
+        column.col_pass(field, part, rows)
         if isinstance(medium, fa.PairMedium):
             line.pair_pass(field, field, P, medium, dz, part=part, W=W)
         else:
