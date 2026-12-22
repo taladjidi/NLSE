@@ -8,7 +8,7 @@ import math
 import warnings
 from collections import OrderedDict
 from collections.abc import Callable, Iterator, Mapping
-from functools import partial
+from functools import cache, partial
 from typing import Any, ClassVar, TypeVar
 
 import numpy as np
@@ -1974,6 +1974,35 @@ class NLSE(Propagator, StepSize):
         )
         return response, unnorm
 
+    def _nonlocal_axes_on_device(self) -> tuple | None:
+        """Return the response as one term per axis, float32 on the backend, if known.
+
+        Returns:
+            tuple or None: ``(along_y, along_x)``, ``(nl_length Ky)^2`` and
+                ``(nl_length Kx)^2``, the response being ``1 / (1 + along_y +
+                along_x)``; None off a 2D grid, or where a subclass has its own.
+        """
+        own = all(
+            getattr(getattr(self, hook), "__func__", None) is getattr(NLSE, hook)
+            for hook in ("_transverse_k_squared", "_nonlocal_response")
+        )
+        if not own or len(self._last_axes) != FUSED_TRANSFORM_AXES:
+            return None
+        key = (
+            *self._propagator_rk4_cache_key(),
+            "nl_axes",
+            float(self.nl_length),
+            self._backend.name,
+        )
+        return self._dispersion_cached(key, self._nonlocal_axes_sent)
+
+    def _nonlocal_axes_sent(self) -> tuple:
+        """Send ``_nonlocal_axes_on_device``'s terms to the backend."""
+        return tuple(
+            self._backend.from_numpy(((self.nl_length * K) ** 2).astype(np.float32))
+            for K in (self.Ky, self.Kx)
+        )
+
     def _nonlocal_response_sent(self, dtype: np.dtype, unnorm: bool) -> Any:
         """Send the response to the backend, with the transform's 1/N if unnorm.
 
@@ -3113,6 +3142,12 @@ class NLSE(Propagator, StepSize):
             else partial(self._linear_steps, body, delta_z, A)
         )
         alpha_half, g, Isat_conv = self._nl_constants()
+        response = axes = None
+        if self.nl_length > 0:
+            dtype = self._field_dtype(A)
+            # kept for the segment's life: a callback may change nl_length after it
+            response = cache(lambda: self._nonlocal_response_on_device(dtype)[0])
+            axes = cache(self._nonlocal_axes_on_device)
         return Segment(
             field=A,
             n_steps=n_steps,
@@ -3125,11 +3160,8 @@ class NLSE(Propagator, StepSize):
             V_scaled=self._V_scaled,
             linear=linear,
             transform_axes=len(self._last_axes),
-            nl_response=(
-                self._nonlocal_response_on_device(self._field_dtype(A))[0]
-                if self.nl_length > 0
-                else None
-            ),
+            nl_response=response,
+            nl_axes=axes,
             method=method,
             coupling=self._native_coupling(),
             drive=self._segment_drive(start, n_steps, delta_z),

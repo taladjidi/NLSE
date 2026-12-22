@@ -7,13 +7,12 @@ import functools
 
 import numpy as np
 import pytest
+from helpers import WAIST, WINDOW, as_numpy, gaussian_beam, make
 from NLSE import NLSE, ChiTable, Splitting
 from NLSE.backends import fused_axis, get_backend, list_available_backends
-from NLSE.kernels.fused_axis import LENGTHS, KerrMedium, PassShape
+from NLSE.kernels.fused_axis import LENGTHS, KerrMedium, PassShape, Smoothing
 from scipy.constants import c, epsilon_0
 from scipy.special import lambertw
-
-from ..helpers import WAIST, WINDOW, as_numpy, gaussian_beam, make
 
 BACKENDS = [
     name
@@ -56,6 +55,9 @@ CASES = (
     "a chi table",
     "a chi table a member",
 )
+NONLOCAL_CASES = tuple(case for case in CASES if "chi" not in case)
+SMOOTHED = 60e-6  # m, the non-local response's length: 5 points of the grid
+RIPPLE = 0.6  # of the mean, the modulation of the intensity the passes smooth
 RUN = fused_axis.OneAxisStepper._run  # before a test counts it
 
 
@@ -107,7 +109,9 @@ def runs(backend, monkeypatch):
 
 def solver(backend, **changes):
     """Return an NLSE on N by N points unless changed, in steps of DZ."""
+    nl_length = changes.pop("nl_length", 0.0)
     simu = make(NLSE, backend, N, **changes)
+    simu.nl_length = nl_length
     simu.delta_z = DZ
     return simu
 
@@ -127,7 +131,7 @@ def stepped(simu, field, z=STEPS * DZ, **options):
     return as_numpy(simu, simu.out_field(field, z, **{**QUIET, **options}))
 
 
-def case_of(case, backend):
+def case_of(case, backend, nl_length=0.0):
     """Return a case's solver and field, a tilted beam off the centre."""
     members = MEMBERS if "a member" in case or case == "a sweep" else None
     factor = 1.0 if members is None else members
@@ -135,6 +139,8 @@ def case_of(case, backend):
     match case:
         case "a grid" | "a batch" | "a well" | "a well a member":
             pass
+        case "unsaturated":
+            changes = {"Isat": np.inf}
         case "lossless":
             changes = {"alpha": 0.0, "Isat": np.inf}
         case "wide":
@@ -150,7 +156,7 @@ def case_of(case, backend):
             changes = {"alpha": 0.0, "n2": 0.0, "Isat": np.inf}
         case _:
             raise ValueError(case)
-    simu = solver(backend, **changes)
+    simu = solver(backend, nl_length=nl_length, **changes)
     if "well" in case:
         well = np.exp(-(simu.XX**2 + 2 * simu.YY**2) / WAIST**2)
         simu.V = (-WELL_DEPTH * well * factor).astype(np.float32)
@@ -309,3 +315,83 @@ def test_a_propagator_past_the_increments_keeps_the_library_s_step(backend, runs
     out = stepped(simu, field)
     assert runs == []
     assert np.isfinite(out).all()
+
+
+@pytest.mark.parametrize(("slots", "tile"), SHAPES)
+@pytest.mark.parametrize("n", LENGTHS)
+@pytest.mark.parametrize("column", [False, True], ids=["lines", "columns"])
+def test_a_medium_reads_the_smoothed_intensity(n, slots, tile, column, backend):
+    """A ripple of wavenumber q turns the phase by 1 / (1 + (l q)^2) of its own."""
+    xp = get_backend(backend)
+    # the transform along the pass's axis is n long, the smoothing's N
+    along = built(xp._fused_axis, PassShape(n, slots, tile, pad_shift=0))
+    across = built(xp._fused_axis, PassShape(N, SLOTS, tile, pad_shift=0))
+    if along is None or across is None:
+        pytest.skip("past this device's limits")
+    ny, nx = (n, N) if column else (N, n)
+    ky, kx = MODE
+    y, x = np.meshgrid(np.arange(ny) / ny, np.arange(nx) / nx, indexing="ij")
+    ripple = RIPPLE * np.cos(2 * np.pi * (ky * y + kx * x))
+    phases = np.array([1.0, 2.0]).reshape(-1, 1, 1)  # two members, by their intensity
+    intensity = phases * (1 + ripple)
+    # (l K)^2 of each axis, the response of the mode 1 / (1 + (ky^2 + kx^2) / 100)
+    squares = [(np.fft.fftfreq(m, 1 / m) / 10) ** 2 for m in (ny, nx)]
+    columns, lines = (xp.from_numpy(s.astype(np.float32)) for s in squares)
+    half = nx // 2 + tile
+    room = 2 * max(ny * half, (ny // 2 + 1) * nx)
+    S = xp._fused_axis.empty((room,))
+    smoothing = Smoothing(S, half, lines, columns)
+    field = xp.from_numpy(np.sqrt(intensity).astype(np.complex64))
+    medium = KerrMedium(None, np.float32([[0.0, 1.0, np.inf]]))
+    along.intensity_pass(field, field, smoothing, column=column)
+    across.smooth_pass(field, smoothing, column=not column)
+    along.nonlocal_pass(field, field, medium, smoothing, column=column, dz=1.0)
+    smoothed = phases * (1 + ripple / (1 + (ky**2 + kx**2) / 100))
+    expected = np.sqrt(intensity) * np.exp(1j * smoothed)
+    assert relative_l2(xp.to_numpy(field), expected) < PASS_RTOL
+
+
+@pytest.mark.filterwarnings("ignore:splitting=Splitting.YOSHIDA on a complex64")
+@pytest.mark.parametrize("splitting", list(Splitting))
+@pytest.mark.parametrize("case", ("unsaturated", *NONLOCAL_CASES))
+def test_a_non_local_medium_gives_the_library_s_field(
+    case, splitting, backend, runs, monkeypatch
+):
+    """Each medium, batch, grid and splitting smooths as the vendor's transforms do."""
+    simu, field = case_of(case, backend, SMOOTHED)
+    out = stepped(simu, field, splitting=splitting)
+    assert runs == [STEPS], "the passes did not step it"
+    library, _ = case_of(case, backend, SMOOTHED)
+    monkeypatch.setattr(type(library._backend), "open_segment", decline)
+    expected = stepped(library, field, splitting=splitting)
+    assert relative_l2(out, expected) < RUN_RTOL
+    local, _ = case_of(case, backend)
+    assert relative_l2(stepped(local, field, splitting=splitting), expected) > 1e-3
+
+
+@pytest.mark.parametrize("splitting", [Splitting.LIE, Splitting.STRANG])
+def test_a_non_local_run_cut_by_callbacks_keeps_the_field(splitting, backend, runs):
+    """Runs of one step, and a last step cut short, give the field of one run."""
+    z = (STEPS + 0.5) * DZ
+    outs = []
+    for options in ({}, {"callback": look}):
+        simu, field = case_of("a well", backend, SMOOTHED)
+        outs.append(stepped(simu, field, z, splitting=splitting, **options))
+    assert len(runs) > STEPS
+    assert relative_l2(*outs) < RUN_RTOL
+
+
+def test_a_response_of_its_own_keeps_the_library_s_step(backend, runs):
+    """A response not in terms per axis is stepped by the library's transforms."""
+
+    class Gaussian(NLSE):
+        """A medium of a Gaussian response."""
+
+        def _transverse_k_squared(self):
+            return np.expm1(super()._transverse_k_squared() * SMOOTHED**2) / SMOOTHED**2
+
+    simu = make(Gaussian, backend, N)
+    simu.delta_z, simu.nl_length = DZ, SMOOTHED
+    _, field = case_of("a grid", backend)
+    assert np.isfinite(stepped(simu, field)).all()
+    assert runs == []

@@ -730,6 +730,16 @@ class FusedAxisMedium(enum.IntEnum):
     CHI = 3  # a chi(I) table per member, or one
 
 
+class AxisPass(enum.IntEnum):
+    """The kernel of one axis a build of fused_axis.h holds."""
+
+    NONE = 0  # none: the others
+    STEP = 1  # axis_pass
+    INTENSITY = 2  # intensity_pass, a non-local step's first
+    SMOOTH = 3  # smooth_pass, its second, on the other axis
+    NONLOCAL = 4  # nonlocal_pass, its third
+
+
 def fused_axis_source(dialect: str, defines: dict) -> str:
     """Return fused_axis.h, ready to compile for complex64.
 
@@ -754,6 +764,7 @@ def fused_axis_source(dialect: str, defines: dict) -> str:
         words = {
             **FUSED_AXIS_DIALECTS[dialect],
             **{f"MEDIUM_{m.name}": int(m) for m in FusedAxisMedium},
+            **{f"AXIS_{a.name}": int(a) for a in AxisPass},
             **defines,
         }
         chi = chi_source(np.complex64, dialect, kernel=False)
