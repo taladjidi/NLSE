@@ -79,7 +79,7 @@ extern "C" __global__ void nl_prop(
 // {{END_GRID_BLOCK}}
 
 // Coupled nonlinear propagation (for CNLSE, DDGPE)
-// {{GRID_BLOCK}} alpha g11 g12 Isat1 Isat2
+// {{GRID_BLOCK}} alpha g11 g12 Isat1 Isat2 alpha2
 // {{VBLOCK}}
 extern "C" __global__ void nl_prop_c(
     {{FP2_TYPE}}* A1,
@@ -92,14 +92,30 @@ extern "C" __global__ void nl_prop_c(
     const {{FP_TYPE}} g12,
     const {{FP_TYPE}} Isat1,
     const {{FP_TYPE}} Isat2,
+    const {{FP_TYPE}} alpha2,
     const int N
 ) {
     int idx = blockDim.x * blockIdx.x + threadIdx.x;
     if (idx >= N) return;
-    {{FP_TYPE}} sat = ({{FP_TYPE}})1.0 / (({{FP_TYPE}})1.0 + A_sq_1[idx] / Isat1 + A_sq_2[idx] / Isat2);
-    {{FP_TYPE}} arg_real = -(alpha * sat V_LOSS(V, idx)) * dz;
-    {{FP_TYPE}} arg_imag = (g11 * A_sq_1[idx] * sat + g12 * A_sq_2[idx] * sat V_PHASE(V, idx)) * dz;
-    A1[idx] = nlse_scale(exp{{FP_SUFFIX}}(arg_real), nlse_rotate(A1[idx], arg_imag));
+    // nlse_coupled_element's step, of this component alone
+    {{FP_TYPE}} u1 = ({{FP_TYPE}})2.0 * alpha * dz;
+    {{FP_TYPE}} u2 = ({{FP_TYPE}})2.0 * alpha2 * dz;
+    bool solved = nlse_pair_solved(u1, u2);
+    {{FP_TYPE}} alpha_left = solved ? ({{FP_TYPE}})0.0 : alpha;
+    {{FP_TYPE}} q1 = ({{FP_TYPE}})1.0;
+    {{FP_TYPE}} q2 = ({{FP_TYPE}})1.0;
+    {{FP_TYPE}} sq1 = A_sq_1[idx];
+    {{FP_TYPE}} sq2 = A_sq_2[idx];
+    {{FP_TYPE}} sat = ({{FP_TYPE}})1.0 / (({{FP_TYPE}})1.0 + sq1 / Isat1 + sq2 / Isat2);
+    if (solved) {
+        sat = nlse_pair_loss(sat, sq1 / Isat1, sq2 / Isat2, u1, u2, &q1, &q2);
+        sq1 *= q1;
+        sq2 *= q2;
+    }
+    {{FP_TYPE}} arg_real = -(alpha_left * sat V_LOSS(V, idx)) * dz;
+    {{FP_TYPE}} arg_imag = (g11 * sq1 * sat + g12 * sq2 * sat V_PHASE(V, idx)) * dz;
+    {{FP2_TYPE}} out = nlse_scale(exp{{FP_SUFFIX}}(arg_real), nlse_rotate(A1[idx], arg_imag));
+    A1[idx] = solved ? nlse_lose(out, sat * u1 * q1) : out;
 }
 // {{END_VBLOCK}}
 // {{END_GRID_BLOCK}}

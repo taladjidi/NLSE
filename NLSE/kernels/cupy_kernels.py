@@ -396,8 +396,10 @@ class CUDAKernels:
         )
         return A
 
-    @per_member(fields=(0, 1, 2), grids=(5,), params=(4, 6, 7, 8, 9))
-    def nl_prop_c(self, A1, A_sq_1, A_sq_2, dz, alpha, V, g11, g12, Isat1, Isat2):
+    @per_member(fields=(0, 1, 2), grids=(5,), params=(4, 6, 7, 8, 9, 10))
+    def nl_prop_c(
+        self, A1, A_sq_1, A_sq_2, dz, alpha, V, g11, g12, Isat1, Isat2, alpha2
+    ):
         """Coupled nonlinear propagation with potential.
 
         Args:
@@ -405,19 +407,20 @@ class CUDAKernels:
             A_sq_1 (cp.ndarray): Intensity of component 1
             A_sq_2 (cp.ndarray): Intensity of component 2
             dz (float): Propagation step
-            alpha (float): Loss coefficient
+            alpha (float): Loss coefficient (component 1)
             V (cp.ndarray): Potential array
             g11 (float): Self-interaction strength
             g12 (float): Cross-interaction strength
             Isat1 (float): Saturation intensity (component 1)
             Isat2 (float): Saturation intensity (component 2)
+            alpha2 (float): Loss coefficient (component 2)
 
         Returns:
             cp.ndarray: The modified field array A1.
         """
         kernels = self._get_kernels(A1.dtype)
         N = int(A1.size)
-        params = self._cast(A1.dtype, dz, alpha, g11, g12, Isat1, Isat2)
+        params = self._cast(A1.dtype, dz, alpha, g11, g12, Isat1, Isat2, alpha2)
         self._launch(
             self._v_kernel(kernels, "nl_prop_c", V),
             N,
@@ -430,9 +433,9 @@ class CUDAKernels:
         )
         return A1
 
-    @per_member(fields=(0, 1, 2), params=(4, 5, 6, 7, 8))
+    @per_member(fields=(0, 1, 2), params=(4, 5, 6, 7, 8, 9))
     def nl_prop_without_V_c(
-        self, A1, A_sq_1, A_sq_2, dz, alpha, g11, g12, Isat1, Isat2
+        self, A1, A_sq_1, A_sq_2, dz, alpha, g11, g12, Isat1, Isat2, alpha2
     ):
         """Coupled nonlinear propagation without potential.
 
@@ -441,18 +444,19 @@ class CUDAKernels:
             A_sq_1 (cp.ndarray): Intensity of component 1
             A_sq_2 (cp.ndarray): Intensity of component 2
             dz (float): Propagation step
-            alpha (float): Loss coefficient
+            alpha (float): Loss coefficient (component 1)
             g11 (float): Self-interaction strength
             g12 (float): Cross-interaction strength
             Isat1 (float): Saturation intensity (component 1)
             Isat2 (float): Saturation intensity (component 2)
+            alpha2 (float): Loss coefficient (component 2)
 
         Returns:
             cp.ndarray: The modified field array A1.
         """
         kernels = self._get_kernels(A1.dtype)
         N = int(A1.size)
-        params = self._cast(A1.dtype, dz, alpha, g11, g12, Isat1, Isat2)
+        params = self._cast(A1.dtype, dz, alpha, g11, g12, Isat1, Isat2, alpha2)
         self._launch(
             kernels["nl_prop_c"],
             N,
@@ -506,19 +510,21 @@ class CUDAKernels:
         self._grid_launch("nl_prop", (A, A_sq), (dz,), (alpha, g, Isat), None)
         return A
 
-    @per_member(fields=(0, 1, 2), grids=(4, 5, 6, 7, 8, 9))
-    def grid_nl_prop_c(self, A1, A_sq_1, A_sq_2, dz, alpha, V, g11, g12, Isat1, Isat2):
+    @per_member(fields=(0, 1, 2), grids=(4, 5, 6, 7, 8, 9, 10))
+    def grid_nl_prop_c(
+        self, A1, A_sq_1, A_sq_2, dz, alpha, V, g11, g12, Isat1, Isat2, alpha2
+    ):
         """``nl_prop_c`` with every medium term a grid."""
-        medium = (alpha, g11, g12, Isat1, Isat2)
+        medium = (alpha, g11, g12, Isat1, Isat2, alpha2)
         self._grid_launch("nl_prop_c", (A1, A_sq_1, A_sq_2), (dz,), medium, V)
         return A1
 
-    @per_member(fields=(0, 1, 2), grids=(4, 5, 6, 7, 8))
+    @per_member(fields=(0, 1, 2), grids=(4, 5, 6, 7, 8, 9))
     def grid_nl_prop_without_V_c(
-        self, A1, A_sq_1, A_sq_2, dz, alpha, g11, g12, Isat1, Isat2
+        self, A1, A_sq_1, A_sq_2, dz, alpha, g11, g12, Isat1, Isat2, alpha2
     ):
         """``nl_prop_without_V_c`` with every medium term a grid."""
-        medium = (alpha, g11, g12, Isat1, Isat2)
+        medium = (alpha, g11, g12, Isat1, Isat2, alpha2)
         self._grid_launch("nl_prop_c", (A1, A_sq_1, A_sq_2), (dz,), medium, None)
         return A1
 

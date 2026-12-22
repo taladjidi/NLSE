@@ -56,19 +56,20 @@ constexpr std::size_t MOMENTS_ROUND = 256;
 // unblocked (nlse_cpu_linear_increment_c64) and blocked steps both.
 constexpr double INCREMENT_WEIGHT = 1.0;
 
-// The nonlinear step's constants, at the field's width; g12 and isat2 are the
-// other component's, read by the coupled step only.
+// The nonlinear step's constants, at the field's width; g12, isat2 and alpha2
+// are the other component's, read by the coupled step only (alpha2 not by the
+// slope).
 template <class T>
 struct Scalars {
-    T dz, alpha, g, isat, g12, isat2;
+    T dz, alpha, g, isat, g12, isat2, alpha2;
 };
 
 // A grid medium (nlse_cpu_grid_* in include/nlse_cpu.h): one value per element
-// of each of Scalars' terms but dz, at the field's width. g12 and isat2 are
-// the other component's, null for one component.
+// of each of Scalars' terms but dz, at the field's width. g12, isat2 and alpha2
+// are the other component's, null for one component, alpha2 for a slope too.
 template <class T>
 struct Medium {
-    const T *alpha, *g, *isat, *g12, *isat2;
+    const T *alpha, *g, *isat, *g12, *isat2, *alpha2;
 };
 
 // The chi(I) medium of nlse_cpu_chi_medium_* (include/nlse_cpu.h) at the
@@ -199,9 +200,11 @@ const Table<T> &table();
 // One component's scalars leave the other's out: no interaction, no saturation.
 template <class T>
 Scalars<T> at_width(double dz, double alpha, double g, double isat, double g12 = 0,
-                    double isat2 = std::numeric_limits<double>::infinity()) {
+                    double isat2 = std::numeric_limits<double>::infinity(),
+                    double alpha2 = 0) {
     return {static_cast<T>(dz),   static_cast<T>(alpha), static_cast<T>(g),
-            static_cast<T>(isat), static_cast<T>(g12),   static_cast<T>(isat2)};
+            static_cast<T>(isat), static_cast<T>(g12),   static_cast<T>(isat2),
+            static_cast<T>(alpha2)};
 }
 
 }  // namespace nlse::kernels

@@ -1084,6 +1084,7 @@ class CNLSE(NLSE):
                 g12,
                 Isat_conv,
                 Isat_conv2,
+                alpha2_half,
             )
             A2 = self._nl_kernel("nl_prop_without_V_c")(
                 A2,
@@ -1095,6 +1096,7 @@ class CNLSE(NLSE):
                 g21,
                 Isat_conv2,
                 Isat_conv,
+                alpha_half,
             )
         else:
             A1 = self._nl_kernel("nl_prop_c")(
@@ -1108,6 +1110,7 @@ class CNLSE(NLSE):
                 g12,
                 Isat_conv,
                 Isat_conv2,
+                alpha2_half,
             )
             A2 = self._nl_kernel("nl_prop_c")(
                 A2,
@@ -1120,6 +1123,7 @@ class CNLSE(NLSE):
                 g21,
                 Isat_conv2,
                 Isat_conv,
+                alpha_half,
             )
         return A1, A2
 

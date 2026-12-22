@@ -144,21 +144,21 @@ int nl_prop(T *field, const T *sq, const T *potential, int complex_potential,
 template <class T>
 int nl_prop_c(T *field, const T *sq1, const T *sq2, const T *potential,
               int complex_potential, std::size_t count, double dz, double alpha,
-              double g11, double g12, double isat1, double isat2) {
+              double g11, double g12, double isat1, double isat2, double alpha2) {
     if ((field == nullptr || sq1 == nullptr || sq2 == nullptr) && count != 0) {
         return NLSE_CPU_BAD_ARGUMENT;
     } else {
         Job<T *, const T *, const T *, const T *, bool, Scalars<T>> job{
             table<T>().step_coupled,
             {field, sq1, sq2, potential, complex_potential != 0,
-             at_width<T>(dz, alpha, g11, isat1, g12, isat2)},
+             at_width<T>(dz, alpha, g11, isat1, g12, isat2, alpha2)},
             count, SPAN};
         return run(job);
     }
 }
 
 // A grid medium's terms are all there: alpha, g and isat, and the other
-// component's g12 and isat2 exactly where sq2 is.
+// component's g12 and isat2 exactly where sq2 is (a step's alpha2 too).
 template <class T>
 bool medium_complete(const Medium<T> &m, const T *sq2) {
     bool coupled = sq2 != nullptr;
@@ -169,7 +169,8 @@ bool medium_complete(const Medium<T> &m, const T *sq2) {
 template <class T>
 int grid_nl_prop(T *field, const T *sq1, const T *sq2, const T *potential,
                  int complex_potential, std::size_t count, double dz, Medium<T> medium) {
-    if ((field == nullptr || sq1 == nullptr || !medium_complete(medium, sq2)) &&
+    if ((field == nullptr || sq1 == nullptr || !medium_complete(medium, sq2) ||
+         (medium.alpha2 != nullptr) != (sq2 != nullptr)) &&
         count != 0) {
         return NLSE_CPU_BAD_ARGUMENT;
     } else {
@@ -640,32 +641,35 @@ int nlse_cpu_nl_prop_c128(double *field, const double *sq, const double *potenti
 int nlse_cpu_nl_prop_c_c64(float *field, const float *sq1, const float *sq2,
                            const float *potential, int complex_potential,
                            size_t count, double dz, double alpha, double g11,
-                           double g12, double isat1, double isat2) {
+                           double g12, double isat1, double isat2,
+                           double alpha2) {
     return nl_prop_c(field, sq1, sq2, potential, complex_potential, count, dz, alpha,
-                     g11, g12, isat1, isat2);
+                     g11, g12, isat1, isat2, alpha2);
 }
 int nlse_cpu_nl_prop_c_c128(double *field, const double *sq1, const double *sq2,
                             const double *potential, int complex_potential,
                             size_t count, double dz, double alpha, double g11,
-                            double g12, double isat1, double isat2) {
+                            double g12, double isat1, double isat2,
+                            double alpha2) {
     return nl_prop_c(field, sq1, sq2, potential, complex_potential, count, dz, alpha,
-                     g11, g12, isat1, isat2);
+                     g11, g12, isat1, isat2, alpha2);
 }
 int nlse_cpu_grid_nl_prop_c64(float *field, const float *sq1, const float *sq2,
                               const float *potential, int complex_potential,
                               size_t count, double dz, const float *alpha,
                               const float *g11, const float *g12, const float *isat1,
-                              const float *isat2) {
+                              const float *isat2, const float *alpha2) {
     return grid_nl_prop(field, sq1, sq2, potential, complex_potential, count, dz,
-                        Medium<float>{alpha, g11, isat1, g12, isat2});
+                        Medium<float>{alpha, g11, isat1, g12, isat2, alpha2});
 }
 int nlse_cpu_grid_nl_prop_c128(double *field, const double *sq1, const double *sq2,
                                const double *potential, int complex_potential,
                                size_t count, double dz, const double *alpha,
                                const double *g11, const double *g12,
-                               const double *isat1, const double *isat2) {
+                               const double *isat1, const double *isat2,
+                               const double *alpha2) {
     return grid_nl_prop(field, sq1, sq2, potential, complex_potential, count, dz,
-                        Medium<double>{alpha, g11, isat1, g12, isat2});
+                        Medium<double>{alpha, g11, isat1, g12, isat2, alpha2});
 }
 int nlse_cpu_grid_rk4_nl_rhs_c64(float *k, const float *field, const float *sq1,
                                  const float *sq2, const float *potential,
@@ -674,7 +678,7 @@ int nlse_cpu_grid_rk4_nl_rhs_c64(float *k, const float *field, const float *sq1,
                                  const float *g12, const float *isat1,
                                  const float *isat2) {
     return grid_rk4_nl_rhs(k, field, sq1, sq2, potential, complex_potential, count,
-                           Medium<float>{alpha, g11, isat1, g12, isat2});
+                           Medium<float>{alpha, g11, isat1, g12, isat2, nullptr});
 }
 int nlse_cpu_grid_rk4_nl_rhs_c128(double *k, const double *field, const double *sq1,
                                   const double *sq2, const double *potential,
@@ -683,7 +687,7 @@ int nlse_cpu_grid_rk4_nl_rhs_c128(double *k, const double *field, const double *
                                   const double *g12, const double *isat1,
                                   const double *isat2) {
     return grid_rk4_nl_rhs(k, field, sq1, sq2, potential, complex_potential, count,
-                           Medium<double>{alpha, g11, isat1, g12, isat2});
+                           Medium<double>{alpha, g11, isat1, g12, isat2, nullptr});
 }
 int nlse_cpu_square_mod_c64(const float *field, float *sq, size_t count) {
     return square_mod(field, sq, count);
