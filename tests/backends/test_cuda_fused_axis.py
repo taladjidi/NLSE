@@ -1100,21 +1100,34 @@ def test_a_shape_cufft_steps_faster_is_handed_back(monkeypatch):
     assert CUPY.run_segment(seg) is None
 
 
-def test_a_pass_that_fails_to_build_is_warned_once_and_handed_back(
-    tmp_path, monkeypatch
-):
-    """NVRTC refusing the passes leaves each run to cuFFT, warned about once."""
+def test_a_pass_that_fails_to_build_is_built_and_warned_once(tmp_path, monkeypatch):
+    """NVRTC refusing the passes: asked once a kernel, warned once, cuFFT steps."""
     monkeypatch.setenv("NLSE_CACHE_DIR", str(tmp_path))
     monkeypatch.setattr(cupy_fused_axis, "NVRTC_OPTIONS", ("--no-such-option",))
     monkeypatch.setattr(cupy_fused_axis, "_KERNELS", {})
     monkeypatch.setattr(fused_axis, "_WARNED", set())
+    attempts = []
+    monkeypatch.setattr(
+        cupy_fused_axis.FusedAxisKernels,
+        "_build",
+        functools.partialmethod(attempted, attempts=attempts),
+    )
     ones = cp.ones(N, cp.complex64)
     seg = line_segment(ones / N, random_field((LINES, N)))
     with pytest.warns(UserWarning, match="fused-axis passes failed"):
         assert CUPY.run_segment(seg) is None
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        assert CUPY.run_segment(seg) is None
+        for _ in range(FAILED_RUNS):
+            assert CUPY.run_segment(seg) is None
+    assert attempts
+    assert len(attempts) == len(set(attempts)), attempts
+
+
+def attempted(kernels, name, defines, *, attempts):
+    """Note the kernel, then build it."""
+    attempts.append((name, *defines.items()))
+    return BUILD(kernels, name, defines)
 
 
 def test_a_run_out_of_memory_is_warned_once_and_handed_back(monkeypatch):
@@ -1131,27 +1144,6 @@ def test_a_run_out_of_memory_is_warned_once_and_handed_back(monkeypatch):
     monkeypatch.setattr(CUPYBackend, "open_segment", hand_back)
     cufft = line_solver().out_field(field, STEPS * DZ, delta_z=DZ, verbose=False)
     assert cp.array_equal(cp.asarray(native), cp.asarray(cufft))
-
-
-def test_a_pass_that_fails_to_build_is_built_once(tmp_path, monkeypatch):
-    """NVRTC is asked once for each kernel, however many runs follow."""
-    monkeypatch.setenv("NLSE_CACHE_DIR", str(tmp_path))
-    monkeypatch.setattr(cupy_fused_axis, "NVRTC_OPTIONS", ("--no-such-option",))
-    monkeypatch.setattr(cupy_fused_axis, "_KERNELS", {})
-    attempts = []
-    monkeypatch.setattr(
-        cupy_fused_axis.FusedAxisKernels,
-        "_build",
-        functools.partialmethod(attempted, attempts=attempts),
-    )
-    ones = cp.ones(N, cp.complex64)
-    seg = line_segment(ones / N, random_field((LINES, N)))
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        for _ in range(FAILED_RUNS):
-            assert CUPY.run_segment(seg) is None
-    assert attempts
-    assert len(attempts) == len(set(attempts)), attempts
 
 
 def refusing_late_builds(kernels, name, defines, *, attempts, refused):
@@ -1237,12 +1229,6 @@ def test_a_callback_short_of_memory_is_tried_again_in_the_next_run(monkeypatch):
     ready = plan.ifft_nonlinear_ready(field.shape, field.dtype, None)
     assert not plan._starved
     assert ready or plan._refused  # a cuFFT that links no callback
-
-
-def attempted(kernels, name, defines, *, attempts):
-    """Note the kernel, then build it."""
-    attempts.append((name, *defines.items()))
-    return BUILD(kernels, name, defines)
 
 
 def test_lie_callback_runs_give_one_run():
