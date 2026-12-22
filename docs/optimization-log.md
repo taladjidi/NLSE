@@ -4599,7 +4599,30 @@ and the margin of the blocked step's race, and caches the answer by members,
 components, points, dtype and threads. A round covers at least the points of 4 steps
 of a 64 x 64 grid, 256 steps of a line of 64: 4 of those are over in microseconds.
 
-@@TABLE_Y1@@
+M3 Max, 16 threads, lossless, no potential, no callback, the solver's own steps ->
+a run on the lines, µs a step, medians of interleaved rounds:
+
+| run | 64 points | 256 | 1024 | 4096 | 16384 | 65536 |
+|---|---|---|---|---|---|---|
+| `NLSE_1d` Lie, 1 line | 8.0 -> 0.14 | 20 -> 0.60 | 25 -> 2.6 | 36 -> 11 | 61 -> 50 | 172 -> 222 |
+| 8 lines | 14 -> 0.16 | 18 -> 0.68 | 33 -> 3.0 | 67 -> 14 | 189 -> 60 | 560 -> 255 |
+| 64 lines | 32 -> 0.96 | 45 -> 3.9 | 149 -> 18 | 335 -> 71 | 1392 -> 297 | |
+| 512 lines | 72 -> 7.0 | 146 -> 29 | 491 -> 150 | | | |
+| 1 line, `complex128` | 10 -> 0.26 | 23 -> 1.1 | 30 -> 4.9 | 48 -> 22 | 77 -> 120 | 217 -> 529 |
+| 1 line, Yoshida | | 68 -> 1.7 | 89 -> 7.1 | 129 -> 33 | | |
+| `CNLSE_1d` Lie, 1 pair | 22 -> 0.26 | 24 -> 1.1 | 32 -> 4.7 | 52 -> 22 | 128 -> 109 | 476 -> 478 |
+| 8 pairs | 37 -> 0.27 | 49 -> 1.2 | 71 -> 5.0 | 173 -> 24 | 455 -> 120 | 2210 -> 542 |
+| 64 pairs | 58 -> 1.4 | 97 -> 5.9 | 294 -> 26 | 774 -> 122 | | |
+
+With a callback at every step, a run the lines take is still 1.4 to 7.2 times faster:
+a call into the library costs 5.5 µs for one line. The race of one line took the lines
+up to 4096 points (a pair at `complex128`: 1024) and the solver's steps above, the same
+answer 7 times of 7 in each of 56 cases, in 0.01 to 1.24 s. With 8 lines or pairs it took the lines at
+every length to 262144. The Ryzen is not timed yet.
+
+The transform's leaf (8 to 64 KB) and the piece of a line stepped at once (1 to 4 KB)
+move a step by less than 3 %, `NLSE_1d` and `CNLSE_1d`, 1024 to 131072 points: they
+stay at 16 KB and 2 KB.
 
 Not done: RK4 on a line, which needs a loop over the stages, three more arrays a
 thread and an entry of its own, about 100 lines; and one long line split over

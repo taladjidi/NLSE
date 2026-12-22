@@ -114,7 +114,9 @@ Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11
 - **`NLSE_1d` and `CNLSE_1d` on the CPU take each line through a whole run on one
   thread**, on a power of two points from 64, split step.
   Fewer lines than threads are raced against the usual step, once, at their first
-  run. @@Y1@@ (`docs/optimization-log.md`, "A line stays in its core").
+  run. A step of 1024 points takes 2.6 µs instead of 25 for one line and 18 instead
+  of 149 for 64 (M3 Max, `complex64`; `docs/optimization-log.md`, "A line stays in
+  its core").
 - **The phase-front page's scan runs its points side by side on Metal**
   (`SCAN_THREADS = 4`; serial on CPU, where four attempts oversubscribe
   FFTW's and alkalichi's thread pools, and on CuPy, whose workers have no
