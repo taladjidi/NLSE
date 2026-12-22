@@ -85,11 +85,11 @@ SCALARS = {"dz": 0.25, "alpha": 0.5, "g": 2.0, "Isat": 8.0}
 # A device address, in bytes, with bits set in both halves of its word.
 POINTER = 0x7F00DEADBEE0
 
-# The lossy step's limit and pass count, which each dialect writes for itself:
-# how a Python module and a C source spell them. libnlse_cpu is the reference,
-# as kernels/cpu.py reads it.
-_PY_LOSS = (r"^_LOSS_SOLVED_LIMIT = (\S+)$", r"for _ in range\((\d+)\):")
-_C_LOSS = (r"^#define NLSE_LOSS_SOLVED_LIMIT (\S+)$", r"pass < (\d+); \+\+pass")
+# The lossy step's limit, which each dialect writes for itself: how a Python
+# module and a C source spell it. libnlse_cpu is the reference, as
+# kernels/cpu.py reads it.
+_PY_LOSS = r"^_LOSS_SOLVED_LIMIT = (\S+)$"
+_C_LOSS = r"^#define NLSE_LOSS_SOLVED_LIMIT (\S+)$"
 LOSS_MODEL_COPIES = {
     "NLSE/kernels/mlx_kernels.py": _PY_LOSS,
     "NLSE/kernels/cuda_source/nonlinear_step.cuh": _C_LOSS,
@@ -669,7 +669,7 @@ def test_v_suffix_names_the_twin_a_potential_needs(V, suffix):
 
 @pytest.mark.parametrize("path", LOSS_MODEL_COPIES)
 def test_each_dialect_carries_the_cpu_loss_model(path):
-    """A dialect's limit and pass count are the CPU kernels'.
+    """A dialect's limit is the CPU kernels'.
 
     Read as text: the CuPy and MLX modules do not import everywhere, and a
     copy that drifted would otherwise show only on the device it runs on.
@@ -677,17 +677,12 @@ def test_each_dialect_carries_the_cpu_loss_model(path):
     Args:
         path (str): The source, from the repository's root.
     """
-    limit_pattern, passes_pattern = LOSS_MODEL_COPIES[path]
     source = (REPO / path).read_text()
-    limits = [float(x) for x in re.findall(limit_pattern, source, re.MULTILINE)]
-    passes = [int(x) for x in re.findall(passes_pattern, source)]
+    found = re.findall(LOSS_MODEL_COPIES[path], source, re.MULTILINE)
+    limits = [float(x) for x in found]
     assert limits == [cpu_kernels._LOSS_SOLVED_LIMIT], (
         f"{path} solves the lossy step up to {limits} where kernels/cpu.py "
         f"stops at {cpu_kernels._LOSS_SOLVED_LIMIT}"
-    )
-    assert passes == [cpu_kernels._LOSS_PASSES], (
-        f"{path} iterates the loss {passes} times where kernels/cpu.py takes "
-        f"{cpu_kernels._LOSS_PASSES} passes"
     )
 
 

@@ -32,7 +32,6 @@ from .templating import rabi_slope as rabi_slope
 
 _LIB = _native.load_library("cpu")
 _LIB.nlse_cpu_span.restype = ctypes.c_size_t
-_LIB.nlse_cpu_loss_passes.restype = ctypes.c_int
 _LIB.nlse_cpu_loss_solved_limit.restype = ctypes.c_double
 _LIB.nlse_cpu_isa.restype = ctypes.c_char_p
 _LIB.nlse_cpu_grain.argtypes = (ctypes.c_int,)
@@ -41,14 +40,9 @@ _LIB.nlse_cpu_set_grain.argtypes = (ctypes.c_int, ctypes.c_size_t)
 _LIB.nlse_cpu_set_grain.restype = ctypes.c_int
 
 
-# Passes of the lossy step's fixed point (LOSS_PASSES in native/cpu/kernels.h):
-# each raises the order of the composition by one, so three gives fourth
-# order, all Yoshida can use.
-_LOSS_PASSES = int(_LIB.nlse_cpu_loss_passes())
-
-# Largest |u| = |2*alpha*dz| the iteration is used at (LOSS_SOLVED_LIMIT in
-# native/cpu/kernels.h): it contracts only while a step takes out a small
-# fraction of the intensity. Above it the kernels use the frozen step;
+# Largest |u| = |2*alpha*dz| the series in u are used at (LOSS_SOLVED_LIMIT in
+# native/cpu/kernels.h): they hold only while a step takes out a small fraction
+# of the intensity. Above it the kernels use the frozen step;
 # LOSS_PER_STEP_LIMIT holds a propagation to a quarter of it.
 _LOSS_SOLVED_LIMIT = float(_LIB.nlse_cpu_loss_solved_limit())
 

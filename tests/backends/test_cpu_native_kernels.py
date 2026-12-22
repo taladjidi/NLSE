@@ -81,9 +81,9 @@ SQUARE_MOD_EPS = 1
 # rounding of the product. Measured at most 0.43 on an M3 Max (neon and scalar;
 # not measured on a Ryzen 3 4100).
 PROPAGATOR_EPS = 1
-# alpha of the solved branch per width: u = 2 alpha DZ with u**5 under eps, as
-# the iteration's error is fifth order (cpu._LOSS_PASSES = 3) and this test is
-# of the rounding: u = 0.03 in float32, 1e-4 in float64.
+# alpha of the solved branch per width: the series' error is u**4 of P, which
+# enters the phase and the loss times dz and u, and this test is of the
+# rounding: u = 0.03 in float32, 1e-4 in float64.
 SOLVED_ALPHA = {np.complex64: 0.05, np.complex128: 1 / 6000}
 # A grid medium's terms, element by element: each element takes option
 # (i // stride) % len(options), so neighbours differ in alpha (lossless, solved,
@@ -113,6 +113,13 @@ BROADCAST_GRID = 64  # cells a side of the one-axis potential test
 # outside it.
 PROBE_EPS = 1e-7
 PROBE_REPS = 1000
+# The solved step at the end of its range, complex128: u = 2 alpha DZ, the end and
+# half of it. A series in P to u^3 errs by u^4 in P and u^5 in the amplitude, so
+# halving u divides the error by 16 or more; SERIES_ERROR bounds it at SERIES_U[0],
+# from P's errors 8.6e-7 (one field) and 1.3e-7 (a pair) times a phase under 1 rad.
+SERIES_U = (0.1, 0.05)
+SERIES_ORDER_RATIO = 10
+SERIES_ERROR = {"single": 1e-6, "pair": 3e-7}
 PROBE_GROWTH_SHARE = 0.6
 PROBE_BLOCKS = 5  # blocks of nlse_cpu_fma_probe_floats() floats probed
 PROBE_REST = 7  # floats past the last whole block, which it leaves alone
@@ -360,6 +367,33 @@ def test_each_coupled_branch_is_its_closed_form(restore_isa, dtype, kind, losses
         assert LIB.nlse_cpu_set_isa(isa.encode()) == 0
         got = step_coupled(field, sq1, sq2, V, alpha, alpha2)
         assert in_eps(got, expected) <= CLOSED_FORM_EPS, isa
+
+
+def series_error(case, u):
+    """Return max|got - exact| / max|exact| of the solved step at u = 2 alpha DZ."""
+    field, _ = problem(np.complex128, "none")
+    alpha = u / (2 * DZ)
+    if case == "single":
+        expected = exact_step(field, None, alpha, G, ISAT)
+        got = step(field, None, alpha)
+    else:
+        sq1 = given_sq(field)
+        sq2 = given_sq(problem(np.complex128, "none", seed=1)[0], seed=3)
+        alpha2 = PAIR_LOSSES["solved"][2] * alpha
+        expected = exact_coupled_step(field, sq1, sq2, None, alpha, alpha2, solved=True)
+        got = step_coupled(field, sq1, sq2, None, alpha, alpha2)
+    return np.abs(got - expected).max() / np.abs(expected).max()
+
+
+@pytest.mark.parametrize("case", SERIES_ERROR)
+def test_the_solved_step_keeps_its_order_to_the_end_of_its_range(restore_isa, case):
+    """The series' truncation, on every ISA: third order in P, and its size."""
+    end, half = SERIES_U
+    for isa in available_isas():
+        assert LIB.nlse_cpu_set_isa(isa.encode()) == 0
+        error = series_error(case, end)
+        assert error <= SERIES_ERROR[case], isa
+        assert error >= SERIES_ORDER_RATIO * series_error(case, half), isa
 
 
 def exact_slope(k, field, sq1, sq2, V, alpha):

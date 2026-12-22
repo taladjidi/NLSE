@@ -57,20 +57,21 @@ Loss<F> solve_loss(F sat, F u) {
 }
 
 // The step's constants as vectors, and those derived from them once a span;
-// limit is solved_limit's, read by the grid medium's per-lane branch, and loss
-// and pair the solved steps' where nothing saturates them, read by LossOf::Span.
+// limit is solved_limit's, read by the grid medium's per-lane branch, loss the
+// solved step's where nothing saturates it, read by LossOf::Span, and m1 and m2
+// the loss moments of the coupled solved step.
 template <class F>
 struct Coefficients {
     F dz, alpha, neg_alpha, g, dz_g, inv_isat, u, g12, inv_isat2, u2, limit;
     Loss<F> loss;
-    PairLoss<F> pair;
+    LossMoments<F> m1, m2;
 };
 
 
 template <class T>
 Coefficients<Vector<T>> broadcast(const Scalars<T> &s) {
     using F = Vector<T>;
-    const F none(T(0)), whole(T(1));
+    const F whole(T(1));
     F u(T(2) * s.alpha * s.dz), u2(T(2) * s.alpha2 * s.dz);
     return {s.dz,          s.alpha,
             -s.alpha,      s.g,
@@ -78,7 +79,8 @@ Coefficients<Vector<T>> broadcast(const Scalars<T> &s) {
             u,             s.g12,
             T(1) / s.isat2, u2,
             solved_limit<T>(), solve_loss(whole, u),
-            pair_loss(whole, none, none, u, u2)};
+            loss_moments(F(T(1) / s.isat), u),
+            loss_moments(F(T(1) / s.isat2), u2)};
 }
 
 // A grid medium's coefficients (kernels.h Medium), read lane by lane at the
@@ -99,7 +101,8 @@ Coefficients<F> coefficients_at(const Coefficients<Vector<typename F::Scalar>> &
     return {all(c.dz),  all(c.alpha),     all(c.neg_alpha), all(c.g),
             all(c.dz_g), all(c.inv_isat), all(c.u),         all(c.g12),
             all(c.inv_isat2), all(c.u2), all(c.limit), {all(c.loss.P), all(c.loss.d)},
-            {all(c.pair.P), all(c.pair.q1), all(c.pair.q2)}};
+            {all(c.m1.first), all(c.m1.second), all(c.m1.third)},
+            {all(c.m2.first), all(c.m2.second), all(c.m2.third)}};
 }
 
 // As broadcast, rounded alike: the same operations on the same values.
@@ -111,9 +114,11 @@ Coefficients<F> coefficients_at(const Graded<typename F::Scalar> &c, std::size_t
     F g12 = m.g12 == nullptr ? F(T(0)) : load_as<F>(m.g12 + i);
     F inv_isat2 = m.isat2 == nullptr ? F(T(0)) : F(T(1)) / load_as<F>(m.isat2 + i);
     F alpha2 = m.alpha2 == nullptr ? F(T(0)) : load_as<F>(m.alpha2 + i);
-    return {dz,    alpha, -alpha, g, dz * g, F(T(1)) / load_as<F>(m.isat + i),
-            F(T(2)) * alpha * dz, g12, inv_isat2, F(T(2)) * alpha2 * dz, F(c.limit),
-            {}, {}};
+    F inv_isat = F(T(1)) / load_as<F>(m.isat + i);
+    F u = F(T(2)) * alpha * dz, u2 = F(T(2)) * alpha2 * dz;
+    return {dz,       alpha, -alpha,    g,  dz * g,     inv_isat,
+            u,        g12,   inv_isat2, u2, F(c.limit), {},
+            loss_moments(inv_isat, u), loss_moments(inv_isat2, u2)};
 }
 
 template <class F>
@@ -259,22 +264,22 @@ struct CoupledSolved {
     template <class F>
     static void apply(F &re, F &im, const Point<F> &p, const Coefficients<F> &c) {
         using T = typename F::Scalar;
-        PairLoss<F> pair = c.pair;
+        F P(T(1));  // LossOf::Span: nothing saturates
         if constexpr (L == LossOf::Point) {
-            pair = pair_loss(coupled_saturation(p, c), p.sq * c.inv_isat,
-                             p.sq2 * c.inv_isat2, c.u, c.u2);
+            P = pair_loss(coupled_saturation(p, c), p.sq, p.sq2, c.m1, c.m2);
         } else {
             static_assert(L == LossOf::Span);
         }
-        F turn = mad(c.g * p.sq, pair.q1, c.g12 * p.sq2 * pair.q2);
-        F phase = c.dz * mad(turn, pair.P, p.vr);
+        F lost = P * c.u;
+        F turn = mad(c.g * p.sq, mean_decay(lost),
+                     c.g12 * p.sq2 * mean_decay(P * c.u2));
+        F phase = c.dz * mad(turn, P, p.vr);
         if constexpr (V == Potential::Complex) {
             mul_cexp(re, im, F(T(1)), c.dz * -p.vi, phase);
         } else {
             rotate(re, im, phase);
         }
-        F lost = pair.P * c.u * pair.q1;
-        F d = -lost / (F(T(1)) + sqrt(F(T(1)) - lost));
+        F d = half_decay(lost);
         re = mad(re, d, re);
         im = mad(im, d, im);
     }

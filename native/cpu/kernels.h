@@ -14,15 +14,11 @@ namespace nlse::kernels {
 // not kept). The dispatch is lost against 4096 elements.
 constexpr std::size_t SPAN = 4096;
 
-// Largest |2 alpha dz| the lossy step is solved at, frozen above: the fixed
-// point contracts only for small losses. Exported (nlse_cpu_loss_solved_limit)
-// as cpu.py _LOSS_SOLVED_LIMIT, the value the other backends copy.
+// Largest |2 alpha dz| the lossy step is solved at, frozen above: the series in u
+// (kernels_math.h) stop at u^3, 9e-7 of P there for one field, 1.3e-7 for a pair.
+// Exported (nlse_cpu_loss_solved_limit) as cpu.py _LOSS_SOLVED_LIMIT, the value
+// the other backends copy.
 constexpr double LOSS_SOLVED_LIMIT = 0.1;
-
-// Passes of the lossy step's fixed point (loss_factor in kernels_math.h), each
-// one order more: three give fourth order, all Yoshida can use. Exported
-// (nlse_cpu_loss_passes) as cpu.py _LOSS_PASSES.
-constexpr int LOSS_PASSES = 3;
 
 // Floats one task of the FMA probe (nlse_cpu_fma_probe) keeps in registers, one
 // chain each: 12 AVX2 or 24 NEON vectors, enough to hide the FMA's latency.
