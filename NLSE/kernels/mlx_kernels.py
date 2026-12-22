@@ -658,7 +658,8 @@ def _pair_loss(sq1, sq2, dz, alpha1, alpha2, Isat1, Isat2):
     P = sat * (1 + 0.5 * sat * sat * lost)
     spent = 1 + x1 * _mean_decay(P * u1) + x2 * _mean_decay(P * u2)
     P = P - (P * spent - 1) * sat * (1 + sat * P * lost)
-    solved = mx.maximum(mx.abs(u1), mx.abs(u2)) <= _LOSS_SOLVED_LIMIT
+    within = mx.maximum(mx.abs(u1), mx.abs(u2)) <= _LOSS_SOLVED_LIMIT
+    solved = within & ((u1 != 0) | (u2 != 0))
     return (
         solved,
         mx.where(solved, P, sat),
