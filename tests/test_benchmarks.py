@@ -248,9 +248,10 @@ def test_no_ratio_is_given_without_a_kernel_table(monkeypatch, capsys):
 
 
 @pytest.mark.parametrize("method", [Method.SPLIT_STEP, Method.RK4])
-def test_the_tracer_follows_a_cpu_run_step_by_step(method):
+@pytest.mark.parametrize("backend", list_available_backends())
+def test_the_tracer_follows_a_run_step_by_step(backend, method):
     """A step asked is a step taken, and the tracer sees what each one calls."""
-    _, _, recorder = trace_solvers.trace("NLSE", "CPU", TRACED_N, method, False)
+    _, _, recorder = trace_solvers.trace("NLSE", backend, TRACED_N, method, False)
     steps = recorder.calls[trace_solvers.STEP_KEY]
     assert steps == trace_solvers.STEPS
     assert recorder.calls.total() - steps >= trace_solvers.STEPS
