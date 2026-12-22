@@ -15,6 +15,7 @@ from .solvers.cnlse import CNLSE
 from .solvers.ddgpe import checked_seed
 from .solvers.nlse import NLSE, STEP_ROUNDOFF
 from .solvers.nlse_radial import NLSE_radial
+from .solvers.run import StepFactory, trial_steps
 
 if TYPE_CHECKING:
     from alkalichi.ballistic import PlaneGrid, RadialGrid
@@ -220,20 +221,10 @@ def _trial_propagation(simu: NLSE, A: np.ndarray, step: float, count: int):
     dtype = simu._field_dtype(A)
     trial = simu._backend.copy_field(A)
     scratch = simu._backend.allocate_real_field(trial.shape, simu._real_dtype(dtype))
-    # The propagator is built from the step, so a trial at another needs its own.
-    linear = simu._handed_to("_split_step", simu._step_for(dtype, step))
-    with simu._trial_state_kept():
-        for _ in range(count):
-            trial = simu._split_step(
-                trial,
-                scratch,
-                simu.V,
-                linear,
-                simu.plans,
-                step,
-                Splitting.STRANG,
-            )
-    return trial
+    method = Method.SPLIT_STEP
+    steps = StepFactory(simu, method, Splitting.STRANG, [trial], scratch, simu.V)
+    with simu._trial_state_kept(), simu._stepping_by(step, dtype, method):
+        return trial_steps(steps, step, count)
 
 
 def adapt_delta_z_to_error(
