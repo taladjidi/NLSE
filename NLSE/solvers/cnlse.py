@@ -278,9 +278,9 @@ class CNLSE(NLSE):
         """Return what the coupled dispersion operator depends on, k2 too."""
         return (*super()._operator_key(), float(self.k2))
 
-    def _dispersion_operator(self) -> np.ndarray:
-        """Return the dispersion eigenvalues of the faster component."""
-        return 0.5 * (self.Kxx**2 + self.Kyy**2) / min(self.k, self.k2)
+    def _diffraction_rates(self) -> tuple[float, ...]:
+        """Return ``1 / (2 k)`` of each component."""
+        return (0.5 / self.k, 0.5 / self.k2)
 
     def _real_space_rates(self, A: np.ndarray) -> dict[str, float]:
         """Return the real-space phase rates for the coupled system.
@@ -455,12 +455,6 @@ class CNLSE(NLSE):
         return np.square(A_host.real, dtype=np.float64) + np.square(
             A_host.imag, dtype=np.float64
         )
-
-    def _compute_propagator_rk4(self) -> np.ndarray:
-        """Compute the raw coupled dispersion operators for RK4."""
-        prop1 = super()._compute_propagator_rk4()
-        prop2 = -1j * 0.5 * (self.Kxx**2 + self.Kyy**2) / self.k2
-        return np.array([prop1, prop2])
 
     def _nonlocal_response(self) -> np.ndarray:
         """Return the response for both components, laid out as the propagator."""
