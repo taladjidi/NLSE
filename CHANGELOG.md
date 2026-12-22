@@ -43,6 +43,13 @@ Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11
   largest step the solvers take falls 40 times; lossy results move by as much
   ([Solving the lossy real-space
   step](docs/optimization-log.md#solving-the-lossy-real-space-step)).
+- **MLX steps a plane of powers of two (32 to 4096 points a side) in two passes
+  in place** where that is 5% faster: a Kerr Lie step, `complex64`, 0.137 to
+  0.107 ms at 1024², 0.84 to 0.40 at 2048² and 4.4 to 2.2 at 4096² (M3 Max); a
+  coupled pair 0.36 to 0.24, 2.5 to 1.3 and 11.5 to 5.9 ([A split step in two
+  fused passes on
+  Metal](docs/optimization-log.md#a-split-step-in-two-fused-passes-on-metal-2026-12-22)).
+  Its tuner times each setting over 8 passes, not 2.
 - **`NLSE_radial` on MLX steps in libnlse_metal** where that is faster (2048
   nodes, one row: 0.120 to 0.070 ms a Lie step, M3 Max).
 - **CUPY and OpenCL choose their steps with one tuner**: CUPY now races the

@@ -116,12 +116,15 @@ its path, complex64, the increment's read included (`step_cost` in
 | convolution | the Metal step convolving a lone plane | 80 | 2.75–3.25 |
 | accumulated | CUPY's cuFFT step without callbacks | 128 | 1.72–2.03 |
 | callbacks | CUPY's cuFFT step with store callbacks | 72 | 3.06–3.61 |
-| fused | CUPY's and CL's fused-axis passes | 40 | 5.50–6.50 |
+| fused | CUPY's and CL's fused-axis passes, two a step | 40 | 5.50–6.50 |
+| one-axis | their passes of one axis each, n + 1 for n steps between callbacks | 16 | 13.75–16.25 |
+| in place | the Metal step's two passes, planes of powers of two | 32 | 6.88–8.13 |
 | blocked | the CPU's three-pass blocked step | 56 | 3.93–4.64 |
 | mixed | the CPU's step in the mixed domain, grids of powers of two | 32 | 6.88–8.13 |
 
 Classic RK4 is charged its separate passes, 624 B and 872 to 1032 flops a
-point; in the CPU's mixed domain it moves 232 B.
+point; in the CPU's mixed domain it moves 232 B, in CUPY's and CL's passes of one
+axis each 176 B.
 
 ## Why
 

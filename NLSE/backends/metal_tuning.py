@@ -16,7 +16,8 @@ helpers of ``tuning_cache``. ``NLSE_FORCE_TUNING=1`` measures again.
 Then whether a plane of powers of two steps its split runs on the two fused
 passes (native/metal/fused_axis.metal) rather than VkFFT, and how many columns
 a group of the first takes: 4 at 1024x1024 and 2048x2048, 2 at 4096x4096 on an
-M3 Max, where they take 0.74, 0.53 and 0.50 of VkFFT's time ("Fused axis passes").
+M3 Max, where a Kerr step takes 0.78, 0.48 and 0.50 of VkFFT's time
+(docs/optimization-log.md, "A split step in two fused passes on Metal").
 
 A radial line's run (``Segment.hankel``) has no VkFFT setting: what is measured
 there, per rows, nodes and non-locality and kept alike, is whether libnlse_metal's

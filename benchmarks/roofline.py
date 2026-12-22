@@ -835,9 +835,10 @@ def metal_path(ny):
     """Name the Metal step of a lone ny x ny plane.
 
     "in place" where the grid's tuned setting, settled by the run just timed,
-    takes the two passes in place; else "convolution" or "native": the library convolves a lone plane whose y length is a power of two
-    (``convolves`` and ``make_convolution`` in native/metal/step.cpp) and
-    does not report it, so this repeats its rule for the square grids timed here.
+    takes the two passes in place; else "convolution" or "native": the library
+    convolves a lone plane whose y length is a power of two (``convolves`` and
+    ``make_convolution`` in native/metal/step.cpp) and does not report it, so
+    this repeats its rule for the square grids timed here.
     """
     from NLSE.backends import metal_tuning
 

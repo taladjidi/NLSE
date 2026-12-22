@@ -6229,6 +6229,76 @@ python benchmarks/metal_passes.py --json --steps 60 --coalesced 16 --batches 1 \
   --sizes 1024 1152 1280 1408 1536 1664 1792 1920 2048   # the sweep, 3 rounds
 ```
 
+### A split step in two fused passes on Metal (2026-12-22)
+
+**A plane of powers of two steps in two passes in place, where that is 5% faster —
+deployed** (2026-12-22). VkFFT's convolution moves 80 bytes a point and a step; the two
+passes of `native/metal/fused_axis.metal` move 32
+([Performance](performance.md#what-a-step-moves)). The columns take
+A += IFFTy((R - 1) FFTy A), then the lines A += IFFTx((C - 1) FFTx A), R and C the
+propagator's two factors; the last add takes the Kerr interaction with it.
+`metal_tuning.setting` times 1 to 16 columns a group against VkFFT's step.
+
+VkFFT's step / the fastest passes, ms a step, `complex64`, a segment of 4 to 300 steps on
+MLX's command buffer, median of 7 rounds interleaved in one process, M3 Max, load 12 (512²)
+to 5 (4096²):
+
+| step | 512² | 1024² | 2048² | 4096² |
+|---|---|---|---|---|
+| linear | 0.037 / 0.032 (1.17x) | 0.143 / 0.108 (1.32x) | 0.844 / 0.407 (2.07x) | 4.457 / 2.219 (2.01x) |
+| Kerr | 0.031 / 0.032 (0.98x) | 0.137 / 0.107 (1.28x) | 0.843 / 0.404 (2.09x) | 4.445 / 2.208 (2.01x) |
+| chi table | 0.043 / 0.043 (0.98x) | 0.164 / 0.163 (1.01x) | 0.845 / 0.623 (1.36x) | 4.442 / 3.065 (1.45x) |
+| non-local | 0.063 / 0.068 (0.93x) | 0.257 / 0.229 (1.12x) | 1.476 / 1.054 (1.40x) | 7.936 / 6.098 (1.30x) |
+| coupled pair | 0.066 / 0.056 (1.18x) | 0.362 / 0.243 (1.49x) | 2.529 / 1.284 (1.97x) | 11.459 / 5.901 (1.94x) |
+| 2 fields | 0.069 / 0.049 (1.39x) | 0.296 / 0.201 (1.47x) | 1.819 / 0.895 (2.03x) | 8.872 / 4.499 (1.97x) |
+| 8 fields | 0.317 / 0.168 (1.89x) | 1.630 / 0.816 (2.00x) | 7.371 / 3.786 (1.95x) | not run |
+
+The passes take 4 columns a group at 1024² and 2048² (8 columns within 4% for one field at
+1024²) and 2 at 4096².
+A chi table, a non-local response and a pair keep their interaction in a pass of its own.
+The tuner races linear steps only, so at 512² it may take the passes for a Kerr run that
+gains nothing or a non-local one that loses 7%. A whole `NLSE` Lie step through `out_field` went
+from 0.168, 0.748 and 4.30 ms to 0.124, 0.400 and 2.13 at 1024², 2048² and 4096² (median of
+5 rounds, before the change of constants below).
+
+**The norm.** Change of the norm after 2000 lossless Lie steps of a Gaussian with 10%
+noise, at most 0.01 rad of Kerr phase a step, in units of 1e-5: VkFFT / the passes with
+constants rounded to the nearest / as deployed:
+
+| grid | no interaction | Kerr |
+|---|---|---|
+| 512² | -1.0 / -1.7 / -0.5 | -2.2 / -8.5 / -2.6 |
+| 1024² | -1.1 / -2.0 / -0.2 | -2.6 / -9.3 / -0.9 |
+| 2048² | -1.5 / -1.9 / -0.4 | -3.9 / -8.0 / -1.7 |
+| 4096² | -1.9 / -1.6 / +0.1 | -4.9 / -6.5 / +0.4 |
+
+cos(π/4) and cos(π/8) both round down in float32, and the forward and the inverse
+transform took the same float: each pass lost 2e-7 to 3e-7 of the norm. The inverse now
+takes the float above, and the three twiddles of a radix-16 stage come from the table, not
+from products of one. The CPU's transform had the same fault ([Twiddles that keep the
+norm](#twiddles-that-keep-the-norm-2026-12-22)).
+
+**What the passes needed**, ms a pass, median of 5 rounds, without it and with it:
+
+- `fma` written out in the complex product: the line pass at 4096² 1.65 to 1.19, the column
+  pass at 1024² 0.069 to 0.058.
+- One pipeline per number of nonlinear lengths a line pass takes, not a loop to a count read
+  at run time: 0.063 to 0.057 at 1024².
+- The loss compiled out where alpha is 0: 0.057 to 0.050 at 1024², 1.19 to 0.91 at 4096².
+- (C - 1) / nx filled once a run by a kernel of its own: the product in the line pass cost
+  25% of it at 1024².
+- One compute encoder for a whole run: one a step cost 10 µs more at 1024².
+
+**The tuner times each setting over 8 passes, not 2.** With another process on the GPU, 2
+passes picked a setting 12 to 50% slower in 8 of 20 tunings. A tuning takes 0.26, 1.0 and
+4.7 s at 1024², 2048² and 4096².
+
+**Not taken:** lines (`NLSE_1d`, 23 to 41 µs a step, mostly launch), volumes, RK4,
+`complex64` planes with an axis under 32 or over 4096 points, a full propagator. The
+passes lose to VkFFT on a 4096 x 32 plane (0.51x): the tuner keeps VkFFT there.
+
+The scripts were not kept.
+
 ### MLX: two solved half steps are not compiled together (2026-12-22)
 
 A coupled Strang step whose loss varies over the grid holds two of the solved
