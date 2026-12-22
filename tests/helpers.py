@@ -439,6 +439,12 @@ def gaussian(shape, waists=(WAIST, WAIST2), window=WINDOW, dtype=PRECISION_COMPL
     return np.stack([np.exp(-r2 / w**2) for w in waists[:2]]).astype(dtype)
 
 
+def elliptic_profile(XX, YY, centre, waists):
+    """Return an elliptic Gaussian amplitude, peak 1, at centre (x, y), m."""
+    (x0, y0), (wx, wy) = centre, waists
+    return np.exp(-(((XX - x0) / wx) ** 2) - ((YY - y0) / wy) ** 2)
+
+
 def field_shape(simu):
     """Return the shape of one field of this solver: components, then grid.
 

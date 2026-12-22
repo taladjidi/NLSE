@@ -417,6 +417,9 @@ class NonlocalChi:
             number of at least 1.
     """
 
+    # the run's: whether the solver's and alkalichi's planes are each other's transpose
+    _turns: bool
+
     def __init__(
         self,
         medium: "NonlocalMedium | TwoBeamMedium",
@@ -637,10 +640,14 @@ class NonlocalChi:
             # fine_mask refuses a radial grid: its nodes are the solver's.
             radii = self.medium.grid.r
             outside = ~(radii < self.medium.transport.cell_radius)
+            self._turns = False  # one axis
         else:
             area = simu._norm_grid_factor  # m^2 a pixel, the solver's
             # fine_mask takes (fx, fy) and indexes [ix, iy], the solver [iy, ix].
             outside = ~self._fine_mask(self.medium, factors[::-1]).T
+            grid = self.medium.grid
+            same_grid = factors == (1, 1) and self.undersampling == 1
+            self._turns = not (same_grid and np.array_equal(grid.x, grid.y))
         # Where chi is set: the device for the one-beam CUDA solve; two beams' is the host.
         on_device = simu._backend.name == DEVICE_CHI_BACKEND and not self._two_beams
         self._outside = simu._on_backend(outside) if on_device else outside
@@ -780,16 +787,13 @@ class NonlocalChi:
             self._set_chi_maps(simu, A)
             return
         on_device = not isinstance(self._outside, np.ndarray)  # out_field's choice
+        dtype = simu._field_dtype(A)
         if on_device:
             intensity = _device_intensity(simu, A)
-            chi = simu._backend.allocate_field(intensity.shape, np.complex128)
-            # CuPy's asarray: a view of chi_map's device chi, which it keeps
-            # alive; a host chi (the CPU solve's) is copied up.
-            as_array = simu._backend.from_numpy
+            chi = simu._backend.allocate_field(intensity.shape, dtype)
         else:
             intensity = _host_intensity(simu, A)
-            chi = np.empty(intensity.shape, dtype=np.complex128)
-            as_array = np.asarray
+            chi = np.empty(intensity.shape, dtype=dtype)
         members = intensity.reshape(-1, *intensity.shape[-self._axes :])
         chi = chi.reshape(members.shape)
         assert len(members) == len(self._states), "out_field set one state a member"
@@ -797,19 +801,39 @@ class NonlocalChi:
         if self._entrance_powers is None:  # the run's first solve
             self._entrance_powers = powers
         dark = powers < DARK_SHARE * self._entrance_powers
+        self._set_chi_members(simu, members, dark, chi)
+        # no vapour past the wall, whatever chi_map reads
+        np.copyto(chi, -self.medium.chi_zero.real, where=self._outside)
+        simu.set_medium(chi.reshape(intensity.shape))
+
+    def _set_chi_members(
+        self, simu: NLSE, members: Any, dark: np.ndarray, chi: Any
+    ) -> None:
+        """Write each member's chi - Re chi(0) into chi, solving the lit ones.
+
+        Args:
+            simu (NLSE): The solver.
+            members (Any): The intensities, W/m^2, ``(members, NY, NX)``, or
+                ``(members, NX)`` on a radius, host or device.
+            dark (np.ndarray): Which members take chi(0) unsolved, ``(members,)``.
+            chi (Any): Where to write, members' shape, host or device.
+        """
+        on_device = not isinstance(self._outside, np.ndarray)  # out_field's choice
+        # CuPy's asarray: a view of chi_map's device chi, which it keeps alive;
+        # a host chi (the CPU solve's) is copied up.
+        as_array = simu._backend.from_numpy if on_device else np.asarray
+        shift = self.medium.chi_zero.real  # chi(0)'s dispersion, taken out of V
         for n, member in enumerate(members):
             if dark[n]:
-                chi[n] = self.medium.chi_zero  # the linear medium, unsolved
+                chi[n] = self.medium.chi_zero - shift  # the linear medium, unsolved
                 continue
-            # chi_map indexes [ix, iy], the solver [iy, ix] (.T: a no-op on a
-            # radius); a device intensity must be C-contiguous.
-            oriented = member.T.copy() if on_device else member.T
+            oriented = self._turned(member)
+            if on_device and self._turns:
+                oriented = oriented.copy()  # a device intensity must be C-contiguous
             member_chi, self._states[n] = self._solved(
                 simu, self._chi_map, (oriented,), self._states[n]
             )
-            chi[n] = as_array(member_chi).T
-        chi[:, self._outside] = 0  # no vapour past the wall, whatever chi_map reads
-        simu.set_medium(chi.reshape(intensity.shape) - self.medium.chi_zero.real)
+            np.subtract(self._turned(as_array(member_chi)), shift, out=chi[n])
 
     def _powers(self, members: Any) -> np.ndarray:
         """Return each member's power on the host: one reduction, one read a slab.
@@ -821,8 +845,27 @@ class NonlocalChi:
         Returns:
             np.ndarray: The powers, W, float64, ``(members,)``.
         """
-        sums = (members * self._area).reshape(len(members), -1).sum(axis=1)
+        if self._axes == 1:  # an area a node
+            sums = (members * self._area).sum(axis=1)
+        else:  # one area a pixel: it multiplies the sums, not every pixel
+            sums = members.reshape(len(members), -1).sum(axis=1) * self._area
         return np.array(sums.tolist(), dtype=np.float64)  # tolist: numpy's and CuPy's
+
+    def _turned(self, plane: Any) -> Any:
+        """Turn a plane between the solver's ``[iy, ix]`` and alkalichi's ``[ix, iy]``, either way.
+
+        A square grid whose chi is read out where it is solved needs nothing: the
+        medium has no direction in the plane, so chi of a transposed intensity is
+        chi's transpose. alkalichi's finer readout interpolates along x, then y,
+        so it keeps the turn.
+
+        Args:
+            plane (Any): A plane, or a radius's nodes, host or device.
+
+        Returns:
+            Any: Its transpose, a view, or the plane itself.
+        """
+        return plane.T if self._turns else plane
 
     def _set_chi_maps(self, simu: CNLSE, A: Any) -> None:
         """Solve each member's chi of both lines from A's two intensities; set V and V2.
@@ -839,7 +882,10 @@ class NonlocalChi:
         intensity = _host_intensity(simu, A)
         grid = intensity.shape[-PLANE_AXES:]
         members = intensity.reshape(-1, len(self._lines), *grid)
-        chi = np.empty(members.shape, dtype=np.complex128)
+        # A line first: each line's V is then contiguous.
+        chi = np.empty(
+            (len(self._lines), len(members), *grid), dtype=simu._field_dtype(A)
+        )
         assert len(members) == len(self._states), "out_field set one state a member"
         powers = np.stack(
             [self._powers(members[:, line]) for line in range(len(self._lines))], axis=1
@@ -855,20 +901,25 @@ class NonlocalChi:
         for n, (fluid, defect) in enumerate(members):
             if dark[n]:
                 for line_index, line in enumerate(self._lines):
-                    chi[n, line_index] = self.medium.chi_zero[line]
+                    zero = self.medium.chi_zero[line]
+                    chi[line_index, n] = zero - zero.real
                 continue
-            # chi_maps indexes [ix, iy], the solver [iy, ix].
             maps, self._states[n] = self._solved(
-                simu, solve, (fluid.T, defect.T), self._states[n]
+                simu,
+                solve,
+                (self._turned(fluid), self._turned(defect)),
+                self._states[n],
             )
             for line_index, line in enumerate(self._lines):
-                chi[n, line_index] = np.asarray(maps[line]).T
-        chi[..., self._outside] = 0  # no vapour past the wall
+                np.subtract(
+                    self._turned(np.asarray(maps[line])),
+                    self.medium.chi_zero[line].real,
+                    out=chi[line_index, n],
+                )
+        for line_chi, line in zip(chi, self._lines):  # no vapour past the wall
+            np.copyto(line_chi, -self.medium.chi_zero[line].real, where=self._outside)
         batch = intensity.shape[: -PLANE_AXES - 1]
-        V, V2 = (
-            (chi[:, n] - self.medium.chi_zero[line].real).reshape(*batch, *grid)
-            for n, line in enumerate(self._lines)
-        )
+        V, V2 = (line_chi.reshape(*batch, *grid) for line_chi in chi)
         simu.set_medium(V, V2)
 
     def _warn_past_table(self, intensities: tuple[Any, ...]) -> None:
@@ -878,17 +929,19 @@ class NonlocalChi:
         saturating there.
 
         Args:
-            intensities (tuple): A member's intensities, W/m^2, host or device.
+            intensities (tuple): A member's intensities, W/m^2, host or device,
+                indexed as alkalichi's.
         """
         if self._past_table_warned:
             return
-        inside = ~self._outside.T  # the intensities are indexed [ix, iy]
-        peaks = (float((intensity * inside).max()) for intensity in intensities)
-        past = [
-            f"{name} {peak:.3g} W/m^2 past {top:.3g}"
-            for peak, (name, top) in zip(peaks, self._table_tops)
-            if peak > top * (1 + TABLE_TOP_RTOL)
-        ]
+        past = []
+        for intensity, (name, top) in zip(intensities, self._table_tops):
+            limit = top * (1 + TABLE_TOP_RTOL)
+            peak = float(intensity.max())
+            if peak > limit:  # only then is the wall's mask needed
+                peak = float((intensity * ~self._turned(self._outside)).max())
+            if peak > limit:
+                past.append(f"{name} {peak:.3g} W/m^2 past {top:.3g}")
         if not past:
             return
         self._past_table_warned = True
