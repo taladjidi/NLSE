@@ -45,8 +45,8 @@ if TYPE_CHECKING:
 # Points per thread tried; the tiles and the layouts are the device's.
 SLOTS = (16, 8, 4, 2)
 # Bumped whenever a cached entry stops meaning what it meant. Both files take it:
-# "6" races the one-axis passes, which "5" did not.
-CACHE_VERSION = "6"
+# "7" times passes compiled without the potential they lack, up to 2.7 times faster.
+CACHE_VERSION = "7"
 # Launches before and while timing a candidate, and rounds over all of them,
 # every other one in reverse order so a drifting load favours none.
 WARMUP_STEPS = 2

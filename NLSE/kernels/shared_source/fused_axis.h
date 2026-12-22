@@ -18,10 +18,10 @@
 // KERR_CONSTANTS_, for every pass with a medium, pairs too, HAS_V_ (1: its launch has
 // a potential, 0: none, and V's pointers are null), for the pairs' PAIR_CONSTANTS_
 // (floats a pair's row holds), and for polariton_pass OPENS_ (1: the one that opens a
-// run). AXIS_ picks a pass of one
-// axis (templating.AxisPass), _col where COLUMN_, else _line, of a MEDIUM_: AXIS_STEP is
-// axis_pass; a non-local step is AXIS_INTENSITY, AXIS_SMOOTH on the other axis, then
-// AXIS_NONLOCAL. Their parts are in or out by IN_, NL_, OUT_ and AGAIN_.
+// run). AXIS_ picks a pass of one axis (templating.AxisPass), _col where COLUMN_, else
+// _line, of a MEDIUM_: AXIS_STEP is axis_pass; a non-local step is AXIS_INTENSITY,
+// AXIS_SMOOTH on the other axis, then AXIS_NONLOCAL. Their parts are in or out by IN_,
+// NL_, OUT_ and AGAIN_.
 // The inlined functions take the stage's shape as constant arguments, which fold.
 
 #define T_ (N_ / E_)
