@@ -49,35 +49,28 @@ Callbacks run inside the main solver loop at every step, so they should be light
 Avoid transferring data from GPU to CPU inside callbacks unless necessary, as this forces synchronization and reduces throughput.
 
 A callback that acts every N steps can let the run take the steps between in
-one launch: give it a `steps_ahead(simu, z)` that counts the steps to its next
-act ([Callbacks](../callbacks.md#skipping-steps-steps_ahead)). This one keeps
-the field after every 25th step:
+one launch: give it a `steps_ahead(simu, z, i, *args)` that counts the steps to
+its next act ([Callbacks](../callbacks.md#skipping-steps-steps_ahead)). This one
+keeps the field after every 25th step:
 
 ```python
-class SampleEvery:
-    """Keep the field, and its step's i, after every `every`-th step."""
-
-    def __init__(self, every):
-        self.every = every
-        self.fields, self.steps = [], []
-        self.taken = 0  # the steps the run had taken at the last call
-
-    def __call__(self, simu, A, z, i):
-        self.taken = i + 1
-        if self.taken % self.every == 0:
-            self.fields.append(simu.to_numpy(A))
-            self.steps.append(i)
-
-    def steps_ahead(self, simu, z):
-        taken = self.taken if z else 0  # z = 0: a run starts
-        return self.every - taken % self.every
+def keep_field(simu, A, z, i, every, fields):
+    """Keep the field after every `every`-th step."""
+    if i % every == 0:
+        fields.append(simu.to_numpy(A))
 
 
-sampler = SampleEvery(25)
-E_out = simu.out_field(E_in, L, callback=sampler)
-print(sampler.steps[:3])
+def steps_to_keep(simu, z, i, every, fields):
+    """Return the steps from step i to the next one kept, itself counted."""
+    return -i % every + 1
+
+
+keep_field.steps_ahead = steps_to_keep
+fields = []
+E_out = simu.out_field(E_in, L, callback=keep_field, callback_args=(25, fields))
+print(len(fields))
 ```
 
 ```text
-[24, 49, 74]
+4
 ```

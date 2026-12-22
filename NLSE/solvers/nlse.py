@@ -4084,30 +4084,6 @@ class NLSE(StepSize):
         # Yoshida's longest sub-step is 1.7 times the step itself.
         return limit / YOSHIDA_SPAN if splitting is Splitting.YOSHIDA else limit
 
-    def _run_callbacks(self, callback, callback_args, A, z, i):
-        """Dispatch user callbacks at each solver step.
-
-        Returns:
-            float or None:
-                A new step, if a callback asked for one by returning it. Callbacks
-                that return nothing leave the step alone, which is all of them
-                except the adaptive ones.
-        """
-        requested = None
-        if callable(callback):
-            requested = callback(self, A, z, i, *callback_args)
-        elif isinstance(callback, (list, tuple)) and all(map(callable, callback)):
-            # Left at its default, the arguments are none for every callback,
-            # as for a single one; a list given must match in length.
-            per_callback = callback_args if callback_args else [()] * len(callback)
-            for each, args in zip(callback, per_callback, strict=True):
-                got = each(self, A, z, i, *args)
-                if got is not None:
-                    requested = got
-        else:
-            raise ValueError("callbacks should be a callable or a list of callables")
-        return requested
-
     def _medium_ends(self, z: float) -> tuple[float, ...]:
         """Return where each segment of a run over z ends.
 

@@ -466,6 +466,10 @@ def record(sim, A, t, i, rr2, psi_0, steps_per_sample, samples):
     take_sample(rr2, sim.to_numpy(A), t, psi_0, samples)
 
 
+# The run takes the steps between two samples in one launch.
+record.steps_ahead = lambda sim, t, i, rr2, psi_0, every, _: every - i % every
+
+
 def run(sim, fields, run_time, steps_per_sample):
     """Run a batch and return its samples as arrays, t = 0 included.
 

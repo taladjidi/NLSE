@@ -20,7 +20,7 @@ from NLSE import CNLSE, DDGPE, GPE, NLSE, Method, Splitting, progress
 from NLSE.backends import get_backend, list_available_backends
 from NLSE.callbacks import adapt_delta_z
 from NLSE.solvers.nlse import DEFAULT_MIN_STEPS, DEFAULT_PHASE_PER_STEP
-from NLSE.solvers.run import HostStepper
+from NLSE.solvers.run import HostStepper, Propagation
 from NLSE.solvers.step_size import (
     CAPPED_STEP_FRACTION,
     RK4_CUBIC_RADIUS,
@@ -350,7 +350,7 @@ class TestCallbackArguments:
     def test_no_callbacks_is_a_run_without_one(self, none, monkeypatch):
         """An empty list or tuple of callbacks runs as no callback does."""
         called = Mock(side_effect=AssertionError("the callbacks ran"))
-        monkeypatch.setattr(NLSE, "_run_callbacks", called)
+        monkeypatch.setattr(Propagation, "_call_back", called)
         runs = [
             make_solver().out_field(
                 gaussian_input(), 1e-3, delta_z=2e-4, verbose=False, callback=given

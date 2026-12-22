@@ -71,6 +71,10 @@ def callback_samples(sim, A, z, i):
         E_samples.append(sim._as_host_array(A).copy())
 
 
+# The run takes the steps between two frames in one launch.
+callback_samples.steps_ahead = lambda sim, z, i: -i % SAVE_EVERY + 1
+
+
 def main():
     """Propagate, sampling as it goes, then animate what was sampled."""
     import matplotlib.pyplot as plt

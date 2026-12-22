@@ -693,7 +693,7 @@ class Halving:
 class HalvingAhead(Halving):
     """Halving, letting runs of HALVING_RUN steps pass unseen."""
 
-    def steps_ahead(self, simu, z):
+    def steps_ahead(self, simu, z, i):
         return HALVING_RUN
 
 
@@ -702,13 +702,29 @@ def _record_step(simu, A, z, i, seen):
     seen.append((z, i))
 
 
-def _ahead_run(backend_name, callback, callback_args=(), **kwargs):
-    """Return BASE's beam after L, on the host, called back as given.
+class Asked:
+    """A callback recording what each steps_ahead call was given, asking steps."""
+
+    def __init__(self, steps):
+        self.steps = steps
+        self.asked = []
+
+    def __call__(self, simu, A, z, i, tag):
+        pass
+
+    def steps_ahead(self, simu, z, i, tag):
+        self.asked.append((z, i, tag))
+        return self.steps
+
+
+def _ahead_run(backend_name, callback, callback_args=(), z=L, **kwargs):
+    """Return BASE's beam after z, on the host, called back as given.
 
     Args:
         backend_name (str): The backend.
         callback (callable or list of callable): The run's callbacks.
         callback_args (tuple or list of tuple): Theirs.
+        z (float): The run's length; L is the medium's.
         **kwargs: out_field's others; delta_z is DELTA_Z unless given.
 
     Returns:
@@ -718,7 +734,7 @@ def _ahead_run(backend_name, callback, callback_args=(), **kwargs):
     beam = np.exp(-(simu.XX**2 + simu.YY**2) / WAIST**2).astype(np.complex64)
     out = simu.out_field(
         beam,
-        L,
+        z,
         verbose=False,
         callback=callback,
         callback_args=callback_args,
@@ -830,6 +846,88 @@ def test_steps_ahead_of_no_whole_step_is_refused(steps):
     """Fewer than one step, or part of one, is no run to take."""
     with pytest.raises(ValueError, match="steps_ahead must return None or a whole"):
         _ahead_run("CPU", Ahead(steps))
+
+
+def _saved_run(backend_name, save_every, z, beside, beside_args):
+    """Return what sample and norm saved over z with a third callback beside."""
+    slots = math.ceil(z / DELTA_Z) // save_every + 1
+    fields = np.zeros((slots, N, N), dtype=np.complex64)
+    norms = np.zeros(slots)
+    _ahead_run(
+        backend_name,
+        [sample, norm, beside],
+        [(save_every, fields), (save_every, norms), beside_args],
+        z=z,
+    )
+    return fields, norms
+
+
+@pytest.mark.parametrize("z", [L, 2.35 * L], ids=["to_L", "past_L"])
+@pytest.mark.parametrize("save_every", [1, 3, 7, np.uint32(3)])
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+def test_sample_and_norm_take_the_steps_between_saves_in_one_run(
+    backend_name, save_every, z, monkeypatch
+):
+    """What a step a call saves, called back at the saved steps and segment ends.
+
+    Past L: two segments, the second ending on a cut step.
+    """
+    monkeypatch.setattr(progress.Pacer, "next", _whole_run)
+    calls, every = Ahead(sys.maxsize), []
+    fields, norms = _saved_run(backend_name, save_every, z, calls, ())
+    want_fields, want_norms = _saved_run(
+        backend_name, save_every, z, _record_step, (every,)
+    )
+    called = set(range(0, len(every), int(save_every)))
+    called |= {RUN_STEPS - 1, len(every) - 1}
+    if z > L:
+        called.add(len(every) - 2)  # the last whole step, before the cut one
+    assert calls.seen == [every[i] for i in sorted(called)]
+    for got, want in ((fields, want_fields), (norms, want_norms)):
+        np.testing.assert_allclose(
+            got, want, rtol=0, atol=_launch_atol(backend_name, want)
+        )
+
+
+class Counting:
+    """A callback counting its calls in the list given as its callback_args."""
+
+    def __init__(self):
+        self.args = [0]
+        self.seen = []
+
+    def __call__(self, simu, A, z, i, count):
+        self.seen.append(count)
+        self.args[0] += 1
+
+
+def test_a_callback_rewriting_its_callback_args_sees_the_change():
+    """The arguments are read from the caller's list at every call."""
+    counting = Counting()
+    _ahead_run("CPU", counting, counting.args)
+    assert counting.seen == list(range(RUN_STEPS))
+
+
+@pytest.mark.parametrize("tags", [["one"], ["first", "second"]], ids=["one", "two"])
+def test_steps_ahead_gets_the_step_number_and_its_callback_s_arguments(
+    tags, monkeypatch
+):
+    """Asked before each run, both sides of L: z, i and the callback's own args.
+
+    Runs of the fewest asked, 3, over two segments of RUN_STEPS steps.
+    """
+    monkeypatch.setattr(progress.Pacer, "next", _whole_run)
+    asking = [Asked(steps) for steps in STEPS_AHEAD[: len(tags)]]
+    if len(tags) == 1:
+        _ahead_run("CPU", asking[0], (tags[0],), z=2 * L)
+    else:
+        _ahead_run("CPU", asking, [(tag,) for tag in tags], z=2 * L)
+    starts = [0, 3, 6, 9, 10, 13, 16, 19]
+    for one, tag in zip(asking, tags, strict=True):
+        assert [(i, got) for _, i, got in one.asked] == [(i, tag) for i in starts]
+        assert [z for z, _, _ in one.asked] == pytest.approx(
+            [i * DELTA_Z for i in starts]
+        )
 
 
 def test_nonlocal_chi_without_alkalichi_says_how_to_install_it(monkeypatch):

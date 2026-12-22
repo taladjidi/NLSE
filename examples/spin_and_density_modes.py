@@ -141,6 +141,10 @@ def watch(sim, A, z, i, sign, modes, signal, zs):
     zs.append(z)
 
 
+# The run takes the steps between two amplitudes in one launch.
+watch.steps_ahead = lambda sim, z, i, *_: -i % WATCH_EVERY + 1
+
+
 def measure(i0, mode, k_xi=1.0, periods=12):
     r"""Imprint one Bogoliubov mode and read its frequency off the propagation.
 

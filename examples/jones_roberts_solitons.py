@@ -104,6 +104,7 @@ DX = WINDOW / N_PTS
 # forms rather than only at the moment it does.
 TAU_END = 100
 LENGTH = TAU_END * Z_NL
+FOLLOW_EVERY = 120  # steps between two frames, dimensionless; a choice
 
 print(
     f"medium: Dn = {DN:.2e}, z_NL = {Z_NL * 1e3:.2f} mm, xi = {XI * 1e6:.1f} um "
@@ -234,7 +235,7 @@ frames, taus, gaps, counts, centres = [], [], [], [], []
 
 def follow(sim, A, z, i):
     """Sample the field, and how far apart the two circulations are."""
-    if i % 120:
+    if i % FOLLOW_EVERY:
         return
     field = sim.to_numpy(A)
     cols, rows, _ = singularities(field)
@@ -264,6 +265,10 @@ def follow(sim, A, z, i):
         row, col = np.unravel_index(np.argmin(near), near.shape)
         centres.append((float(row), float(col)))
     gaps.append(gap)
+
+
+# The run takes the steps between two frames in one launch.
+follow.steps_ahead = lambda sim, z, i: -i % FOLLOW_EVERY + 1
 
 
 simu.out_field(
