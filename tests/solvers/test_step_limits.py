@@ -13,9 +13,9 @@ from helpers import make
 from NLSE import NLSE, CNLSE_1d, NLSE_1d
 from NLSE.backends.backend import Method, Splitting
 from NLSE.solvers.chi_medium import ChiTable
+from NLSE.solvers.nlse import YOSHIDA_SPAN
 from NLSE.solvers.step_size import (
     SPLIT_STEP_PUMPED_PHASE_LIMIT,
-    YOSHIDA_SPAN,
     StepSize,
 )
 

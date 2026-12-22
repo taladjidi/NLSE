@@ -5,6 +5,8 @@ Linearized, a step grows pairs of waves once ``phi + 2 atan(theta) >= pi``
 and theta the background's interaction phase.
 """
 
+import contextlib
+
 import numpy as np
 import pytest
 from NLSE import NLSE, CNLSE_1d, NLSE_1d
@@ -34,6 +36,7 @@ BRIGHT = 24  # times the others' intensity, the batch's one bright member
 BRIGHT_PHASE = 0.45  # its interaction rate over the fastest dispersion rate
 BATCH_LENGTH = 200  # in units of 1 / D, D the fastest dispersion rate
 GAIN = 80  # intensity gain over the gain run
+GAIN_RTOL = 1e-6  # the run lands within 8e-8 of it (measured)
 GAIN_PHASE = 0.005  # initial interaction rate over D
 GAIN_LENGTH = 600  # in units of 1 / D
 
@@ -237,20 +240,18 @@ def test_a_field_with_gain_is_stable(case):
     intensity = GAIN_PHASE * dispersion / (WAVENUMBER * abs(N2))
     field = perturbed(intensity, (BATCH,))
     # Past every limit, so that the backward step is the capped one.
-    step = None if case == "forward-gain" else -distance
+    step, capped = None, contextlib.nullcontext()
+    if case != "forward-gain":
+        step = -distance
+        capped = pytest.warns(UserWarning, match="exceeds split-step")
 
-    if step is None:
-        got = density_fluctuation(simu, field, distance, step, Splitting.LIE)
-    else:
-        with pytest.warns(UserWarning, match="exceeds split-step"):
-            got = density_fluctuation(simu, field, distance, step, Splitting.LIE)
+    with capped:
+        output = simu.out_field(field, distance, step, normalize=False, verbose=False)
 
-    assert got < STABLE_FLUCTUATION
-    output = simu.out_field(
-        field, distance, step and simu._current_delta_z, normalize=False
-    )
-    growth = np.mean(np.abs(output) ** 2) / np.mean(np.abs(field) ** 2)
-    assert growth == pytest.approx(GAIN, rel=0.05)
+    density = np.abs(output) ** 2
+    assert np.std(density) / np.mean(density) < STABLE_FLUCTUATION
+    growth = np.mean(density) / np.mean(np.abs(field) ** 2)
+    assert growth == pytest.approx(GAIN, rel=GAIN_RTOL)
 
 
 def test_the_limit_solves_the_closed_form():
