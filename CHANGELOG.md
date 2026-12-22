@@ -13,6 +13,10 @@
 
 - **`NLSE_radial` on MLX steps in libnlse_metal** where that is faster (2048
   nodes, one row: 0.120 to 0.070 ms a Lie step, M3 Max). libnlse_metal ABI 22.
+- **CUPY and OpenCL choose their steps with one tuner**: CUPY now races the
+  fused-axis passes against cuFFT's step on grids and coupled pairs too.
+  `cuda_tuning.json` and `cl_tuning.json` move to version 5, so each grid is
+  measured again once.
 - **A new step size costs a fraction of what it did.** The propagator is
   multiplied out on the device from one factor per axis, not exponentiated
   over the whole grid on the host: at 2048², `complex64`, 56.7 to 0.32 ms on

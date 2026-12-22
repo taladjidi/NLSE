@@ -249,6 +249,9 @@ class Segment:
     # step s^-1 T (P (T (s A))) with no 1/N, offered where the backend
     # takes_hankel_segments (NLSE_radial._hankel_on_device). None: the FFT's.
     hankel: tuple | None = None
+    # Whether the solver's own step tries kernels.linear_nonlinear_step
+    # (NLSE._fuses_nonlinear_into_transform): what a tuner races against.
+    fuses_nonlinear: bool = False
 
 
 class Stepper(Protocol):

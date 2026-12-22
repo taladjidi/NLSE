@@ -8,6 +8,7 @@ import weakref
 
 import numpy as np
 import pytest
+from helpers import stub_tuner
 from NLSE import NLSE, Method, NLSE_radial, Splitting
 from NLSE.backends import get_backend, list_available_backends
 from NLSE.kernels import templating
@@ -20,8 +21,6 @@ OpenCLBackend = pytest.importorskip("NLSE.backends.opencl").OpenCLBackend
 cl = pytest.importorskip("pyopencl")
 cla = pytest.importorskip("pyopencl.array")
 cl_kernels = pytest.importorskip("NLSE.kernels.cl")
-cl_tuning = pytest.importorskip("NLSE.backends.cl_tuning")
-PassShape = pytest.importorskip("NLSE.kernels.fused_axis").PassShape
 VkFFTApp = pytest.importorskip("pyvkfft.opencl").VkFFTApp
 
 # Relative error of add_to_component against numpy: float32 rounding of one
@@ -659,12 +658,6 @@ def _record_upload(seen, original, values, device):
     return original(values, device)
 
 
-def _fixed_choice(shape, axes, device, *, potential, stepped):
-    """Stand for the tuner: 8 points a thread, one column a group, the passes serve."""
-    column = PassShape(shape[-2], 8, pad_shift=0)
-    return cl_tuning.Choice(PassShape(shape[-1], 8, pad_shift=0), column)
-
-
 def _split_step(size, **changes):
     """Run one complex64 split step of an NLSE on a size x size grid."""
     simu = NLSE(
@@ -721,7 +714,7 @@ def test_every_launch_holds_the_lock(monkeypatch):
         simu.out_field(field, LOCK_STEP, LOCK_STEP, method=method, verbose=False)
     _split_step(LOCK_GRID, nl_length=LOCK_NL_LENGTH)
     if backend._fused_axis is not None:
-        monkeypatch.setattr(cl_tuning, "choice", _fixed_choice)
+        stub_tuner(monkeypatch)
         _split_step(PASSES_GRID)
         assert any("pass" in name for name, _ in seen), "the passes did not serve"
     plan = backend.build_fft(field.shape, (-2, -1), np.complex64)[0]
@@ -751,7 +744,7 @@ import threading
 
 import numpy as np
 from NLSE import CNLSE, NLSE, Method, Splitting
-from NLSE.backends import cl_tuning
+from NLSE.backends import pass_tuning
 from NLSE.kernels.fused_axis import PassShape
 
 N, STEPS, STEP, ROUNDS, RTOL = 128, 100, 1e-4, 3, 1e-6
@@ -761,14 +754,15 @@ splitting = Splitting.STRANG if case == "coupled" else Splitting.LIE
 nl_length = 1e-4 if case == "nonlocal" else 0
 
 
-def fixed_choice(shape, axes, device, *, potential, stepped):
-    column = PassShape(shape[-2], 8, pad_shift=0)
-    return cl_tuning.Choice(PassShape(shape[-1], 8, pad_shift=0), column)
+def fixed_choice(kind, device):
+    column = PassShape(kind.shape[-2], 8, pad_shift=0)
+    line = PassShape(kind.shape[-1], 8, pad_shift=0)
+    return pass_tuning.Choice(pass_tuning.Step.PASSES, line, column)
 
 
 if case == "passes":
     N, STEPS = 256, 50
-    cl_tuning.choice = fixed_choice
+    pass_tuning.choice = fixed_choice
 
 
 def build(power):

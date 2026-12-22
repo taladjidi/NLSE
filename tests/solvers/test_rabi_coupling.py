@@ -327,7 +327,7 @@ def test_a_coupling_set_in_a_callback_counts_from_the_next_step(
     gpu, taken = simu._backend, []
     passes = backend in ("CUPY", "CL") and gpu._fused_axis is not None
     if passes:
-        stub_tuner(monkeypatch, backend)
+        stub_tuner(monkeypatch)
         spy = functools.partialmethod(
             spy_open_segment, serve=type(gpu).open_segment, taken=taken
         )

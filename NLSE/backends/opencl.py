@@ -1,14 +1,18 @@
 """OpenCL backend implementation."""
 
+import functools
 import math
+import time
+from collections.abc import Callable
 from typing import Any
 
 import numpy as np
 import numpy.typing as npt
 
-from ..utils import __PYOPENCL_AVAILABLE__
-from .backend import Backend, Segment
+from ..utils import __PYOPENCL_AVAILABLE__, get_cl_tuning_cache_path
+from .backend import Backend, Segment, Splitting
 from .fused_axis import FusedAxisDevice, FusedAxisStepper, open_segment
+from .steady_step import TUNE_DZ, TUNE_MEDIUM
 
 if not __PYOPENCL_AVAILABLE__:
     raise ImportError("PyOpenCL is not available - cannot import OpenCLBackend")
@@ -17,10 +21,11 @@ import pyopencl as cl
 import pyopencl.clmath as clmath
 from pyopencl import array as cla
 from pyvkfft.opencl import VkFFTApp
+from pyvkfft.version import __version__ as PYVKFFT_VERSION, vkfft_version
 
 from ..kernels.cl import LAUNCH_LOCK
-from ..kernels.cl_fused_axis import OpenCLPasses
-from ..kernels.fused_axis import PassShape, Stepped
+from ..kernels.cl_fused_axis import OpenCLPasses, fits
+from ..kernels.fused_axis import PassShape
 
 
 class _VkFFTPlan:
@@ -98,6 +103,11 @@ class OpenCLFusedAxis(FusedAxisDevice):
     # RuntimeError: a build refused or that failed before; OSError: the tuner's
     # cache failed; cl.Error: the driver did, out of memory included.
     errors = (cl.Error, RuntimeError, OSError)
+    out_of_memory = (cl.MemoryError,)
+    label = "OpenCL"
+    tuning_path = staticmethod(get_cl_tuning_cache_path)
+    tiles = (8, 4, 2, 1)
+    layouts = ((2, 0), (2, 4), (1, 0), (1, 4))
 
     def __init__(self, backend: "OpenCLBackend") -> None:
         """Take the backend whose queue the passes are launched on."""
@@ -149,29 +159,44 @@ class OpenCLFusedAxis(FusedAxisDevice):
         """Return one-dimensional arrays end to end."""
         return cla.concatenate(arrays, queue=self._queue)
 
-    def passes(
-        self, shape: tuple, axes: int, *, potential: bool, stepped: Stepped
-    ) -> tuple | None:
-        """Return a shape's ``(line passes, column passes or None)``, or None.
-
-        None where VkFFT's path stepped it faster, or the tuner has no choice.
-
-        Args:
-            shape (tuple): The field's.
-            axes (int): Transformed axes, 1 or 2.
-            potential (bool): Whether the run applies a potential.
-            stepped (Stepped): What the passes step.
-        """
-        # Loaded here: through cpu_tuning, it loads libnlse_cpu.
-        from . import cl_tuning
-
-        choice = cl_tuning.choice(
-            shape, axes, self, potential=potential, stepped=stepped
+    def identity(self) -> str:
+        """Return the platform, the device, and its driver's and VkFFT's versions."""
+        device = self._queue.device
+        return (
+            f"{device.platform.name} {device.name} driver {device.driver_version} "
+            f"VkFFT {vkfft_version()} pyvkfft {PYVKFFT_VERSION}"
         )
-        if choice is None or choice.line is None:
-            return None
-        else:
-            return self.built(choice.line), choice.column and self.built(choice.column)
+
+    def fits(self, shape: PassShape) -> bool:
+        """Whether a group of the shape is within the device's limits."""
+        return fits(self._queue.device, shape)
+
+    def seconds_of(self, step: Callable[[], Any], calls: int, *, warmup: int) -> float:
+        """Return the seconds the queue takes to run a step, its launches included."""
+        for _ in range(warmup):
+            step()
+        self._queue.finish()
+        start = time.perf_counter()
+        for _ in range(calls):
+            step()
+        self._queue.finish()
+        return time.perf_counter() - start
+
+    def library_step(
+        self, field: Any, V: Any, P: Any, plan: Any, *, fused: bool
+    ) -> Callable:
+        """Return a field's Lie step on VkFFT's path."""
+        return functools.partial(
+            self.backend.kernels.split_step_fused,
+            field,
+            P,
+            V,
+            TUNE_DZ,
+            *TUNE_MEDIUM,
+            Splitting.LIE,
+            plan,
+            unnorm_ifft=True,
+        )
 
 
 class OpenCLBackend(Backend):

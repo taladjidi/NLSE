@@ -50,15 +50,21 @@ SPLITTINGS = pytest.mark.parametrize("splitting", [Splitting.LIE, Splitting.STRA
 AXES = pytest.mark.parametrize("axes", [1, 2])
 
 
-@pytest.fixture(params=["CUPY", "CL"])
-def gpu(request, monkeypatch):
+def pytest_generate_tests(metafunc):
+    """Run a test of the passes on each backend that may have them."""
+    if "backend_name" in metafunc.fixturenames:
+        metafunc.parametrize("backend_name", ["CUPY", "CL"])
+
+
+@pytest.fixture
+def gpu(backend_name, monkeypatch):
     """Yield each backend that has the passes, its tuner stood for."""
-    if request.param not in list_available_backends():
-        pytest.skip(f"no {request.param} here")
-    backend = get_backend(request.param)
+    if backend_name not in list_available_backends():
+        pytest.skip(f"no {backend_name} here")
+    backend = get_backend(backend_name)
     if backend._fused_axis is None:
         pytest.skip("the passes serve GPUs alone")
-    stub_tuner(monkeypatch, request.param)
+    stub_tuner(monkeypatch)
     return backend
 
 
