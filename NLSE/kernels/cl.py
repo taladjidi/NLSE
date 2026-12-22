@@ -137,11 +137,13 @@ def _load_kernel_template():
     """Load OpenCL kernel template from file.
 
     Returns:
-        str: The mode #defines, then the kernel template with {{placeholders}}.
+        str: The mode #defines, loss_series.h, then the kernel template with
+            {{placeholders}}.
 
     """
     template_path = Path(__file__).parent / "cl_source" / "kernels.cl"
-    return templating.mode_defines() + template_path.read_text()
+    loss = templating.loss_source("OpenCL")
+    return templating.mode_defines() + loss + template_path.read_text()
 
 
 def _get_kernel_source(dtype, double_factors=False):

@@ -51,9 +51,8 @@ struct Loss {
 // field is added instead, d small and the one rounding near |A| the final add.
 template <class F>
 Loss<F> solve_loss(F sat, F u) {
-    using T = typename F::Scalar;
     F P = loss_factor(sat, u);
-    return {P, -(P * u) / (F(T(1)) + sqrt(nmad(P, u, F(T(1)))))};
+    return {P, loss_root(P * u)};
 }
 
 // The step's constants as vectors, and those derived from them once a span;

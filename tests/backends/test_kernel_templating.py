@@ -385,8 +385,10 @@ def test_the_step_is_written_once():
     """kernels.cu and fft_callbacks.cu call the step rather than restating it."""
     kernels = code_of((SOURCES / "cuda_source" / "kernels.cu").read_text())
     callbacks = code_of(templating.CALLBACK_SOURCE.read_text())
-    assert "nlse_loss_factor(" not in kernels, "kernels.cu restates the step"
-    assert "nlse_loss_factor(" not in callbacks, "fft_callbacks.cu restates the step"
+    assert "nlse_loss_saturation(" not in kernels, "kernels.cu restates the step"
+    assert "nlse_loss_saturation(" not in callbacks, (
+        "fft_callbacks.cu restates the step"
+    )
     assert kernels.count("nlse_nonlinear_element(") == len(STEP_KERNELS), (
         f"{' and '.join(STEP_KERNELS)} should each call the shared step once"
     )
@@ -549,6 +551,7 @@ def test_only_the_batched_callback_wraps_the_propagator():
         templating.MOMENTS_SOURCE,
         templating.CHI_SOURCE,
         templating.FUSED_AXIS_SOURCE,
+        templating.LOSS_SOURCE,
     ],
 )
 def test_the_callback_source_uses_only_known_placeholders(path):
@@ -558,6 +561,33 @@ def test_the_callback_source_uses_only_known_placeholders(path):
     assert not unknown, (
         f"{path.name} uses placeholders no backend fills in: {sorted(unknown)}"
     )
+
+
+def opencl_kernel_source():
+    """Return the OpenCL kernels' source at complex64, as kernels/cl.py builds it."""
+    pytest.importorskip("pyopencl")
+    from NLSE.kernels import cl as cl_kernels
+
+    return cl_kernels._get_kernel_source("complex64")
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        templating.cuda_kernel_template,
+        lambda: templating.store_callbacks_source("complex64"),
+        lambda: templating.fused_axis_source("CUDA", {}),
+        lambda: templating.fused_axis_source("OpenCL", {}),
+        opencl_kernel_source,
+    ],
+    ids=["cuda", "callbacks", "cuda_fused_axis", "opencl_fused_axis", "opencl"],
+)
+def test_each_source_holds_the_loss_once(build):
+    """Every generated source defines the loss series once, and no old solve."""
+    source = build()
+    assert source.count("nlse_loss_saturation(const") == 1
+    assert "nlse_loss_factor" not in source
+    assert "nlse_pair_loss" not in source
 
 
 def nonlinear_struct(dtype):

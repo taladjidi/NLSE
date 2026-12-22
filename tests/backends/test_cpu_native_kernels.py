@@ -114,12 +114,11 @@ BROADCAST_GRID = 64  # cells a side of the one-axis potential test
 PROBE_EPS = 1e-7
 PROBE_REPS = 1000
 # The solved step at the end of its range, complex128: u = 2 alpha DZ, the end and
-# half of it. A series in P to u^3 errs by u^4 in P and u^5 in the amplitude, so
-# halving u divides the error by 16 or more; SERIES_ERROR bounds it at SERIES_U[0],
-# from P's errors 8.6e-7 (one field) and 1.3e-7 (a pair) times a phase under 1 rad.
+# half of it. SERIES_ERROR: measured 1.1e-9 (one field) and 2.5e-9 (a pair) at
+# u = 0.1, falling 16 times a halving, so halving u divides the error by 10 or more.
 SERIES_U = (0.1, 0.05)
 SERIES_ORDER_RATIO = 10
-SERIES_ERROR = {"single": 1e-6, "pair": 3e-7}
+SERIES_ERROR = {"single": 3e-9, "pair": 6e-9}
 PROBE_GROWTH_SHARE = 0.6
 PROBE_BLOCKS = 5  # blocks of nlse_cpu_fma_probe_floats() floats probed
 PROBE_REST = 7  # floats past the last whole block, which it leaves alone

@@ -278,6 +278,16 @@ inline F mean_decay(F v) {
     return mad(v, mad(v, nmad(v, F(T(1) / T(24)), F(T(1) / T(6))), F(T(-0.5))), F(T(1)));
 }
 
+// sqrt(1 - z) - 1 up to z^5: off by 21/1024 z^6.
+template <class F>
+inline F loss_root(F z) {
+    using T = typename F::Scalar;
+    F series = mad(z, F(T(-7) / T(256)), F(T(-5) / T(128)));
+    series = mad(z, series, F(T(-0.0625)));
+    series = mad(z, series, F(T(-0.125)));
+    return z * mad(z, series, F(T(-0.5)));
+}
+
 // exp(-v / 2) - 1 to v^4: the amplitude a loss of v of the intensity adds.
 template <class F>
 inline F half_decay(F v) {

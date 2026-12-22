@@ -3,58 +3,9 @@
 // and the store callback that replaces them on CUPY run one expression, in one
 // order, and fold the step into the inverse transform without changing it.
 
-// The saturation P the interaction sees over a lossy step, u = 2*alpha*dz: the
-// step applies g*y0*P*dz for the phase and (1 + d) for the amplitude, d = -P*u / (1 + sqrt(1 - P*u)).
-// Three passes give fourth order; derivation in docs/numerical_methods.md.
-// u == 0 returns early, so a lossless run is unchanged to the bit.
-__device__ inline {{FP_TYPE}} nlse_loss_factor(
-    const {{FP_TYPE}} sat,
-    const {{FP_TYPE}} u
-) {
-    if (u == ({{FP_TYPE}})0.0) return sat;
-    {{FP_TYPE}} P = sat;
-    for (int pass = 0; pass < 3; ++pass) {
-        {{FP_TYPE}} Pu = P * u;
-        P = sat * (({{FP_TYPE}})1.0 - Pu * P * (({{FP_TYPE}})0.5
-            + Pu * ({{FP_TYPE}})(1.0 / 3.0) + Pu * Pu * ({{FP_TYPE}})0.25));
-    }
-    return P;
-}
-
-// (1 - exp(-v)) / v, the mean of exp(-v t) over t in [0, 1], to v^3 as
-// nlse_loss_factor is.
-__device__ inline {{FP_TYPE}} nlse_mean_decay(const {{FP_TYPE}} v) {
-    {{FP_TYPE}} series = ({{FP_TYPE}})1.0 - ({{FP_TYPE}})0.25 * v;
-    series = ({{FP_TYPE}})1.0 - ({{FP_TYPE}})(1.0 / 3.0) * v * series;
-    return ({{FP_TYPE}})1.0 - ({{FP_TYPE}})0.5 * v * series;
-}
-
-// nlse_loss_factor for two components, of intensities x Isat and losses u =
-// 2*alpha*dz: the mean P of the saturation over the step, and the mean decay q
-// of each one's intensity. P solves P (1 + x1 q1 + x2 q2) = 1: one Newton pass, its
-// slope's inverse to first order in u, from a guess exact to u, leaves an error
-// in u^4. Derivation in docs/numerical_methods.md.
-__device__ inline {{FP_TYPE}} nlse_pair_loss(
-    const {{FP_TYPE}} sat,
-    const {{FP_TYPE}} x1,
-    const {{FP_TYPE}} x2,
-    const {{FP_TYPE}} u1,
-    const {{FP_TYPE}} u2,
-    {{FP_TYPE}}* q1,
-    {{FP_TYPE}}* q2
-) {
-    {{FP_TYPE}} lost = x1 * u1 + x2 * u2;
-    {{FP_TYPE}} P = sat * (({{FP_TYPE}})1.0 + ({{FP_TYPE}})0.5 * sat * sat * lost);
-    {{FP_TYPE}} spent = ({{FP_TYPE}})1.0 + x1 * nlse_mean_decay(P * u1) + x2 * nlse_mean_decay(P * u2);
-    P -= fma{{FP_SUFFIX}}(P, spent, ({{FP_TYPE}})-1.0) * sat * (({{FP_TYPE}})1.0 + sat * P * lost);
-    *q1 = nlse_mean_decay(P * u1);
-    *q2 = nlse_mean_decay(P * u2);
-    return P;
-}
-
-// Largest |u| = |2*alpha*dz| the iteration is used at: past it the iteration
-// stops contracting and the kernels use the frozen step. A propagation stays
-// under a quarter of it (LOSS_PER_STEP_LIMIT in solvers/step_size.py).
+// Largest |u| = |2*alpha*dz| the series of loss_series.h are used at: past it the
+// kernels use the frozen step. A propagation stays under a quarter of it
+// (LOSS_PER_STEP_LIMIT in solvers/step_size.py).
 #define NLSE_LOSS_SOLVED_LIMIT 0.1
 
 // Whether a coupled step is solved: a loss at least, and none past the limit.
@@ -82,12 +33,6 @@ __device__ inline {{FP2_TYPE}} nlse_scale(const {{FP_TYPE}} gain, const {{FP2_TY
     return make_{{FP2_TYPE}}(gain * a.x, gain * a.y);
 }
 
-// a * sqrt(1 - lost), as nlse_nonlinear_element's d times a added to a.
-__device__ inline {{FP2_TYPE}} nlse_lose(const {{FP2_TYPE}} a, const {{FP_TYPE}} lost) {
-    {{FP_TYPE}} d = -lost / (({{FP_TYPE}})1.0 + sqrt{{FP_SUFFIX}}(({{FP_TYPE}})1.0 - lost));
-    return make_{{FP2_TYPE}}(fma{{FP_SUFFIX}}(a.x, d, a.x), fma{{FP_SUFFIX}}(a.y, d, a.y));
-}
-
 // One element of the step. A_sq_val is |A_val|^2, or the non-locally smoothed
 // intensity nl_prop is given. The three twins are overloads, told apart by V.
 // {{VBLOCK}}
@@ -101,9 +46,9 @@ __device__ inline {{FP2_TYPE}} nlse_nonlinear_element(
     const {{FP_TYPE}} g,
     const {{FP_TYPE}} Isat
 ) {
-    // Where the step is solved, the loss is in d and the final fma, not in
-    // arg_real. What remains in arg_real is a complex potential's own
-    // absorption, which nlse_loss_factor does not cover.
+    // Over a solved step, u = 2*alpha*dz, the interaction sees the mean saturation
+    // P and the loss is in d and the final fma. arg_real keeps only a complex
+    // potential's own absorption (docs/numerical_methods.md).
     {{FP_TYPE}} u = ({{FP_TYPE}})2.0 * alpha * dz;
     {{FP_TYPE}} sat = ({{FP_TYPE}})1.0 / (({{FP_TYPE}})1.0 + A_sq_val / Isat);
     // Solved, or frozen as before where solving it is out of reach. Both
@@ -112,14 +57,11 @@ __device__ inline {{FP2_TYPE}} nlse_nonlinear_element(
     // split a block.
     bool solved = u <= ({{FP_TYPE}})NLSE_LOSS_SOLVED_LIMIT
         && u >= -({{FP_TYPE}})NLSE_LOSS_SOLVED_LIMIT;
-    {{FP_TYPE}} P = solved ? nlse_loss_factor(sat, u) : sat;
+    {{FP_TYPE}} P = solved ? nlse_loss_saturation(sat, u) : sat;
     {{FP_TYPE}} alpha_left = solved ? ({{FP_TYPE}})0.0 : alpha;
-    // sqrt(1 - x) rounds with a bias near 1: the solved step adds d = sqrt(1 - x) - 1
-    // times the result instead, d small and the one rounding near |A| the final add.
-    {{FP_TYPE}} x = P * u;
-    {{FP_TYPE}} d = solved
-        ? -x / (({{FP_TYPE}})1.0 + sqrt{{FP_SUFFIX}}(fmax{{FP_SUFFIX}}(({{FP_TYPE}})1.0 - x, ({{FP_TYPE}})0.0)))
-        : ({{FP_TYPE}})0.0;
+    // The solved step adds d = sqrt(1 - P*u) - 1 times the result, d small and
+    // the one rounding near |A| the final add.
+    {{FP_TYPE}} d = solved ? nlse_loss_root(P * u) : ({{FP_TYPE}})0.0;
     {{FP_TYPE}} arg_real = -(alpha_left * sat V_LOSS(V, idx)) * dz;
     {{FP_TYPE}} arg_imag = (g * A_sq_val * P V_PHASE(V, idx)) * dz;
     {{FP2_TYPE}} out = nlse_scale(exp{{FP_SUFFIX}}(arg_real), nlse_rotate(A_val, arg_imag));
@@ -172,27 +114,37 @@ __device__ inline void nlse_coupled_element(
     bool solved = nlse_pair_solved(u1, u2);
     {{FP_TYPE}} alpha1_left = solved ? ({{FP_TYPE}})0.0 : alpha1;
     {{FP_TYPE}} alpha2_left = solved ? ({{FP_TYPE}})0.0 : alpha2;
-    {{FP_TYPE}} q1 = ({{FP_TYPE}})1.0;
-    {{FP_TYPE}} q2 = ({{FP_TYPE}})1.0;
+    {{FP_TYPE}} d1 = ({{FP_TYPE}})0.0;
+    {{FP_TYPE}} d2 = ({{FP_TYPE}})0.0;
     {{FP_TYPE}} sq1 = a1->x * a1->x + a1->y * a1->y;
     {{FP_TYPE}} sq2 = a2->x * a2->x + a2->y * a2->y;
     {{FP_TYPE}} sat = ({{FP_TYPE}})1.0 / (({{FP_TYPE}})1.0 + sq1 / Isat1 + sq2 / Isat2);
     if (solved) {
-        sat = nlse_pair_loss(sat, sq1 / Isat1, sq2 / Isat2, u1, u2, &q1, &q2);
-        sq1 *= q1;
-        sq2 *= q2;
+        sat = nlse_pair_saturation(sat, sq1 / Isat1, sq2 / Isat2, u1, u2);
+        const {{FP_TYPE}} v1 = sat * u1;
+        const {{FP_TYPE}} v2 = sat * u2;
+        sq1 *= nlse_mean_decay(v1);
+        sq2 *= nlse_mean_decay(v2);
+        d1 = nlse_half_decay(v1);
+        d2 = nlse_half_decay(v2);
     }
 
     // Component 1
     {{FP_TYPE}} arg_real1 = -(alpha1_left * sat V_LOSS(V1, idx)) * dz;
     {{FP_TYPE}} arg_imag1 = (g11 * sq1 * sat + g12 * sq2 * sat V_PHASE(V1, idx)) * dz;
     *a1 = nlse_scale(exp{{FP_SUFFIX}}(arg_real1), nlse_rotate(*a1, arg_imag1));
-    if (solved) *a1 = nlse_lose(*a1, sat * u1 * q1);
+    if (solved) {
+        a1->x = fma{{FP_SUFFIX}}(a1->x, d1, a1->x);
+        a1->y = fma{{FP_SUFFIX}}(a1->y, d1, a1->y);
+    }
 
     // Component 2: the same, with the two components exchanging roles
     {{FP_TYPE}} arg_real2 = -(alpha2_left * sat V_LOSS(V2, idx)) * dz;
     {{FP_TYPE}} arg_imag2 = (g22 * sq2 * sat + g21 * sq1 * sat V_PHASE(V2, idx)) * dz;
     *a2 = nlse_scale(exp{{FP_SUFFIX}}(arg_real2), nlse_rotate(*a2, arg_imag2));
-    if (solved) *a2 = nlse_lose(*a2, sat * u2 * q2);
+    if (solved) {
+        a2->x = fma{{FP_SUFFIX}}(a2->x, d2, a2->x);
+        a2->y = fma{{FP_SUFFIX}}(a2->y, d2, a2->y);
+    }
 }
 // {{END_VBLOCK}}
