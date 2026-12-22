@@ -173,7 +173,7 @@ class StepFactory:
     def _rk4_step(self, dz: float) -> None:
         """Take one RK4 step of dz."""
         solver = self.solver
-        # The array, which RK4 has built: split_step_RK4 is public.
+        # The array, built when first read: split_step_RK4 is public.
         self.state[0] = solver.split_step_RK4(
             self.state[0], self.V, solver._linear.grid, solver.plans, dz
         )

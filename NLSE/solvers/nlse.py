@@ -8,7 +8,7 @@ import math
 import warnings
 from collections import OrderedDict
 from collections.abc import Callable, Iterator, Mapping
-from functools import partial
+from functools import cache, partial
 from typing import Any, ClassVar, TypeVar
 
 import numpy as np
@@ -824,10 +824,9 @@ class NLSE(Propagator, StepSize):
         """
         A, A_sq = self._prepare_output_array(E_in, normalize)
         self.plans = self._build_fft_plan(A)
-        # The step constants first: they decide whether RK4 needs an intensity.
         self._precompute_step_constants(self.V, field_dtype)
-        if method is Method.RK4:
-            self._allocate_rk4_buffers(A)
+        # Another run's shape or dtype: a step that needs them allocates its own.
+        self._drop_rk4_buffers()
         self._start_chi_run(method)
         return A, A_sq
 
@@ -970,7 +969,7 @@ class NLSE(Propagator, StepSize):
                 operator rather than multiplying by an exponential.
         """
         if method is Method.RK4:
-            step = self._wrapped(self._dispersion_on_device(field_dtype))
+            step = self._operator_step(field_dtype)
         else:
             # Yoshida builds its own three alongside this one, which is still
             # what a partial step and the solver's own reporting read.
@@ -1974,6 +1973,35 @@ class NLSE(Propagator, StepSize):
         )
         return response, unnorm
 
+    def _nonlocal_axes_on_device(self) -> tuple | None:
+        """Return the response as one term per axis, float32 on the backend, if known.
+
+        Returns:
+            tuple or None: ``(along_y, along_x)``, ``(nl_length Ky)^2`` and
+                ``(nl_length Kx)^2``, the response being ``1 / (1 + along_y +
+                along_x)``; None off a 2D grid, or where a subclass has its own.
+        """
+        own = all(
+            getattr(getattr(self, hook), "__func__", None) is getattr(NLSE, hook)
+            for hook in ("_transverse_k_squared", "_nonlocal_response")
+        )
+        if not own or len(self._last_axes) != FUSED_TRANSFORM_AXES:
+            return None
+        key = (
+            *self._propagator_rk4_cache_key(),
+            "nl_axes",
+            float(self.nl_length),
+            self._backend.name,
+        )
+        return self._dispersion_cached(key, self._nonlocal_axes_sent)
+
+    def _nonlocal_axes_sent(self) -> tuple:
+        """Send ``_nonlocal_axes_on_device``'s terms to the backend."""
+        return tuple(
+            self._backend.from_numpy(((self.nl_length * K) ** 2).astype(np.float32))
+            for K in (self.Ky, self.Kx)
+        )
+
     def _nonlocal_response_sent(self, dtype: np.dtype, unnorm: bool) -> Any:
         """Send the response to the backend, with the transform's 1/N if unnorm.
 
@@ -2245,6 +2273,11 @@ class NLSE(Propagator, StepSize):
             self._rk4_A_sq = self._backend.allocate_real_field(
                 A.shape, self._real_dtype(dtype)
             )
+
+    def _drop_rk4_buffers(self) -> None:
+        """Drop the RK4 scratch buffers: a step missing _rk4_k allocates them all."""
+        for name in ("_rk4_k", "_rk4_A_tmp", "_rk4_acc", "_rk4_A_sq"):
+            vars(self).pop(name, None)
 
     def _needs_rk4_intensity(self) -> bool:
         """Whether the RK4 slope needs an intensity buffer of its own.
@@ -2666,9 +2699,7 @@ class NLSE(Propagator, StepSize):
         self._dispersion_cache: OrderedDict[tuple, Any] = OrderedDict()
         # Host array and device copy of each attribute a run sent, by name.
         self._sent_arrays: dict[str, tuple[Any, Any]] = {}
-        # The RK4 steppers reallocate every buffer when _rk4_k is missing.
-        for name in ("_rk4_k", "_rk4_A_tmp", "_rk4_acc", "_rk4_A_sq"):
-            vars(self).pop(name, None)
+        self._drop_rk4_buffers()
         # The step-size probes' scratch fields, by name, shape and dtype.
         self._probe_buffers: dict[tuple, Any] = {}
 
@@ -3113,6 +3144,12 @@ class NLSE(Propagator, StepSize):
             else partial(self._linear_steps, body, delta_z, A)
         )
         alpha_half, g, Isat_conv = self._nl_constants()
+        response = axes = None
+        if self.nl_length > 0:
+            dtype = self._field_dtype(A)
+            # kept for the segment's life: a callback may change nl_length after it
+            response = cache(lambda: self._nonlocal_response_on_device(dtype)[0])
+            axes = cache(self._nonlocal_axes_on_device)
         return Segment(
             field=A,
             n_steps=n_steps,
@@ -3125,11 +3162,8 @@ class NLSE(Propagator, StepSize):
             V_scaled=self._V_scaled,
             linear=linear,
             transform_axes=len(self._last_axes),
-            nl_response=(
-                self._nonlocal_response_on_device(self._field_dtype(A))[0]
-                if self.nl_length > 0
-                else None
-            ),
+            nl_response=response,
+            nl_axes=axes,
             method=method,
             coupling=self._native_coupling(),
             drive=self._segment_drive(start, n_steps, delta_z),
@@ -3180,7 +3214,8 @@ class NLSE(Propagator, StepSize):
         """Return an RK4 step's linear operator, as ``Segment.linear`` gives it.
 
         The dispersion operator RK4 adds, not a propagator it multiplies by: no
-        factors, which hold for an exponential alone.
+        factors, which hold for an exponential alone, but its term per axis for the
+        increments.
 
         Args:
             delta_z (float): The step.
@@ -3188,7 +3223,8 @@ class NLSE(Propagator, StepSize):
         Returns:
             tuple of LinearStep: One, the propagator ``split_step_RK4`` reads.
         """
-        return (LinearStep(delta_z, self._linear, self._linear.unnorm, None),)
+        terms = partial(self._axis_operator, self._linear)
+        return (LinearStep(delta_z, self._linear, self._linear.unnorm, None, terms),)
 
     def _linear_steps(self, splitting: Splitting, delta_z: float, A: Any) -> tuple:
         """Return the linear sub-steps of one step, as ``Segment.linear`` gives them.
