@@ -299,7 +299,7 @@ class Propagation:
         # STEP_ROUNDOFF within 1e4 steps and the run then takes a sliver more.
         self._z_sum = self._z_lost = 0.0
         self._calls = 0  # the steps called back: the next callback's i
-        self._media_set = steps.solver._media_set  # set_medium calls seen
+        self._media_set = steps.solver._media_set  # media and couplings seen
         self._delta_z = 0.0  # the step in force
 
     def propagate(self, z: float, delta_z: float) -> None:

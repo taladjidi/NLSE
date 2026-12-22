@@ -240,6 +240,18 @@ class CNLSE(NLSE):
         self._k2 = one_number(value, WAVENUMBER_LABEL)
 
     @property
+    def omega(self) -> Any:
+        """Return the Rabi coupling in rad/m, None without one."""
+        return self._omega
+
+    @omega.setter
+    def omega(self, value: Any) -> None:
+        """Set the Rabi coupling in rad/m; a run's next step applies the new one."""
+        self._omega = value
+        if self._in_run():
+            self._media_set += 1
+
+    @property
     def _n21(self) -> Any:
         """Return the second equation's cross index in m^2/W.
 

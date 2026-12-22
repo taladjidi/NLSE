@@ -420,8 +420,8 @@ class NLSE(StepSize):
     # The potentials a run scales, each a grid of its own batch; the coupled
     # solvers add their second component's.
     _potential_attrs: tuple[str, ...] = ("V",)
-    # set_medium calls made during runs: a callback's makes the run reopen its
-    # segment, since a stepper holds the potential it opened on.
+    # set_medium calls and couplings (CNLSE.omega) set during runs: a callback's
+    # makes the run reopen its segment, since a stepper holds both as it opened.
     _media_set = 0
     # Whether this solver's Lie step is exactly the inside of its Strang step.
     # DDGPE's is not: it drives and it adds noise. The coupled solvers opt out too.
