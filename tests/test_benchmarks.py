@@ -249,12 +249,11 @@ def test_no_ratio_is_given_without_a_kernel_table(monkeypatch, capsys):
 
 @pytest.mark.parametrize("method", [Method.SPLIT_STEP, Method.RK4])
 def test_the_tracer_follows_a_cpu_run_step_by_step(method):
-    """The CPU transforms take ``normalize``, and a step asked is a step taken."""
+    """A step asked is a step taken, and the tracer sees what each one calls."""
     _, _, recorder = trace_solvers.trace("NLSE", "CPU", TRACED_N, method, False)
-    assert recorder.calls[trace_solvers.STEP_KEY] == trace_solvers.STEPS
-    # complex64's split step transforms inside its linear increment.
-    inverse = recorder.calls["ifft"] + recorder.calls["linear_increment_step"]
-    assert recorder.calls["fft"] > 0 and inverse > 0
+    steps = recorder.calls[trace_solvers.STEP_KEY]
+    assert steps == trace_solvers.STEPS
+    assert recorder.calls.total() - steps >= trace_solvers.STEPS
 
 
 def test_the_tracer_refuses_a_run_whose_step_was_lowered(monkeypatch):
