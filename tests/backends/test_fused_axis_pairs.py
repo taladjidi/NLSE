@@ -681,6 +681,8 @@ SHAPED_PUMPS = {
         False,
     ),
     "a device grid behind 1": ((), lambda p: p[None], True),
+    "a device row": ((), lambda p: p[N // 2], True),
+    "a device column": ((), lambda p: np.ascontiguousarray(p[:, N // 2, None]), True),
 }
 
 

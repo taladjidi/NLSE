@@ -771,8 +771,7 @@ def _flat_profile(profile: Any, shape: tuple, device: FusedAxisDevice) -> Any:
         array: Flat complex64: the grid's, or every member's.
 
     Raises:
-        ValueError: If the profile does not broadcast, or is a device array
-            its backend cannot spread.
+        ValueError: If the profile does not broadcast to ``shape``.
     """
     held = device.holds(profile)
     own = profile if held else np.asarray(profile, np.complex64)
@@ -781,14 +780,12 @@ def _flat_profile(profile: Any, shape: tuple, device: FusedAxisDevice) -> Any:
     own = own.reshape(own.shape[-len(extent) :])
     if held:
         spread = device.spread(own, extent, fa.GRID_AXES)
-        if spread is None:
-            raise ValueError(
-                f"profile of shape {profile.shape} is neither one grid nor one "
-                f"per member of a field of shape {shape}"
-            )
-        return device.flat(spread, np.complex64)
+        if spread is not None:
+            return device.flat(spread, np.complex64)
+        # OpenCL spreads whole grids alone: a row or a column, small, by the host
+        own = device.backend.to_numpy(own)
     spread = np.broadcast_to(own, extent)
-    return device.upload(np.ascontiguousarray(spread).reshape(-1))
+    return device.upload(np.ascontiguousarray(spread, np.complex64).reshape(-1))
 
 
 def _device_medium(medium: Any, device: FusedAxisDevice) -> Any:
