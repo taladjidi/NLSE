@@ -1,6 +1,7 @@
 """OpenCL backend implementation."""
 
 import math
+import threading
 from typing import Any
 
 import numpy as np
@@ -30,9 +31,9 @@ class _VkFFTPlan:
     1/N is folded into the propagator, the out-of-place one only for RK4.
     """
 
-    __slots__ = ("_app", "_app_oop", "_app_unnorm", "_spec")
+    __slots__ = ("_app", "_app_oop", "_app_unnorm", "_lock", "_spec")
 
-    def __init__(self, shape, dtype, queue, axes, ndim):
+    def __init__(self, shape, dtype, queue, axes, ndim, lock):
         self._spec = {
             "shape": shape,
             "dtype": dtype,
@@ -43,6 +44,8 @@ class _VkFFTPlan:
         self._app = None
         self._app_unnorm = None
         self._app_oop = None
+        # A VkFFT app keeps its launch's parameters and sets its kernels' args.
+        self._lock = lock
 
     def _make(self, **extra):
         """Build a VkFFTApp for this plan's transform."""
@@ -62,23 +65,27 @@ class _VkFFTPlan:
 
     def fft(self, a, out):
         """Forward FFT (in-place when a is out)."""
-        return self.app.fft(a, out)
+        with self._lock:
+            return self.app.fft(a, out)
 
     def fft_oop(self, src, dest):
         """Out-of-place forward FFT (src is not modified)."""
-        if self._app_oop is None:
-            self._app_oop = self._make(inplace=False)
-        return self._app_oop.fft(src, dest)
+        with self._lock:
+            if self._app_oop is None:
+                self._app_oop = self._make(inplace=False)
+            return self._app_oop.fft(src, dest)
 
     def ifft(self, a, out):
         """Inverse FFT (normalized by 1/N)."""
-        return self.app.ifft(a, out)
+        with self._lock:
+            return self.app.ifft(a, out)
 
     def ifft_unnorm(self, a, out):
         """Inverse FFT without 1/N normalization."""
-        if self._app_unnorm is None:
-            self._app_unnorm = self._make(norm=0)
-        return self._app_unnorm.ifft(a, out)
+        with self._lock:
+            if self._app_unnorm is None:
+                self._app_unnorm = self._make(norm=0)
+            return self._app_unnorm.ifft(a, out)
 
 
 class OpenCLBackend(Backend):
@@ -101,6 +108,8 @@ class OpenCLBackend(Backend):
         self._context = cl.create_some_context(interactive=False)
         self._queue = cl.CommandQueue(self._context)
         self._kernels = None
+        # Held by every launch: solvers in different threads share this backend.
+        self._lock = threading.RLock()
 
     @property
     def name(self) -> str:
@@ -320,7 +329,14 @@ class OpenCLBackend(Backend):
             list: List containing VkFFTApp instance (for consistency with CPU backend)
 
         """
-        plan = _VkFFTPlan(shape, dtype, queue=self._queue, axes=axes, ndim=len(axes))
+        plan = _VkFFTPlan(
+            shape,
+            dtype,
+            queue=self._queue,
+            axes=axes,
+            ndim=len(axes),
+            lock=self._lock,
+        )
         return [plan]
 
     def fft(self, array: Any, plan: list) -> Any:
@@ -363,7 +379,7 @@ class OpenCLBackend(Backend):
         if self._kernels is None:
             from ..kernels.cl import OpenCLKernels
 
-            self._kernels = OpenCLKernels(self._context, self._queue)
+            self._kernels = OpenCLKernels(self._context, self._queue, self._lock)
         return self._kernels
 
     def supports_double_precision(self) -> bool:
