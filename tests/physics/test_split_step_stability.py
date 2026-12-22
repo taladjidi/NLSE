@@ -170,7 +170,7 @@ def test_step_limit_is_stable(cls, points, pixels, rabi, splitting):
 @pytest.mark.parametrize("cls, points, pixels, rabi, splitting", GROWING)
 def test_grows_past_the_closed_form(cls, points, pixels, rabi, splitting, monkeypatch):
     """In the middle of the unstable band, ``phi + atan(theta) = pi``, it grows."""
-    monkeypatch.setattr(StepSize, "_split_step_max_dz", lambda *args: np.inf)
+    monkeypatch.setattr(StepSize, "_split_step_max_dz", lambda *args, **kwargs: np.inf)
     simu, field = plane_wave(cls, points, pixels, rabi)
     linear = float(np.max(simu._max_dispersion_rate())) * (1 + rabi)
     background = (1.5 if cls is CNLSE_1d else 1) / NONLINEAR_LENGTH
@@ -213,26 +213,44 @@ def test_a_batch_with_one_bright_member_is_stable():
     assert got < STABLE_FLUCTUATION
 
 
-def test_a_field_with_gain_is_stable():
-    """The default step holds while the gain raises the density."""
+@pytest.mark.parametrize("case", ["forward-gain", "backward-loss", "backward-V"])
+def test_a_field_with_gain_is_stable(case):
+    """The capped step holds while the density grows, loss going backward too."""
     window = BATCH * SPACING
     dispersion = (np.pi / SPACING) ** 2 / (2 * WAVENUMBER)
     distance = GAIN_LENGTH / dispersion
+    rate = np.log(GAIN) / distance  # of the intensity, 1/m
+    alpha = {"forward-gain": -rate, "backward-loss": rate, "backward-V": 0.0}[case]
+    V = None
+    if case == "backward-V":
+        V = np.full(BATCH, 1j * rate / (2 * WAVENUMBER / 2), dtype=np.complex64)
     simu = NLSE_1d(
-        alpha=-np.log(GAIN) / distance,
+        alpha=alpha,
         power=1.0,
         window=window,
         n2=N2,
-        V=None,
+        V=V,
         L=distance,
         NX=BATCH,
         backend="CPU",
     )
-    field = perturbed(GAIN_PHASE * dispersion / (WAVENUMBER * abs(N2)), (BATCH,))
+    intensity = GAIN_PHASE * dispersion / (WAVENUMBER * abs(N2))
+    field = perturbed(intensity, (BATCH,))
+    # Past every limit, so that the backward step is the capped one.
+    step = None if case == "forward-gain" else -distance
 
-    got = density_fluctuation(simu, field, distance, None, Splitting.LIE)
+    if step is None:
+        got = density_fluctuation(simu, field, distance, step, Splitting.LIE)
+    else:
+        with pytest.warns(UserWarning, match="exceeds split-step"):
+            got = density_fluctuation(simu, field, distance, step, Splitting.LIE)
 
     assert got < STABLE_FLUCTUATION
+    output = simu.out_field(
+        field, distance, step and simu._current_delta_z, normalize=False
+    )
+    growth = np.mean(np.abs(output) ** 2) / np.mean(np.abs(field) ** 2)
+    assert growth == pytest.approx(GAIN, rel=0.05)
 
 
 def test_the_limit_solves_the_closed_form():

@@ -10,8 +10,14 @@ import functools
 import numpy as np
 import pytest
 from helpers import make
-from NLSE import NLSE
-from NLSE.solvers.step_size import StepSize
+from NLSE import NLSE, CNLSE_1d, NLSE_1d
+from NLSE.backends.backend import Method, Splitting
+from NLSE.solvers.chi_medium import ChiTable
+from NLSE.solvers.step_size import (
+    SPLIT_STEP_PUMPED_PHASE_LIMIT,
+    YOSHIDA_SPAN,
+    StepSize,
+)
 
 # A uniform field on this grid: nothing diffracts, so any size will do.
 N = 16
@@ -126,10 +132,10 @@ def test_a_leftover_is_a_step_unless_it_is_round_off(distance, expected):
     assert len(steps_of(simu, distance, delta_z=STEP)) == expected
 
 
-def counted_has_gain(calls: list, has_gain, simu, V_scaled) -> bool:
+def counted_has_gain(calls: list, has_gain, simu, V_scaled, backward) -> bool:
     """Note the call, then answer as ``has_gain`` does."""
     calls.append(V_scaled)
-    return has_gain(simu, V_scaled)
+    return has_gain(simu, V_scaled, backward)
 
 
 def test_the_potential_is_searched_for_gain_once_per_potential(monkeypatch):
@@ -147,9 +153,44 @@ def test_the_potential_is_searched_for_gain_once_per_potential(monkeypatch):
 
     for _ in range(3):
         simu._split_step_max_dz(field)
+        simu._split_step_max_dz(field, backward=True)
 
-    assert len(calls) <= 1
+    # The forward answer is the run's, so only the backward one is searched.
+    assert len(calls) == 1
     assert not simu._density_is_pumped()
+    assert simu._density_is_pumped(backward=True)
     simu.V = -absorbing
     simu._precompute_step_constants(simu.V, np.complex64)
     assert simu._density_is_pumped()
+    assert not simu._density_is_pumped(backward=True)
+
+
+def test_the_second_potential_alone_pumps_a_coupled_solver():
+    """V2's gain counts while V absorbs."""
+    simu = make(CNLSE_1d, n=N)
+    absorbing = np.full(N, 1e-6j, dtype=np.complex64)
+    simu.set_medium(absorbing, -absorbing)
+    simu._precompute_step_constants(simu.V, np.complex64)
+
+    assert simu._density_is_pumped()
+
+
+def test_an_absorbing_chi_table_pumps_a_backward_run_only():
+    """Im chi > 0 takes light out forward, so it puts it back going backward."""
+    simu = make(NLSE, n=N)
+    chi = np.full(2, 1e-6j)
+    simu.chi = ChiTable(ln_intensity_min=0.0, ln_step=1.0, chi=chi, chi_zero=1e-6j)
+
+    assert not simu._density_is_pumped()
+    assert simu._density_is_pumped(backward=True)
+
+
+@pytest.mark.filterwarnings("ignore:delta_z")
+def test_a_backward_yoshida_step_counts_loss_as_gain():
+    """The longest Yoshida sub-step stays under the pumped limit going backward."""
+    simu = make(NLSE_1d, n=128, alpha=ALPHA, n2=0.0, L=1.0)
+    field = np.ones(128, dtype=np.complex64)
+    step = simu._settled_delta_z(field, 1.0, -1.0, Method.SPLIT_STEP, Splitting.YOSHIDA)
+    dispersion = float(np.max(simu._max_dispersion_rate()))
+
+    assert YOSHIDA_SPAN * abs(step) * dispersion <= SPLIT_STEP_PUMPED_PHASE_LIMIT

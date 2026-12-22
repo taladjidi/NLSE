@@ -1005,7 +1005,7 @@ class NLSE(StepSize):
         self._scheme_in_force = (method, splitting)
         delta_z = self._capped_delta_z(delta_z, A, method, rates, warn=warn)
         if splitting is Splitting.YOSHIDA:
-            yoshida_max = self._max_dz_in_force(A, rates)
+            yoshida_max = self._max_dz_in_force(A, rates, backward=delta_z < 0)
             delta_z = math.copysign(min(abs(delta_z), yoshida_max), delta_z)
         return delta_z
 
@@ -3925,13 +3925,19 @@ class NLSE(StepSize):
         return requested
 
     def _max_dz_in_force(
-        self, A: np.ndarray, rates: dict[str, float] | None = None
+        self,
+        A: np.ndarray,
+        rates: dict[str, float] | None = None,
+        *,
+        backward: bool | None = None,
     ) -> float:
         """Return the largest step of the scheme the last run started uses.
 
         Args:
             A (np.ndarray): Normalized field (possibly on device).
             rates (dict or None): ``_energy_rates(A)``, if the caller already has it.
+            backward (bool or None): The run's direction, None to read it off
+                the step in the run. A step being settled has to give it.
 
         Returns:
             float: RK4's stability limit, or the split-step limit, divided by
@@ -3940,7 +3946,10 @@ class NLSE(StepSize):
         method, splitting = self._scheme_in_force
         if method is Method.RK4:
             return self._rk4_max_dz(A)
-        limit = self._split_step_max_dz(A, rates)
+        if backward is None:
+            step = self._current_delta_z  # None before the first run
+            backward = step is not None and step < 0
+        limit = self._split_step_max_dz(A, rates, backward=backward)
         # The phase limits are written per real-space application, and
         # Yoshida's longest sub-step is 1.7 times the step itself.
         return limit / YOSHIDA_SPAN if splitting is Splitting.YOSHIDA else limit

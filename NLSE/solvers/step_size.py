@@ -530,27 +530,34 @@ class StepSize:
         """
         return 0.0
 
-    def _density_is_pumped(self) -> bool:
+    def _density_is_pumped(self, *, backward: bool = False) -> bool:
         """Tell whether gain raises the density somewhere, in any simulation.
 
         Negative loss, a potential with ``Im V < 0``, or a chi table with
-        ``Im chi < 0``. The coupled solvers add their second potential.
+        ``Im chi < 0``, each sign flipped on a backward run. The coupled solvers
+        add their second potential.
+
+        Args:
+            backward (bool): The run takes negative steps, where loss is gain.
 
         Returns:
             bool: True where the density can grow after the step is settled.
         """
+        direction = -1 if backward else 1
         for name in self._loss_constants:
-            if np.any(self._as_host_array(self._constant(name)) < 0):
+            if np.any(direction * self._as_host_array(self._constant(name)) < 0):
                 return True
-        if self._potential_amplifies(AMPLIFYING_POTENTIALS[0], self._V_scaled):
+        if self._potential_amplifies(
+            AMPLIFYING_POTENTIALS[0], self._V_scaled, backward
+        ):
             return True
         if self.chi is None:
             return False
         else:
             chis = (self.chi.chi, self.chi.chi_zero)
-            return any(np.any(np.imag(chi) < 0) for chi in chis)
+            return any(np.any(direction * np.imag(chi) < 0) for chi in chis)
 
-    def _potential_amplifies(self, name: str, V_scaled: Any) -> bool:
+    def _potential_amplifies(self, name: str, V_scaled: Any, backward: bool) -> bool:
         """Tell whether a scaled potential has gain, kept until V is rescaled.
 
         An adaptive run asks at every update, and the potential stays put.
@@ -558,23 +565,30 @@ class StepSize:
         Args:
             name (str): One of ``AMPLIFYING_POTENTIALS``.
             V_scaled (Any): The potential as the kernels take it, or None.
+            backward (bool): The direction of the run.
 
         Returns:
             bool: ``_has_gain`` of it.
         """
-        return self._dispersion_cached((name,), self._has_gain, V_scaled)
+        return self._dispersion_cached(
+            (backward, name), self._has_gain, V_scaled, backward
+        )
 
-    def _has_gain(self, V_scaled: Any) -> bool:
-        """Tell whether a scaled potential has ``Im V < 0`` anywhere.
+    def _has_gain(self, V_scaled: Any, backward: bool) -> bool:
+        """Tell whether a scaled potential has gain: ``Im V < 0``, forward.
 
         Args:
             V_scaled (Any): The potential as the kernels take it, or None.
+            backward (bool): The run takes negative steps: ``Im V > 0`` is gain.
 
         Returns:
             bool: False for no potential or a real one.
         """
         V = self._as_host_array(V_scaled)
-        return V is not None and np.iscomplexobj(V) and bool(np.any(V.imag < 0))
+        if V is None or not np.iscomplexobj(V):
+            return False
+        direction = -1 if backward else 1
+        return bool(np.any(direction * V.imag < 0))
 
     def _peak_interaction_rates(self, peaks: np.ndarray) -> Any:
         """Return ``|g| I / (1 + I / Isat)`` at each simulation's peak intensity.
@@ -680,7 +694,11 @@ class StepSize:
         return RK4_STABILITY_RADIUS / rate
 
     def _split_step_max_dz(
-        self, A: np.ndarray, rates: dict[str, float] | None = None
+        self,
+        A: np.ndarray,
+        rates: dict[str, float] | None = None,
+        *,
+        backward: bool = False,
     ) -> float:
         """Compute the maximum step size for split-step accuracy.
 
@@ -701,6 +719,7 @@ class StepSize:
             rates (dict or None):
                 ``_energy_rates(A)``, if the caller already has it. Without it
                 the real-space rates are reduced here, with no transform.
+            backward (bool): The run takes negative steps, where loss is gain.
 
         Returns:
             float: Largest step keeping the real-space phase per step below pi, and
@@ -712,12 +731,12 @@ class StepSize:
         limit = np.inf if phase_rate == 0 else np.pi / phase_rate
         return min(
             limit,
-            self._dispersion_max_dz(rates["peak"]),
+            self._dispersion_max_dz(rates["peak"], backward=backward),
             self._loss_max_dz(),
             self._chi_max_dz(),
         )
 
-    def _dispersion_max_dz(self, peak_rate: float) -> float:
+    def _dispersion_max_dz(self, peak_rate: float, *, backward: bool = False) -> float:
         """Return the largest step split-step stays stable at.
 
         On a finite background, pairs of waves the background couples grow out
@@ -729,12 +748,13 @@ class StepSize:
 
         Not covered: the density may still rise after the step is settled (a
         focus, a collision). ``CAPPED_STEP_FRACTION`` of the limit stays stable
-        through it while the healing length is a pixel or more in 1D, where
-        ``theta / phi`` is ``2 / pi^2``.
+        through it while the healing length is a pixel or more, for one component
+        in 1D, where ``theta / phi`` is ``2 / pi^2``.
 
         Args:
             peak_rate (float): Fastest interaction rate at the peak intensity,
                 in radians per unit of the propagation axis.
+            backward (bool): The run takes negative steps, where loss is gain.
 
         Returns:
             float: Largest step, or infinity without dispersion or coupling.
@@ -748,7 +768,7 @@ class StepSize:
             phase = linear * dz + 2 * math.atan(theta)
             slope = linear + 2 * peak_rate / (1 + theta**2)
             dz += (SPLIT_STEP_DISPERSION_PHASE_LIMIT - phase) / slope
-        if self._density_is_pumped():
+        if self._density_is_pumped(backward=backward):
             return min(dz, SPLIT_STEP_PUMPED_PHASE_LIMIT / linear)
         return dz
 
@@ -847,7 +867,7 @@ class StepSize:
                 else ""
             )
         else:
-            max_dz = self._split_step_max_dz(A, rates)
+            max_dz = self._split_step_max_dz(A, rates, backward=delta_z < 0)
             label = "split-step accuracy"
             extra = ""
         # By magnitude: a backward step leaves the region of convergence at

@@ -448,14 +448,19 @@ class CNLSE(NLSE):
         omega = self._as_host_array(self._per_component(self.omega))
         return float(np.max(np.abs(omega)))
 
-    def _density_is_pumped(self) -> bool:
+    def _density_is_pumped(self, *, backward: bool = False) -> bool:
         """Also count the gain of the second component's potential.
+
+        Args:
+            backward (bool): The run takes negative steps, where loss is gain.
 
         Returns:
             bool: True where the density can grow after the step is settled.
         """
-        return super()._density_is_pumped() or self._potential_amplifies(
-            AMPLIFYING_POTENTIALS[1], self._V2_scaled
+        return super()._density_is_pumped(
+            backward=backward
+        ) or self._potential_amplifies(
+            AMPLIFYING_POTENTIALS[1], self._V2_scaled, backward
         )
 
     def _local_linear_peaks(self) -> Any:

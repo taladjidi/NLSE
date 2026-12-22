@@ -990,7 +990,7 @@ class TestStepLimitEnergies:
         """Without the stability bound, one step imprints pi of interaction phase."""
         simu, A = self.prepared(None, n2=PHASE_LIMIT_N2)
         # The stability bound is the tighter one whenever the grid disperses.
-        monkeypatch.setattr(simu, "_dispersion_max_dz", lambda peak_rate: np.inf)
+        monkeypatch.setattr(simu, "_dispersion_max_dz", lambda peak_rate, **_: np.inf)
         ratio = 2 * simu.power / (np.pi * waist**2) / simu.I_sat
         mean = simu.I_sat**2 * (ratio - np.log1p(ratio)) * np.pi * waist**2
         rate = simu.k * abs(PHASE_LIMIT_N2) * mean / (2 * simu.power)
