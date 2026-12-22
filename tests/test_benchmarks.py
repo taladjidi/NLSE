@@ -200,6 +200,12 @@ def test_a_table_that_is_not_there_is_not_invented():
         ("axis_line", "fused-axis line pass"),
         ("axis_col", "fused-axis column pass"),
         ("polariton_col", "fused-axis column pass"),
+        ("intensity_line", "fused-axis line pass"),
+        ("nonlocal_line", "fused-axis line pass"),
+        ("rk4_line", "fused-axis line pass"),
+        ("smooth_col", "fused-axis column pass"),
+        ("nonlocal_col", "fused-axis column pass"),
+        ("rk4_col", "fused-axis column pass"),
         (
             "entrypoint_nx2048_ny1_prec0_trp14_lyt0_twd0_eptx16_1_1_bpb1_mincta5",
             "transform",
