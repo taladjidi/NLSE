@@ -958,9 +958,7 @@ def _fused_axis_step(line, column, field, part, linear, joins, medium) -> None:
         if isinstance(medium, fa.PairMedium):
             line.pair_pass(field, field, P, medium, dz, part=part, W=W)
         else:
-            line.line_pass(
-                field, field, P, medium, part=part, W=W, fwd_first=True, inv=True, dz=dz
-            )
+            line.line_pass(field, field, P, medium, part=part, W=W, dz=dz)
 
 
 def _fused_axis_args(segment: Segment, device: FusedAxisDevice) -> tuple | None:

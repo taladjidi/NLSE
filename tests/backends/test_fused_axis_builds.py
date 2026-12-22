@@ -47,7 +47,7 @@ def field(*shape: int) -> np.ndarray:
 def line_pass(passes: fa.FusedAxisPasses, V: Any) -> None:
     """Launch line_pass."""
     A = field(LINES, N)
-    passes.line_pass(A, A, None, kerr(V), fwd_first=True, inv=True)
+    passes.line_pass(A, A, None, kerr(V), pre_dz=1.0)
 
 
 def line_steps(passes: fa.FusedAxisPasses, V: Any) -> None:

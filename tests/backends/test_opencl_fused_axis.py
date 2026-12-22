@@ -101,15 +101,25 @@ def served(monkeypatch):
 @pytest.mark.parametrize("planes", PLANES)
 @pytest.mark.parametrize("slots", pass_tuning.SLOTS)
 @pytest.mark.parametrize("n", LENGTHS)
-def test_line_pass_is_the_transform(n, slots, planes):
-    """line_pass's two transforms are numpy's, the inverse unnormalized."""
+def test_line_pass_propagates_each_line(n, slots, planes):
+    """line_pass is x + ifft(P x (W x fft(x) + fft(part))) along each line."""
     line = passes_of(PassShape(n, slots, 1, planes, PAD_SHIFTS[slots > FEW_SLOTS]))
-    x = random_field((LINES, n))
+    x, part = random_field((LINES, n)), random_field((LINES, n))
+    P, W = np.exp(1j * RNG.uniform(0, 6, (2, n))).astype(np.complex64)
     src, out = CL.from_numpy(x), CL.allocate_field(x.shape, x.dtype)
-    line.line_pass(src, out, None, KerrMedium(None, VACUUM), fwd_first=True)
-    assert relative_l2(out.get(), np.fft.fft(x)) < FFT_RTOL
-    line.line_pass(src, out, None, KerrMedium(None, VACUUM), inv=True)
-    assert relative_l2(out.get(), n * np.fft.ifft(x)) < FFT_RTOL
+    line.line_pass(
+        src,
+        out,
+        CL.from_numpy(P / np.float32(n)),
+        KerrMedium(None, VACUUM),
+        part=CL.from_numpy(part),
+        W=CL.from_numpy(W),
+    )
+    wide = [a.astype(np.complex128) for a in (x, part, P, W)]
+    spectrum = wide[3] * np.fft.fft(wide[0]) + np.fft.fft(wide[1])
+    expected = wide[0] + np.fft.ifft(wide[2] * spectrum)
+    assert relative_l2(out.get(), expected) < FFT_RTOL
+    assert np.array_equal(src.get(), x), "line_pass wrote its input"
 
 
 @pytest.mark.parametrize("tile", OpenCLFusedAxis.tiles)

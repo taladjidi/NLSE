@@ -242,16 +242,20 @@ def built(n, slots, tile=1):
 
 @pytest.mark.parametrize("slots", pass_tuning.SLOTS)
 @pytest.mark.parametrize("n", LENGTHS)
-def test_line_pass_is_the_transform(n, slots):
-    """line_pass's forward and inverse transforms are cupy.fft's, unnormalized."""
+def test_line_pass_propagates_each_line(n, slots):
+    """line_pass is x + ifft(P x (W x fft(x) + fft(part))) along each line."""
     k = built(n, slots)
-    x = random_field((LINES, n))
-    forward, inverse = cp.empty_like(x), cp.empty_like(x)
+    x, part = random_field((LINES, n)), random_field((LINES, n))
+    P, W = phases(n), phases(n)
+    given = x.copy()
+    out = cp.empty_like(x)
     vacuum = KerrMedium(None, np.array([VACUUM], np.float32))
-    k.line_pass(x, forward, None, vacuum, fwd_first=True)
-    k.line_pass(x, inverse, None, vacuum, inv=True)
-    assert relative_l2(forward, cp.fft.fft(x, axis=-1)) < FFT_RTOL
-    assert relative_l2(inverse, n * cp.fft.ifft(x, axis=-1)) < FFT_RTOL
+    k.line_pass(x, out, P / n, vacuum, part=part, W=W)
+    wide = [a.astype(cp.complex128) for a in (x, part, P, W)]
+    spectrum = wide[3] * cp.fft.fft(wide[0]) + cp.fft.fft(wide[1])
+    expected = wide[0] + cp.fft.ifft(wide[2] * spectrum)
+    assert relative_l2(out, expected) < FFT_RTOL
+    assert bool(cp.all(x == given)), "line_pass wrote its input"
 
 
 @pytest.mark.parametrize("slots", pass_tuning.SLOTS)

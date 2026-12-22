@@ -290,8 +290,6 @@ class FusedPasses:
                     medium,
                     part=part,
                     W=P,
-                    fwd_first=True,
-                    inv=True,
                     dz=TUNE_DZ,
                 )
             case fa.Stepped.PAIR:
