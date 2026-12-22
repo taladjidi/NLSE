@@ -87,6 +87,8 @@ class MLXBackend(Backend):
     has_fused_rk4_step = True
     has_fused_coupled_split_step = True
     has_fused_coupled_rk4_rhs = True
+    # open_segment's stepper reads a pair's two planes of factors (kernels.metal propagator_mul).
+    takes_component_factors = True
 
     def __init__(self) -> None:
         """Start with no plan cached and the kernels module not yet imported."""
@@ -232,8 +234,8 @@ class MLXBackend(Backend):
         pair's coupled terms also per grid point), a propagator in factors
         (2D) or of the grid's shape, split steps or RK4's (on the dispersion
         operator, the field as wide as the batch, local or not), a coupled
-        pair's too (on the two components' grid propagators, each potential
-        shared or one per pair): anything else returns None and steps on MLX.
+        pair's too (on the two components' propagators, each potential shared
+        or one per pair): anything else returns None and steps on MLX.
         So does a native failure, after a warning, once a process. A driven
         segment's kicks between steps are added in the step when
         ``_native_drive_ok`` takes it (a split run, local or not, its profiles
@@ -537,20 +539,25 @@ def _bindings(linear: tuple, params: Any, coupled: bool, shape: tuple) -> list:
 
     bindings = []
     for j, sub in enumerate(linear):
-        if coupled:  # the pair's two, (2, *grid)
-            both = mx.array(sub.propagator)
-            bindings.append((metal_step.LINEAR_GRID, j, both[0].reshape(shape)))
-            bindings.append((metal_step.LINEAR_GRID2, j, both[1].reshape(shape)))
-        elif params.propagator == metal_step.PROPAGATOR_GRID:
-            # a line's (nx,) is the 1 x nx context's (1, nx)
-            grid = mx.array(sub.propagator).reshape(shape)
-            bindings.append((metal_step.LINEAR_GRID, j, grid))
-        else:  # factors of P - 1: a plane or a volume
-            rows, columns, offsets = (mx.array(f) for f in sub.factors)
+        if params.propagator == metal_step.PROPAGATOR_SEPARABLE:
+            # factors of P - 1, a plane's or a volume's: a pair's two one after the other
+            planes = sub.factors if coupled else (sub.factors,)
+            rows, columns, offsets = (
+                mx.concatenate([mx.array(f) for f in both])
+                for both in zip(*planes, strict=True)
+            )
             scale = 1.0 if sub.unnorm_ifft else 1 / math.prod(shape)
             bindings.append((metal_step.LINEAR_ROWS, j, rows * scale))
             bindings.append((metal_step.LINEAR_COLUMNS, j, columns))
             bindings.append((metal_step.LINEAR_OFFSETS, j, offsets * scale))
+        elif coupled:  # the pair's two, (2, *grid)
+            both = mx.array(sub.propagator)
+            bindings.append((metal_step.LINEAR_GRID, j, both[0].reshape(shape)))
+            bindings.append((metal_step.LINEAR_GRID2, j, both[1].reshape(shape)))
+        else:
+            # a line's (nx,) is the 1 x nx context's (1, nx)
+            grid = mx.array(sub.propagator).reshape(shape)
+            bindings.append((metal_step.LINEAR_GRID, j, grid))
     return [(kind, j, array.astype(mx.complex64)) for kind, j, array in bindings]
 
 
@@ -616,13 +623,11 @@ def _native_params(segment: Segment) -> tuple | None:
     if not metal_step.available():
         return None
     linear = segment.linear()
-    propagator = _propagator_kind(linear, (PAIR,) * pair + grid)
+    propagator = _propagator_kind(linear, pair, grid)
     # the Hankel pair T T = 1 carries no 1/N
     grid_scale = 1.0 if hankel or linear[0].unnorm_ifft else 1 / math.prod(grid)
     nonlocal_response = int(response is not None)
-    if propagator is None or (
-        (rk4 or pair) and propagator != metal_step.PROPAGATOR_GRID
-    ):
+    if propagator is None or (rk4 and propagator != metal_step.PROPAGATOR_GRID):
         return None
     else:
         members = _pair_rows(values)
@@ -902,17 +907,30 @@ def _potential_kind(V: Any, shape: tuple) -> int | None:
     return None
 
 
-def _propagator_kind(linear: tuple, shape: tuple) -> int | None:
+def _has_factors(factors: tuple | None, pair: int) -> bool:
+    """Whether the kernels read a sub-step's propagator from its factors.
+
+    A coupled pair's are one tuple per component: a batch's members may each have
+    their own, and DDGPE's say its exciton is flat, its cavity None.
+    """
+    if factors is None:
+        return False
+    return not pair or (len(factors) == PAIR and None not in factors)
+
+
+def _propagator_kind(linear: tuple, pair: int, grid: tuple) -> int | None:
     """Return how the native step reads a segment's propagators, or None.
 
-    Factors where every sub-step has them, else the full propagators, each
-    ``P - 1``, where each is a complex64 array of ``shape`` carrying 1/N as the
-    first does (one ``grid_scale`` serves them all): a coupled pair's is ``(2, *grid)``.
+    Factors where every sub-step has them (``_has_factors``), else the full
+    propagators, each ``P - 1``, where each is a complex64
+    array of ``grid``, a pair's of ``(2, *grid)``, carrying 1/N as the first does
+    (one ``grid_scale`` serves them all).
     """
     from ..kernels import metal_step
 
-    if all(sub.factors is not None for sub in linear):
+    if all(_has_factors(sub.factors, pair) for sub in linear):
         return metal_step.PROPAGATOR_SEPARABLE
+    shape = (PAIR,) * pair + grid
     grids = all(
         isinstance(sub.propagator, mx.array)
         and sub.propagator.shape == shape

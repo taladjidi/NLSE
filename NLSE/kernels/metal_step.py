@@ -46,6 +46,8 @@ PROPAGATOR_SEPARABLE, PROPAGATOR_GRID = 0, 1
 METHOD_SPLIT, METHOD_RK4 = 0, 1
 # float32 values a member has in nlse_metal_members: alpha, g, inv_isat.
 MEMBER_VALUES = 3
+# A coupled field's components, a pair's members.
+PAIR = 2
 # float32 values a member has in nlse_metal_coupling: g_x, omega_half.
 COUPLING_VALUES = 2
 # Drive terms a coupled run adds per step: NLSE_METAL_DRIVE_TERMS in nlse_metal.h.
@@ -59,6 +61,8 @@ PASS_NAMES = (
     "nonlinear",
     "add",
     "rest",
+    "columns",
+    "lines",
 )
 TRANSFORM_AXES = 3  # nlse_metal.h's NLSE_METAL_TRANSFORM_AXES: entries per transform
 # Bytes of a complex64 value, as each of the drive's rates (nlse_metal.h).
@@ -263,6 +267,7 @@ def _library() -> ctypes.CDLL:
         c_int,
         c_int,
         c_int,
+        c_int,
         ctypes.POINTER(step),
         ctypes.c_char_p,
         c_int,
@@ -288,6 +293,8 @@ def _library() -> ctypes.CDLL:
         accessor = getattr(lib, f"nlse_metal_{name}")
         accessor.argtypes = [step]
         accessor.restype = ctypes.c_void_p
+    lib.nlse_metal_most_fused_columns.argtypes = [c_int, c_int, c_int]
+    lib.nlse_metal_most_fused_columns.restype = c_int
     lib.nlse_metal_response_shape.argtypes = [step, ctypes.POINTER(ctypes.c_longlong)]
     lib.nlse_metal_response_shape.restype = c_int
     lib.nlse_metal_context_bytes.argtypes = [step]
@@ -336,6 +343,12 @@ def available() -> bool:
     return False
 
 
+def most_fused_columns(grid: tuple) -> int:
+    """Return the most ``fused_columns`` a context of ``grid`` takes, 0 where none."""
+    ny, nx, nz = (*grid, 1)[:3]
+    return _library().nlse_metal_most_fused_columns(ny, nx, nz)
+
+
 def vkfft_version() -> int:
     """Return the version of the VkFFT compiled in, 10304 for 1.3.4."""
     return _library().nlse_metal_vkfft_version()
@@ -363,6 +376,12 @@ def _view(pointer: int, floats: int, dtype: type, shape: tuple) -> np.ndarray:
         ctypes.cast(pointer, ctypes.POINTER(ctypes.c_float)), shape=(floats,)
     )
     return flat.view(dtype).reshape(shape)
+
+
+def _factor(pointer: int, shape: tuple, component: int) -> np.ndarray:
+    """Return one component's factor of a buffer that holds the two components'."""
+    floats = FLOATS_PER_COMPLEX * PAIR * math.prod(shape)
+    return _view(pointer, floats, np.complex64, (PAIR, *shape))[component]
 
 
 def raise_failed_runs(extension: ModuleType) -> None:
@@ -406,6 +425,9 @@ class MetalStep:
         grid (tuple): ``(ny, nx)``, ``(1, nx)`` for a line, or ``(ny, nx, nz)``, z
             contiguous.
         coalesced_bytes (int, optional): VkFFT's ``coalescedMemory``; 0 keeps its own.
+        fused_columns (int, optional): Columns a group of the fused column pass
+            transforms (fused_axis.metal), which steps a plane's uncoupled split
+            runs on separable factors in place of VkFFT; 0 keeps VkFFT's step.
         batch (int, optional): Fields propagated together, ``>= 1``.
         hankel (bool, optional): A radial line's, ``(1, nodes)``: its runs bind the
             Hankel matrix and scale (``nlse_metal_create_hankel``), no VkFFT plan.
@@ -425,6 +447,7 @@ class MetalStep:
         self,
         grid: tuple,
         coalesced_bytes: int = 0,
+        fused_columns: int = 0,
         batch: int = 1,
         *,
         hankel: bool = False,
@@ -444,6 +467,7 @@ class MetalStep:
                 nx,
                 nz,
                 coalesced_bytes,
+                fused_columns,
                 ctypes.byref(handle),
                 err,
                 ERROR_BYTES,
@@ -454,6 +478,7 @@ class MetalStep:
         self.ny, self.batch = ny, batch
         self.shape = tuple(grid)
         self.coalesced_bytes = coalesced_bytes
+        self.fused_columns = fused_columns
         self.hankel = hankel
         self._handle = handle
         self.lock = threading.Lock()
@@ -474,26 +499,23 @@ class MetalStep:
             raise RuntimeError(f"libnlse_metal: {error}")
         return pointer
 
-    def rows(self, j: int = 0) -> np.ndarray:
-        """Return sub-step ``j``'s ``(ny,)`` row factor, carrying 1/(ny nx nz)."""
-        pointer = self._checked(_library().nlse_metal_rows(self._handle, j))
-        return _view(pointer, FLOATS_PER_COMPLEX * self.ny, np.complex64, (self.ny,))
+    def rows(self, j: int = 0, component: int = 0) -> np.ndarray:
+        """Return sub-step ``j``'s ``(ny,)`` row factor, carrying 1/(ny nx nz).
 
-    def columns(self, j: int = 0) -> np.ndarray:
+        ``component`` 1 is a coupled run's second's, each pair's odd member.
+        """
+        pointer = self._checked(_library().nlse_metal_rows(self._handle, j))
+        return _factor(pointer, (self.ny,), component)
+
+    def columns(self, j: int = 0, component: int = 0) -> np.ndarray:
         """Return sub-step ``j``'s column factor, ``shape[1:]``: ``(nx,)`` or ``(nx, nz)``."""
         pointer = self._checked(_library().nlse_metal_columns(self._handle, j))
-        shape = self.shape[1:]
-        return _view(
-            pointer, FLOATS_PER_COMPLEX * math.prod(shape), np.complex64, shape
-        )
+        return _factor(pointer, self.shape[1:], component)
 
-    def offsets(self, j: int = 0) -> np.ndarray:
+    def offsets(self, j: int = 0, component: int = 0) -> np.ndarray:
         """Return sub-step ``j``'s offsets, as :meth:`columns`, carrying 1/(ny nx nz)."""
         pointer = self._checked(_library().nlse_metal_offsets(self._handle, j))
-        shape = self.shape[1:]
-        return _view(
-            pointer, FLOATS_PER_COMPLEX * math.prod(shape), np.complex64, shape
-        )
+        return _factor(pointer, self.shape[1:], component)
 
     def grid(self, j: int = 0) -> np.ndarray:
         """Return sub-step ``j``'s complex64 propagator, of ``shape``."""

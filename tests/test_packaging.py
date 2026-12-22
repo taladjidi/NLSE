@@ -71,6 +71,7 @@ METAL_SOURCES = [
         "CMakeLists.txt",
         "abi.cpp",
         "exports.txt",
+        "fused_axis.metal",
         "include/nlse_metal.h",
         "kernels.metal",
         "kernels_source.h.in",
