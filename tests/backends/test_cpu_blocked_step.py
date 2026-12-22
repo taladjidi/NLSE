@@ -2139,7 +2139,7 @@ def test_the_coupled_solver_steps_blocked_to_the_unblocked_result(
 
 def test_a_cavity_s_propagator_has_no_factors_per_plane():
     """DDGPE's cavity dispersion has a cross term: its linear step stays unblocked."""
-    assert DDGPE(**ARGUMENTS[DDGPE])._plane_dispersion_axes() is None
+    assert DDGPE(**ARGUMENTS[DDGPE])._dispersion_planes() is None
 
 
 def test_a_stack_s_plan_steps_on_its_grid_s_step(blocking):

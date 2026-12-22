@@ -48,6 +48,13 @@ from ..kernels import cupy_fused_axis as fa
 # copy, which a CUDA graph capture forbids from pageable memory: Yoshida's
 # sub-steps change the arguments within one captured step.
 _WRITE_INFO = cp.RawKernel(WRITE_INFO_SOURCE, WRITE_INFO_KERNEL)
+# P - 1 from its factors in one launch: computed in complex128, rounded once.
+_INCREMENT_GRID = cp.ElementwiseKernel(
+    "complex128 rows, complex128 columns, complex128 offsets",
+    "complex64 grid",
+    "grid = complex<float>((rows + offsets) * columns)",
+    "nlse_increment_grid",
+)
 # What this module has warned about, each once a process, and the key of a
 # failed fused-axis pass.
 _WARNED: set = set()
@@ -594,6 +601,15 @@ class CUPYBackend(Backend):
     def exp(self, array: Any) -> Any:
         """Exponentiate without leaving this backend."""
         return cp.exp(array)
+
+    def increment_grid(self, lead: tuple, planes: tuple, dtype: np.dtype) -> Any:
+        """Return ``P - 1``, multiplied out on the device in complex128."""
+        rows, columns, _ = planes[0]
+        grids = cp.empty((len(planes), rows.size, *columns.shape), dtype)
+        for out, factors in zip(grids, planes, strict=True):
+            along, over, offsets = map(cp.asarray, factors)
+            _INCREMENT_GRID(along.reshape(-1, *(1,) * over.ndim), over, offsets, out)
+        return grids.reshape(*lead, rows.size, *columns.shape)
 
     def open_segment(self, segment: Segment) -> "FusedAxisStepper | None":
         """Open a segment in the fused-axis passes, where they serve it; else None.

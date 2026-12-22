@@ -136,11 +136,13 @@ def _load_kernel_template():
     return templating.mode_defines() + template_path.read_text()
 
 
-def _get_kernel_source(dtype):
+def _get_kernel_source(dtype, double_factors=False):
     """Generate OpenCL C kernel source for a field's width.
 
     Args:
         dtype (npt.DTypeLike): Complex type of the field: complex64 or complex128.
+        double_factors (bool): Whether increment_grid's factors are double2,
+            which the device has to support.
 
     Returns:
         str: String containing all kernel source code
@@ -155,7 +157,10 @@ def _get_kernel_source(dtype):
     twins = templating.expand_increment_blocks(grids, KERNEL_DECL, "__global ")
     template = templating.expand_v_blocks(twins, KERNEL_DECL, "__global ", v_start=True)
     source = templating.fill_types(template, dtype, "OpenCL")
-    if np.dtype(dtype) == np.complex128:
+    source = source.replace(
+        "{{FACTOR2_TYPE}}", "double2" if double_factors else "float2"
+    )
+    if double_factors or np.dtype(dtype) == np.complex128:
         return FP64_PRAGMA + source
     return source
 
@@ -176,7 +181,7 @@ def _compile_kernels(context, dtype):
 
     """
     # Compile with aggressive optimizations
-    source = _get_kernel_source(dtype)
+    source = _get_kernel_source(dtype, _check_double_support(context))
     build_options = [
         # No unsafe math (so no -cl-fast-relaxed-math): reassociation rounded a kernel
         # and its no-V twin differently on POCL. No -cl-finite-math-only: Isat defaults
@@ -269,6 +274,10 @@ class OpenCLKernels:
 
         # Check and cache double precision support
         self._double_supported = _check_double_support(context)
+        # What increment_grid takes its factors in (FACTOR2_TYPE, kernels.cl).
+        self.factor_dtype = np.dtype(
+            np.complex128 if self._double_supported else np.complex64
+        )
 
         # Kernel objects, by field dtype (the only cache of kernels.cl's program)
         self._kernels = {}
@@ -1308,6 +1317,34 @@ class OpenCLKernels:
                 global_offset=self._offset(offset),
             )
         return A
+
+    def increment_grid(
+        self,
+        grids: cla.Array,
+        plane: int,
+        rows: cla.Array,
+        columns: cla.Array,
+        offsets: cla.Array,
+    ) -> None:
+        """Write ``(rows + offsets) * columns`` into one plane of the grids.
+
+        Args:
+            grids (cla.Array): The planes, a whole array.
+            plane (int): Which one is written.
+            rows (cla.Array): Raveled, one value per point of the grid's first axis.
+            columns (cla.Array): Raveled, over the grid's other axes.
+            offsets (cla.Array): As columns.
+        """
+        self._get_kernels(grids.dtype)["increment_grid"](
+            self.queue,
+            (1, rows.size, columns.size),
+            None,
+            grids.data,
+            rows.data,
+            columns.data,
+            offsets.data,
+            global_offset=(plane, 0, 0),
+        )
 
     def rabi_coupling(
         self, A1: cla.Array, A2: cla.Array, dz: float, omega: float

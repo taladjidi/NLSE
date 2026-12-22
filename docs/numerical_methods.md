@@ -101,9 +101,12 @@ the field fills, and the field itself is rounded once a step, where the change
 is added. On a plane wave over $10^4$ steps that is 50 to 450 times less phase
 error, by backend (the table is in the [changelog](changelog.md)).
 
-The factor $e^{-i\frac{\mathbf{k}^2}{2k_0}\delta z} - 1$ is computed on the
-host in `complex128` with `expm1` and rounded to `complex64` once: computed at
-the field's width, $e^{x} - 1$ would keep only the rounding of the 1 near
+The factor $e^{-i\frac{\mathbf{k}^2}{2k_0}\delta z} - 1$ is built from factors
+per axis, computed on the host in `complex128` with `expm1`. The backend
+multiplies them out over the grid, within 5 `float32` eps of the two terms: in
+double precision, rounded once, on the CPU, CUDA and OpenCL devices with double
+precision, and in `float32` on MLX and on OpenCL devices without it (Apple's).
+Computed at the field's width, $e^{x} - 1$ would keep only the rounding of the 1 near
 $\mathbf{k} = 0$. So `simu.propagator`, and what `split_step` takes, hold
 $P - 1$ in `complex64`, not $P$: a propagator assigned or passed by hand there
 has to be that difference too, built the same way, or the field comes out

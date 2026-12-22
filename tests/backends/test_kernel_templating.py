@@ -104,7 +104,8 @@ def expanded(dialect, fp="float", fp2="float2"):
     # OpenCL's potentials come with their start, as kernels/cl.py compiles them.
     v_start = dialect == "OpenCL"
     source = templating.expand_v_blocks(template, decl, space, v_start=v_start)
-    return source.replace("{{FP_TYPE}}", fp).replace("{{FP2_TYPE}}", fp2)
+    source = source.replace("{{FP_TYPE}}", fp).replace("{{FP2_TYPE}}", fp2)
+    return source.replace("{{FACTOR2_TYPE}}", fp2)
 
 
 # The V macros are resolved by the device's C preprocessor, not by the Python

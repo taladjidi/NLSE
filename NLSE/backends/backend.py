@@ -629,6 +629,21 @@ class Backend(ABC):
             Any: The exponential, on the same side as the input.
         """
 
+    @abstractmethod
+    def increment_grid(self, lead: tuple, planes: tuple, dtype: np.dtype) -> Any:
+        """Return ``P - 1`` over the grid from one set of factors per plane.
+
+        Args:
+            lead (tuple): Axes of the result before the grid's: ``planes`` in order.
+            planes (tuple): Per grid, ``(rows, columns, offsets)``, complex128 on the
+                host, the grid being ``(rows + offsets) * columns``: ``rows`` along its
+                first axis, the others over the rest.
+            dtype (np.dtype): complex64: only a complex64 field steps by increment.
+
+        Returns:
+            Any: The grid on this backend, ``(*lead, *grid)``.
+        """
+
     def copy_field(self, array: Any) -> Any:
         """Return a duplicate of a field, without it leaving the device.
 

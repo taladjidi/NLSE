@@ -124,6 +124,20 @@ class OpenCLBackend(Backend):
         """Allocate real array on OpenCL device."""
         return cla.zeros(self._queue, shape, dtype)
 
+    def increment_grid(self, lead: tuple, planes: tuple, dtype: np.dtype) -> Any:
+        """Return ``P - 1``, in double precision where the device has it."""
+        rows, columns, _ = planes[0]
+        grids = cla.empty(self._queue, (len(planes), rows.size, *columns.shape), dtype)
+        for index, factors in enumerate(planes):
+            uploaded = (
+                cla.to_device(
+                    self._queue, factor.ravel().astype(self.kernels.factor_dtype)
+                )
+                for factor in factors
+            )
+            self.kernels.increment_grid(grids, index, *uploaded)
+        return grids.reshape(*lead, rows.size, *columns.shape)
+
     def synchronize(self, array=None) -> None:
         """Drain the command queue."""
         self._queue.finish()
