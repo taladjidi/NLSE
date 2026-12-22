@@ -189,30 +189,6 @@ void step_field(const Spectral<T> &run, std::size_t first, std::size_t last) {
     }
 }
 
-// The field's `count` vectors at p, or p's sum with them, and back, split.
-template <class T>
-void read_field(const T *p, T *split, std::size_t count, T scale) {
-    using F = Vector<T>;
-    for (std::size_t c = 0; c < count * SPLIT<T>; c += SPLIT<T>) {
-        Complex<F> z;
-        load_complex(p + c, z.re, z.im);
-        put(split + c, Complex<F>{F(scale) * z.re, F(scale) * z.im});
-    }
-}
-template <bool ADD, class T>
-void write_field(T *p, const T *split, std::size_t count) {
-    using F = Vector<T>;
-    for (std::size_t c = 0; c < count * SPLIT<T>; c += SPLIT<T>) {
-        Complex<F> z = get(split + c);
-        if constexpr (ADD) {
-            Complex<F> before;
-            load_complex(p + c, before.re, before.im);
-            z = before + z;
-        }
-        store_complex(p + c, z.re, z.im);
-    }
-}
-
 // Whether a pass transforms the rows forward last.
 template <RowPass PASS>
 constexpr bool FORWARD =

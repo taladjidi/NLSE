@@ -14,12 +14,23 @@ import numpy.typing as npt
 from ..kernels import batching, cpu as kernels_cpu
 from ..kernels.cpu import BLOCKED_AXES, _takes_factors, _takes_potential
 from ..kernels.cpu_blocked import BlockedStep, _scratch
+from ..kernels.cpu_line import LineStep
 from ..kernels.cpu_spectral import Program, RK4Program, SpectralStep, holds
 from . import cpu_fft, cpu_tuning, cpu_wisdom
-from .backend import NONLINEAR_SHARES, RUN_CACHE_SIZE, Backend, Method, Segment
+from .backend import (
+    NONLINEAR_SHARES,
+    RUN_CACHE_SIZE,
+    Backend,
+    LinearStep,
+    Method,
+    Segment,
+)
 
 # Points along an axis of the smallest grid tune_cpu_step measures.
 MIN_GRID_SIZE = 1
+
+# Transformed axes of a line.
+LINE_AXES = 1
 
 # NumPy kinds scipy.fft transformed in double whatever their width (5.0.0):
 # bool, signed and unsigned integers.
@@ -188,18 +199,21 @@ class CPUPlan:
 
 
 class SpectralStepper:
-    """A split-step or RK4 segment on a ``SpectralStep``, each run one call, in place.
+    """A split-step or RK4 segment on the library's transforms, in place.
 
-    A batch's members run one after the other, each on its own constants.
+    A batch's grids run one after the other, a call each, its lines side by side
+    in one call, each member on its own constants.
 
     Args:
-        step (SpectralStep): The grid's.
+        step (SpectralStep or LineStep): The grid's, or the segment's lines'.
         segment (Segment): The segment opened, which ``_spectral_members`` takes.
         members (list): From ``_spectral_members``.
     """
 
-    def __init__(self, step: SpectralStep, segment: Segment, members: list) -> None:
-        self._step = step
+    def __init__(
+        self, step: SpectralStep | LineStep, segment: Segment, members: list
+    ) -> None:
+        self._step: Any = step
         self._shape = segment.field.shape
         self._members = members
         self._programs: dict[tuple, Program | RK4Program | None] = {}
@@ -240,6 +254,10 @@ class SpectralStepper:
                 closing=(program.closing[0], -half if closing else 0.0),
             )
             take = partial(self._step.run, program=program)
+        if isinstance(self._step, LineStep):
+            take(field, n_steps=n_steps)
+            self._left -= n_steps
+            return field
         planes = field.reshape(-1, *self._step.shape)
         for i, (V, medium) in enumerate(self._members):
             try:
@@ -274,26 +292,27 @@ def _steps_in_place(field: Any, shape: tuple, dtype: np.dtype) -> bool:
     )
 
 
-def _spectral_members(segment: Segment) -> list | None:
+def _spectral_members(segment: Segment, axes: int) -> list | None:
     """Return each member's potential and constants, or None for the solver's own steps.
 
     Args:
         segment (Segment): What the solver offers.
+        axes (int): Its transformed axes, the field's last: a grid's or a line's.
 
     Returns:
-        list of tuple or None: ``(V, (alpha, g, Isat))`` per 2D field of the
-            segment's, in its order: V of the grid's shape or None, floats. None
-            where the segment is not split or RK4 steps of complex 2D fields, each
-            on its own through a Kerr medium of one value a constant a field.
+        list of tuple or None: ``(V, (alpha, g, Isat))`` per grid or line of the
+            segment's, in its order: V of that shape or None, floats. None where
+            the segment is not split or RK4 steps of complex fields, each on its
+            own through a Kerr medium of one value a constant a field, or a
+            line's RK4 steps.
     """
     field, V = segment.field, segment.V_scaled
-    axes = len(BLOCKED_AXES)
     params = (segment.alpha_half, segment.g, segment.Isat)
     others = (segment.nl_response, segment.coupling, segment.drive, segment.chi)
     if (
         segment.method not in (Method.SPLIT_STEP, Method.RK4)
         or segment.splitting not in NONLINEAR_SHARES
-        or segment.transform_axes != axes
+        or (segment.method is Method.RK4 and axes == LINE_AXES)
         or any(other is not None for other in (*others, segment.hankel))
         or field.dtype not in cpu_fft.PRECISIONS
         or not _steps_in_place(field, field.shape, field.dtype)
@@ -316,7 +335,24 @@ def _spectral_members(segment: Segment) -> list | None:
     return list(zip(potentials, media, strict=True))
 
 
-def _spectral_program(segment: Segment, step: SpectralStep) -> Program | None:
+def _linear_factors(linear: LinearStep, step: SpectralStep | LineStep) -> Any:
+    """Return what ``step`` reads of one linear sub-step, or None where it cannot."""
+    if not linear.unnorm_ifft:
+        return None
+    elif isinstance(step, LineStep):
+        own = linear.propagator
+        takes = own.shape == step.shape and own.dtype == step.dtype
+        return step.ordered(np.ascontiguousarray(own)) if takes else None
+    elif linear.factors is None:
+        return None
+    else:
+        takes = _takes_factors(linear.factors, step.shape, step.dtype)
+        return linear.factors if takes else None
+
+
+def _spectral_program(
+    segment: Segment, step: SpectralStep | LineStep
+) -> Program | None:
     """Return what one of the segment's steps does, a merged run's bracket aside.
 
     Consecutive nonlinear steps are one where they compose exactly, the
@@ -324,18 +360,14 @@ def _spectral_program(segment: Segment, step: SpectralStep) -> Program | None:
 
     Args:
         segment (Segment): A segment ``_spectral_members`` takes.
-        step (SpectralStep): The grid's.
+        step (SpectralStep or LineStep): The stepper's.
 
     Returns:
         Program or None: None where a sub-step has no factors the step takes.
     """
     linear = segment.linear()
-    if not all(
-        sub.unnorm_ifft
-        and sub.factors is not None
-        and _takes_factors(sub.factors, step.shape, step.dtype)
-        for sub in linear
-    ):
+    factors = tuple(_linear_factors(sub, step) for sub in linear)
+    if any(own is None for own in factors):
         return None
     before, after = NONLINEAR_SHARES[segment.splitting]
     follows = [sub.delta_z for sub in linear[1:]] + [linear[0].delta_z]
@@ -346,7 +378,7 @@ def _spectral_program(segment: Segment, step: SpectralStep) -> Program | None:
     if np.all(segment.alpha_half == 0) and not np.iscomplexobj(segment.V_scaled):
         lengths = tuple((first + second, 0.0) for first, second in lengths)
     return Program(
-        tuple(sub.factors for sub in linear),
+        factors,
         lengths,
         before * linear[0].delta_z,
         (after * linear[-1].delta_z, 0.0),
@@ -494,18 +526,27 @@ class CPUBackend(Backend):
         return np.exp(array)
 
     def open_segment(self, segment: Segment) -> SpectralStepper | None:
-        """Open split or RK4 steps of uncoupled 2D fields on their ``SpectralStep``.
+        """Open split or RK4 steps of uncoupled 2D fields, or split steps of lines.
 
-        None where the grid has none (``cpu_tuning.blocked_step``), and for
-        every other segment: the solver steps those.
+        None where the grid has no ``SpectralStep`` (``cpu_tuning.blocked_step``),
+        and for every other segment: the solver steps those.
         """
-        members = _spectral_members(segment)
-        grid = segment.field.shape[-len(BLOCKED_AXES) :]
-        # Before it is tuned: RK4 would wait for a split step it does not take.
-        if members is None or not holds(grid):
+        axes, dtype = segment.transform_axes, segment.field.dtype
+        grid = segment.field.shape[-axes:]
+        # Before a grid is tuned: RK4 would wait for a split step it does not take.
+        if axes not in (LINE_AXES, len(BLOCKED_AXES)) or not holds(grid):
             return None
-        step = cpu_tuning.blocked_step(self, grid, segment.field.dtype)
-        if not isinstance(step, SpectralStep):
+        members = _spectral_members(segment, axes)
+        if members is None:
+            return None
+        elif axes == LINE_AXES:
+            try:
+                step = LineStep(*grid, dtype, members, cpu_fft.pool_threads())
+            except MemoryError:  # for its scratch: the solver's steps need less
+                return None
+        else:
+            step = cpu_tuning.blocked_step(self, grid, dtype)
+        if not isinstance(step, SpectralStep | LineStep):
             return None
         stepper = SpectralStepper(step, segment, members)
         return stepper if stepper.steps else None

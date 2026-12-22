@@ -4,11 +4,9 @@
 
 #include <atomic>
 #include <bit>
-#include <cmath>
 #include <cstddef>
 #include <iterator>
 #include <new>
-#include <numbers>
 
 #if defined(__linux__)
 #include <sys/mman.h>
@@ -18,14 +16,17 @@
 #include "nlse_cpu.h"
 #include "nlse_cpu_spectral.h"
 #include "pool.h"
+#include "twiddles.h"
 
 namespace {
 
 using nlse::kernels::at_width;
+using nlse::kernels::order_along_x;
 using nlse::kernels::RowPass;
 using nlse::kernels::Spectral;
 using nlse::kernels::Stage;
 using nlse::kernels::table;
+using nlse::kernels::turns;
 
 // Bytes of a huge page of x86-64 Linux, on which the state is laid out: a
 // column pass touches a page a row otherwise.
@@ -51,20 +52,6 @@ constexpr double NOTHING[2] = {0, 0};
 // Points along an axis and parts of the largest plan: its bytes stay below 2^63.
 constexpr std::size_t MAX_POINTS = std::size_t{1} << 28;
 constexpr std::size_t MAX_PARTS = std::size_t{1} << 20;
-
-// The frequency of row b of a bit-reversed transform, in turns.
-double turns(std::size_t b) {
-    double sum = 0, weight = 0.5;
-    for (; b != 0; b /= 2, weight /= 2) sum += static_cast<double>(b % 2) * weight;
-    return sum;
-}
-
-template <class T>
-void put_turn(T *re, T *im, double turn) {
-    const double angle = -2 * std::numbers::pi * turn;
-    *re = static_cast<T>(std::cos(angle));
-    *im = static_cast<T>(std::sin(angle));
-}
 
 // `count` Ts on huge pages where the system has them, or null.
 template <class T>
@@ -102,28 +89,6 @@ struct Plan {
 };
 
 template <class T>
-void fill_twiddles(Plan<T> &plan) {
-    using nlse::kernels::TWIDDLES;
-    const std::size_t lanes = plan.run.kernels->lanes;
-    const std::size_t blocks = std::max(plan.run.ny, plan.run.nx) / 4;
-    for (std::size_t b = 0; b < blocks; ++b) {
-        for (std::size_t m = 0; m < TWIDDLES; ++m) {
-            T *w = plan.twiddles + 2 * (b * TWIDDLES + m);
-            put_turn(w, w + 1, turns(b) / 4 * static_cast<double>(m + 1));
-        }
-    }
-    for (std::size_t v = 0; v < plan.run.nx / lanes; ++v) {
-        const std::size_t group = v / lanes * lanes, level = v % lanes;
-        for (std::size_t lane = 0; lane < lanes; ++lane) {
-            T *w = plan.lane_twiddles + 2 * v * lanes + lane;
-            put_turn(w, w + lanes,
-                     turns(group + lane) * static_cast<double>(level) /
-                         static_cast<double>(lanes));
-        }
-    }
-}
-
-template <class T>
 Plan<T> *create(std::size_t ny, std::size_t nx, std::size_t parts) {
     using namespace nlse::kernels;
     constexpr std::size_t SUBSTEPS = NLSE_CPU_SPECTRAL_MAX_SUBSTEPS;
@@ -156,23 +121,9 @@ Plan<T> *create(std::size_t ny, std::size_t nx, std::size_t parts) {
     plan->offsets = plan->columns + 2 * SUBSTEPS * nx;
     run.twiddles = plan->twiddles;
     run.lane_twiddles = plan->lane_twiddles;
-    fill_twiddles(*plan);
+    fill_twiddles(plan->twiddles, std::max(ny, nx) / 4);
+    fill_lane_twiddles(plan->lane_twiddles, nx, run.kernels->lanes);
     return plan;
-}
-
-// `factor`'s nx values in the order of the state's vectors, split, times scale.
-template <class T>
-void put_along_x(const Plan<T> &plan, const T *factor, T scale, T *out) {
-    const std::size_t lanes = plan.run.kernels->lanes, nx = plan.run.nx;
-    for (std::size_t v = 0; v < nx / lanes; ++v) {
-        const std::size_t group = v / lanes * lanes, level = v % lanes;
-        for (std::size_t lane = 0; lane < lanes; ++lane) {
-            const auto k = static_cast<std::size_t>(
-                turns(group + lane) * static_cast<double>(nx / lanes)) + level * (nx / lanes);
-            out[2 * v * lanes + lane] = scale * factor[2 * k];
-            out[(2 * v + 1) * lanes + lane] = scale * factor[2 * k + 1];
-        }
-    }
 }
 
 // `factor`'s ny values in the order of the block's rows, times scale.
@@ -197,14 +148,15 @@ T factor_scale(const Spectral<T> &run) {
 // Sub-step k's factors, in the transforms' order.
 template <class T>
 void put_factors(Plan<T> &plan, const nlse_cpu_spectral_run &run, std::size_t k) {
-    const std::size_t nx = plan.run.nx;
+    const std::size_t nx = plan.run.nx, lanes = plan.run.kernels->lanes;
     const T scale = factor_scale(plan.run);
     put_along_y(plan, static_cast<const T *>(run.rows[k]), scale,
                 plan.rows + 2 * k * plan.run.ny);
-    put_along_x(plan, static_cast<const T *>(run.columns[k]), T(1), plan.columns + 2 * k * nx);
+    order_along_x(static_cast<const T *>(run.columns[k]), nx, lanes, T(1),
+                  plan.columns + 2 * k * nx);
     if (run.offsets[k] != nullptr) {
-        put_along_x(plan, static_cast<const T *>(run.offsets[k]), scale,
-                    plan.offsets + 2 * k * nx);
+        order_along_x(static_cast<const T *>(run.offsets[k]), nx, lanes, scale,
+                      plan.offsets + 2 * k * nx);
     }
 }
 
@@ -380,7 +332,7 @@ int execute_rk4(Plan<T> &plan, T *field, const nlse_cpu_spectral_rk4_run &run) {
     if (plan.stages == nullptr) return NLSE_CPU_NO_MEMORY;
     const T scale = factor_scale(s);
     put_along_y(plan, static_cast<const T *>(run.rows), scale, plan.rows);
-    put_along_x(plan, static_cast<const T *>(run.offsets), scale, plan.offsets);
+    order_along_x(static_cast<const T *>(run.offsets), s.nx, s.kernels->lanes, scale, plan.offsets);
     put_medium(plan, field, run);
     s.rows = plan.rows;
     s.columns = nullptr;

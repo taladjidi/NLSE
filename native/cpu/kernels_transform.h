@@ -74,6 +74,30 @@ struct Twiddles {
         : w1{F(w[0]), F(w[1])}, w2{F(w[2]), F(w[3])}, w3{F(w[4]), F(w[5])} {}
 };
 
+// The field's `count` vectors at p, or p's sum with them, and back, split.
+template <class T>
+void read_field(const T *p, T *split, std::size_t count, T scale) {
+    using F = Vector<T>;
+    for (std::size_t c = 0; c < count * SPLIT<T>; c += SPLIT<T>) {
+        Complex<F> z;
+        load_complex(p + c, z.re, z.im);
+        put(split + c, Complex<F>{F(scale) * z.re, F(scale) * z.im});
+    }
+}
+template <bool ADD, class T>
+void write_field(T *p, const T *split, std::size_t count) {
+    using F = Vector<T>;
+    for (std::size_t c = 0; c < count * SPLIT<T>; c += SPLIT<T>) {
+        Complex<F> z = get(split + c);
+        if constexpr (ADD) {
+            Complex<F> before;
+            load_complex(p + c, before.re, before.im);
+            z = before + z;
+        }
+        store_complex(p + c, z.re, z.im);
+    }
+}
+
 // p = x, or p += x.
 template <bool ADD, class T, class F>
 void leave(T *p, Complex<F> x) {
@@ -181,7 +205,7 @@ void forward8(const T *in, std::size_t in_step, T *out, std::size_t out_step,
         }
     }
 }
-template <class T>
+template <bool ADD, class T>
 void inverse8(const T *in, std::size_t in_step, T *out, std::size_t out_step,
               std::size_t count) {
     for (std::size_t i = 0; i < count * SPLIT<T>; i += SPLIT<T>) {
@@ -190,7 +214,7 @@ void inverse8(const T *in, std::size_t in_step, T *out, std::size_t out_step,
             x[BIT_REVERSED_8[k]] = swapped(get(in + k * in_step + i));
         }
         dft(x);
-        for (std::size_t k = 0; k < 8; ++k) put(out + k * out_step + i, swapped(x[k]));
+        for (std::size_t k = 0; k < 8; ++k) leave<ADD>(out + k * out_step + i, swapped(x[k]));
     }
 }
 
@@ -203,13 +227,13 @@ void forward_first(std::size_t radix, const T *in, std::size_t in_step, T *out,
         forward4<true, ADD>(in, in_step, out, out_step, count, twiddles);
     }
 }
-template <class T>
+template <bool ADD = false, class T>
 void inverse_last(std::size_t radix, const T *in, std::size_t in_step, T *out,
                   std::size_t out_step, std::size_t count, const T *twiddles) {
     if (radix == 8) {
-        inverse8(in, in_step, out, out_step, count);
+        inverse8<ADD>(in, in_step, out, out_step, count);
     } else {
-        inverse4<true, false>(in, in_step, out, out_step, count, twiddles);
+        inverse4<true, ADD>(in, in_step, out, out_step, count, twiddles);
     }
 }
 

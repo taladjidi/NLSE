@@ -86,6 +86,10 @@ template <class T>
 struct Spectral;           // spectral.h
 enum class RowPass : int;  // spectral.h
 enum class Stage : int;    // spectral.h
+template <class T>
+struct Line;  // line.h
+template <class T>
+struct LineMedium;  // line.h
 
 // Field and potential are flat arrays of T: complex ones interleaved
 // (re, im), indexed by element; each call steps elements [start, stop), the
@@ -171,6 +175,8 @@ struct Table {
     void (*spectral_columns)(const Spectral<T> &run, std::size_t task, T *scratch);
     void (*spectral_stage)(const Spectral<T> &run, Stage stage, std::size_t task, T *scratch);
     void (*spectral_rows)(const Spectral<T> &run, RowPass pass, std::size_t j, T *scratch);
+    // A whole run of line.h on one line of the field.
+    void (*line_run)(const Line<T> &line, const LineMedium<T> &medium, T *field, T *scratch);
 };
 
 struct Isa {

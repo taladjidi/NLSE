@@ -5,6 +5,7 @@
 #include "kernels.h"
 #include "kernels_group.h"
 #include "kernels_math.h"
+#include "line.h"
 #include "spectral.h"
 
 #define NLSE_STRING(x) #x
@@ -1095,13 +1096,13 @@ extern const Isa isa = {
      propagate_offset<float>, gather_columns<float>, scatter_columns<float>,
      chi_medium<float>, grid_step<float>, grid_slope<float>, radial_rows<float>,
      step_split<float>, slope_split<float>, F32::lanes, spectral_columns<float>,
-     spectral_stage<float>, spectral_rows<float>},
+     spectral_stage<float>, spectral_rows<float>, line_run<float>},
     {step<double>, step_given<double>, step_coupled<double>, square_mod<double>,
      rabi<double>, reservoir<double>, axpy<double>, slope<double>, propagate<double>,
      propagate_offset<double>, gather_columns<double>, scatter_columns<double>,
      chi_medium<double>, grid_step<double>, grid_slope<double>, radial_rows<double>,
      step_split<double>, slope_split<double>, F64::lanes, spectral_columns<double>,
-     spectral_stage<double>, spectral_rows<double>},
+     spectral_stage<double>, spectral_rows<double>, line_run<double>},
     fma_probe,
 };
 

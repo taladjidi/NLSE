@@ -1,0 +1,378 @@
+"""The CPU split step on lines, a line to a thread: its runs and its segment."""
+
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+from helpers import WAIST, WINDOW, Ahead, make
+from NLSE import Method, NLSE_1d, Splitting
+from NLSE.backends.backend import NONLINEAR_SHARES
+from NLSE.backends.cpu import CPUBackend, SpectralStepper
+from NLSE.kernels import cpu_line
+from NLSE.kernels.cpu_line import LineStep
+
+from .test_cpu_spectral_step import (
+    DZ,
+    EPS_BOUND,
+    FROZEN,
+    ISAT,
+    LOSSY,
+    MEDIA,
+    SUBSTEPS,
+    G,
+    error_in_eps,
+    isa as isa,
+    medium_step,
+    program_of,
+    unit_phases,
+)
+
+# The shortest, one level and two below the outer one, radix 4 and 8 outside,
+# and lines past LEAF_BYTES (line.h) at both widths, split into blocks.
+LENGTHS = [64, 128, 256, 2048, 16384]
+SHARES = 3  # threads
+STEPS = 3
+N = 256  # of the solver tests: past one chunk of a leg at complex128
+SOLVER_STEP = 1e-4  # m
+SOLVER_STEPS = 12
+POTENTIAL = 5e-3
+# Largest difference from the solver's own steps, relative to max|A|, a linear
+# sub-step a step: the round-off of either, by complex128, is as large.
+SOLVER_BOUND = {np.complex64: 1e-6, np.complex128: 1e-13}
+# Steps of a lossless complex64 line, and its norm's drift: measured 1.1e-5, the
+# solver's own steps 1.2e-5, and one that takes the propagator whole 2e-3.
+LONG_STEPS = 100_000
+LONG_N = 64
+NORM_ATOL = 2e-5
+NOT_HELD = 96  # points, no power of two
+NL_LENGTH = WINDOW / 20  # m
+TOO_LARGE = 2**63  # points whose bytes wrap a size_t
+
+
+def line_problem(shape, dtype, potential, substeps):
+    """Return random lines, a potential, each sub-step's propagator, wide and own.
+
+    Args:
+        shape (tuple): ``(members, nx)``.
+        dtype (np.dtype): Complex width.
+        potential (str): "none", "real" or "complex".
+        substeps (int): Propagators, all different.
+
+    Returns:
+        tuple: ``(field, V, wide, own)``, ``own`` as ``LineStep.ordered`` takes them.
+    """
+    rng = np.random.default_rng(0)
+    field = (rng.normal(size=shape) + 1j * rng.normal(size=shape)).astype(dtype)
+    nx = shape[-1]
+    V = {
+        "none": None,
+        "real": rng.normal(size=nx).astype(np.finfo(dtype).dtype),
+        "complex": (rng.normal(size=nx) + 0.1j).astype(dtype),
+    }[potential]
+    wide = [unit_phases(rng, nx) for _ in range(substeps)]
+    less = 1 if np.dtype(dtype) == np.complex64 else 0
+    return field, V, wide, [((p - less) / nx).astype(dtype) for p in wide]
+
+
+def run_lines(field, V, own, splitting, medium, steps, shares=SHARES):
+    """Step every line of the field in place on one medium."""
+    members = [(V, medium)] * len(field)
+    step = LineStep(field.shape[-1], field.dtype, members, shares)
+    program = program_of(splitting, tuple(step.ordered(p) for p in own))
+    return step.run(field, program, steps)
+
+
+def line_reference(field, V, wide, splitting, medium, steps):
+    """Return the steps in complex128: numpy's transforms, the kernels' medium."""
+    out = field.astype(np.complex128)
+    before, after = NONLINEAR_SHARES[splitting]
+    if V is not None:
+        width = np.complex128 if np.iscomplexobj(V) else np.float64
+        V = np.broadcast_to(V.astype(width), out.shape)
+    for _ in range(steps):
+        for share, propagator in zip(SUBSTEPS[splitting], wide, strict=True):
+            medium_step(out, V, before * share * DZ, medium)
+            out = np.ascontiguousarray(np.fft.ifft(np.fft.fft(out) * propagator))
+            medium_step(out, V, after * share * DZ, medium)
+    return out
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+@pytest.mark.parametrize("nx", LENGTHS)
+@pytest.mark.parametrize("splitting", list(SUBSTEPS))
+def test_a_run_is_its_steps_in_double_precision(isa, dtype, nx, splitting):
+    """Each length and splitting, each sub-step on a propagator of its own.
+
+    Catches a propagator out of the transform's order, a wrong twiddle and a
+    block of a long line filtered by another's.
+    """
+    potential, medium = MEDIA["saturable, lossy"]
+    field, V, wide, own = line_problem(
+        (2, nx), dtype, potential, len(SUBSTEPS[splitting])
+    )
+    expected = line_reference(field, V, wide, splitting, medium, STEPS)
+    got = run_lines(field, V, own, splitting, medium, STEPS)
+    assert got is field, "not in place"
+    assert error_in_eps(got, expected) <= EPS_BOUND
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+@pytest.mark.parametrize("name", sorted(MEDIA))
+@pytest.mark.parametrize("nx", [64, 4096])
+@pytest.mark.parametrize("steps", [1, STEPS])
+def test_every_medium_is_the_double_precision_step(isa, dtype, name, nx, steps):
+    """Each branch of the nonlinear step, a line stepped whole or by chunks.
+
+    Catches a potential read at another point than the field's.
+    """
+    potential, medium = MEDIA[name]
+    field, V, wide, own = line_problem((1, nx), dtype, potential, 1)
+    expected = line_reference(field, V, wide, Splitting.STRANG, medium, steps)
+    run_lines(field, V, own, Splitting.STRANG, medium, steps)
+    assert error_in_eps(field, expected) <= EPS_BOUND
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+def test_a_batch_is_its_members_alone_to_the_bit(dtype):
+    """Each on its own medium, on any number of threads.
+
+    Catches two threads on one scratch, a line taken twice or by none, and a
+    member stepped on another's constants.
+    """
+    nx, count = 1024, 7
+    field, V, _, own = line_problem((count, nx), dtype, "real", 1)
+    members = [
+        (V * i if i % 2 else None, (alpha, G / (i + 1), isat))
+        for i, (alpha, isat) in enumerate(
+            zip([0.0, LOSSY, FROZEN] * count, [ISAT, np.inf] * count)
+        )
+        if i < count
+    ]
+    expected = []
+    for line, member in zip(field.copy(), members, strict=True):
+        step = LineStep(nx, dtype, [member], 1)
+        program = program_of(Splitting.STRANG, (step.ordered(own[0]),))
+        expected.append(step.run(line, program, STEPS))
+    for shares in (1, 2, SHARES, 8):
+        step = LineStep(nx, dtype, members, shares)
+        program = program_of(Splitting.STRANG, (step.ordered(own[0]),))
+        got = step.run(field.copy(), program, STEPS)
+        assert np.array_equal(got, expected), shares
+
+
+REFUSED = {
+    "a line short": lambda A, f: (A[:-1], f),
+    "another width": lambda A, f: (A.astype(np.complex128), f),
+    "strided": lambda A, f: (np.asfortranarray(A), f),
+    "a short factor": lambda A, f: (A, f[:-1]),
+}
+
+
+@pytest.mark.parametrize("case", sorted(REFUSED))
+def test_a_run_refuses_arrays_it_would_overrun(case):
+    """ValueError, and the field untouched."""
+    field, _, _, own = line_problem((3, 64), np.complex64, "none", 1)
+    given, factor = REFUSED[case](field, own[0])
+    before = given.copy()
+    step = LineStep(64, np.complex64, [(None, (0.0, G, np.inf))] * 3, 1)
+    with pytest.raises(ValueError):
+        step.run(given, program_of(Splitting.LIE, (factor,)), 1)
+    assert np.array_equal(given, before)
+
+
+def test_the_library_refuses_a_run_it_cannot_take():
+    """No step: the field untouched."""
+    field, _, _, own = line_problem((1, 64), np.complex64, "none", 1)
+    before = field.copy()
+    with pytest.raises((RuntimeError, ValueError)):
+        run_lines(field, None, own, Splitting.LIE, (0.0, G, np.inf), 0)
+    assert np.array_equal(field, before)
+
+
+@pytest.mark.parametrize("nx", [0, 32, NOT_HELD, TOO_LARGE])
+def test_the_library_refuses_a_length_it_has_no_transform_of(nx):
+    """NULL. Catches a buffer of a wrapped size, which the run overruns."""
+    width = np.dtype(np.complex64).itemsize
+    assert cpu_line._LIB.nlse_cpu_line_create(nx, width, 1) is None
+
+
+# ── Through the solver ───────────────────────────────────────────────────────
+
+
+class CountingStepper(SpectralStepper):
+    """A SpectralStepper that notes each run on lines: its steps."""
+
+    runs: list = []
+
+    def advance(self, field, n_steps, **ends):
+        """Step, then note."""
+        out = super().advance(field, n_steps, **ends)
+        assert isinstance(self._step, LineStep) and out is not None
+        CountingStepper.runs.append(n_steps)
+        return out
+
+
+@pytest.fixture
+def counting(monkeypatch):
+    """Note every run of a native stepper."""
+    monkeypatch.setattr("NLSE.backends.cpu.SpectralStepper", CountingStepper)
+    CountingStepper.runs.clear()
+
+
+def on_the_host(monkeypatch, solve, *args, **kwargs):
+    """Return what the solver's own steps give, the backend opening no segment."""
+    with monkeypatch.context() as patch:
+        patch.setattr(CPUBackend, "open_segment", lambda self, segment: None)
+        return solve(*args, **kwargs)
+
+
+def line_solver(case):
+    """Return a solver and its field, complex128, for a CASES run."""
+    x = np.linspace(-WINDOW / 2, WINDOW / 2, N)
+    V = None
+    if "potential" in case:
+        V = POTENTIAL * np.random.default_rng(2).normal(size=N)
+        V = V + 0.1j * POTENTIAL if case == "complex potential" else V
+    simu = make(NLSE_1d, "CPU", n=N, V=V)
+    field = np.exp(-((x / WAIST) ** 2) + 20j * x / WINDOW)
+    if case == "lossless":
+        simu.alpha = 0
+    elif case.startswith("batch"):
+        simu.power = np.array([[0.5], [0.4], [0.3]]) * simu.power
+        simu.n2 = np.array([[1.0], [0.5], [2.0]]) * simu.n2
+        field = np.stack([field, field.conj(), field])
+    return simu, field
+
+
+def solve(case, dtype, splitting=Splitting.LIE, step=SOLVER_STEP, **options):
+    """Return the output of SOLVER_STEPS steps of a CASES solver."""
+    simu, field = line_solver(case)
+    return simu.out_field(
+        field.astype(dtype),
+        SOLVER_STEPS * SOLVER_STEP,
+        delta_z=step,
+        splitting=splitting,
+        verbose=False,
+        plot=False,
+        **options,
+    )
+
+
+CASES = [
+    "lossy",
+    "lossless",
+    "real potential",
+    "complex potential",
+    "batch",
+    "batch, potential",
+]
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+@pytest.mark.parametrize("splitting", list(SUBSTEPS))
+@pytest.mark.parametrize("case", CASES)
+@pytest.mark.filterwarnings("ignore:splitting=")
+def test_the_solver_steps_lines_to_its_own_steps_result(
+    counting, monkeypatch, case, splitting, dtype
+):
+    """Every step in the stepper's runs. Catches a merged run's bracket left out."""
+    expected = on_the_host(monkeypatch, solve, case, dtype, splitting)
+    assert not CountingStepper.runs, "stepped natively all the same"
+    got = solve(case, dtype, splitting)
+    assert sum(CountingStepper.runs) == SOLVER_STEPS, CountingStepper.runs
+    bound = SOLVER_BOUND[dtype] * len(SUBSTEPS[splitting])
+    assert np.abs(got - expected).max() <= bound * np.abs(expected).max()
+
+
+def ask_steps(simu, A, z, i):
+    """Ask for half the step for two calls, then the whole one, and so on."""
+    return SOLVER_STEP / (2 if i % 4 < 2 else 1)
+
+
+def edit_field(simu, A, z, i):
+    """Scale the field at every third call, in place."""
+    if i % 3 == 0:
+        A *= 0.8
+
+
+RUNS = {
+    "new steps": {"callback": ask_steps},
+    "edited field": {"callback": edit_field},
+    "steps ahead": {"callback": Ahead(5)},
+    "backwards": {"step": -SOLVER_STEP},
+}
+
+
+@pytest.mark.parametrize("splitting", list(SUBSTEPS))
+@pytest.mark.parametrize("run", sorted(RUNS))
+@pytest.mark.filterwarnings("ignore:splitting=")
+def test_a_run_changed_on_its_way_is_the_solver_s(
+    counting, monkeypatch, run, splitting
+):
+    """Steps a callback asks for, a field it edits, runs of five steps, z < 0.
+
+    Catches a program kept for another step and a half step taken twice.
+    """
+    args = ("batch, potential", np.complex128, splitting)
+    expected = on_the_host(monkeypatch, solve, *args, **RUNS[run])
+    got = solve(*args, **RUNS[run])
+    assert sum(CountingStepper.runs) >= SOLVER_STEPS, CountingStepper.runs
+    bound = SOLVER_BOUND[np.complex128] * np.abs(expected).max()
+    assert np.abs(got - expected).max() <= bound
+
+
+def test_a_long_lossless_line_keeps_its_norm(counting):
+    """complex64 adds increments: LONG_STEPS steps' round-off stays a random walk."""
+    simu = make(NLSE_1d, "CPU", n=LONG_N, alpha=0)
+    x = np.linspace(-WINDOW / 2, WINDOW / 2, LONG_N)
+    field = np.exp(-((x / WAIST) ** 2)).astype(np.complex64)
+    norms = []
+
+    def note(simu, A, z, i):
+        norms.append(np.linalg.norm(np.asarray(A).astype(np.complex128)))
+
+    note.steps_ahead = lambda simu, z: LONG_STEPS // 10
+    simu.out_field(
+        field,
+        LONG_STEPS * SOLVER_STEP,
+        delta_z=SOLVER_STEP,
+        verbose=False,
+        plot=False,
+        callback=note,
+    )
+    assert sum(CountingStepper.runs) >= LONG_STEPS
+    assert norms[-1] / norms[0] == pytest.approx(1, abs=NORM_ATOL)
+
+
+@pytest.mark.parametrize(
+    "case", ["rk4", "nonlocal", "not a power of two", "loss along the line"]
+)
+def test_a_segment_it_cannot_step_is_the_solver_s(counting, case):
+    """Stepped on the host as written, the stepper never asked."""
+    n = NOT_HELD if case == "not a power of two" else N
+    simu = make(NLSE_1d, "CPU", n=n, nl_length=NL_LENGTH if case == "nonlocal" else 0)
+    if case == "loss along the line":
+        simu.alpha = np.full(n, 20.0)
+    simu.out_field(
+        np.ones(n, np.complex64),
+        3 * SOLVER_STEP,
+        delta_z=SOLVER_STEP,
+        method=Method.RK4 if case == "rk4" else Method.SPLIT_STEP,
+        verbose=False,
+        plot=False,
+    )
+    assert not CountingStepper.runs
+
+
+def no_plan(*arguments):
+    """Stand in for the library's create where memory has run out."""
+    return None
+
+
+def test_a_line_without_memory_for_its_scratch_is_the_solver_s(counting, monkeypatch):
+    """Declined before the field is touched, down to the solver's own result."""
+    expected = on_the_host(monkeypatch, solve, "lossy", np.complex64)
+    library = SimpleNamespace(nlse_cpu_line_create=no_plan)
+    monkeypatch.setattr(cpu_line, "_LIB", library)
+    assert np.array_equal(solve("lossy", np.complex64), expected)
+    assert not CountingStepper.runs
