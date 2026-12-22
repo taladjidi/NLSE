@@ -19,6 +19,11 @@ a group of the first takes: 4 at 1024x1024 and 2048x2048, 2 at 4096x4096 on an
 M3 Max, where a Kerr step takes 0.78, 0.48 and 0.50 of VkFFT's time
 (docs/optimization-log.md, "A split step in two fused passes on Metal").
 
+Then, at the first local RK4 run of a plane that takes them, RK4 times its own
+columns, in passes of one axis, against the full operator by VkFFT
+(``rk4_setting``): on an M3 Max the full operator stays on a lone 1024x1024
+plane, 2 to 4 columns win at 2048x2048 and 1 at 4096x4096.
+
 A radial line's run (``Segment.hankel``) has no VkFFT setting: what is measured
 there, per rows, nodes and non-locality and kept alike, is whether libnlse_metal's
 Hankel product (kernels.metal hankel_gemm) steps at least ``NATIVE_MARGIN``
@@ -43,13 +48,16 @@ import mlx.core as mx
 
 from .. import _native
 from ..kernels.metal_step import (
+    PROPAGATOR_AXES,
     PROPAGATOR_GRID,
     PROPAGATOR_SEPARABLE,
     MetalStep,
+    RunParams,
     device_name,
     most_fused_columns,
     new_serial,
     raise_failed_runs,
+    rk4_params,
     run_params,
     vkfft_version,
     working_set_bytes,
@@ -69,9 +77,9 @@ COALESCED_BYTES = (8, 16, 32, 64)
 FUSED_COLUMNS = (1, 2, 4, 8, 16)
 # coalescedMemory that leaves VkFFT's own choice; used, uncached, where all fail.
 VKFFT_DEFAULT = 0
-# Bumped whenever a cached entry stops meaning what it meant; "6" added the
-# fused passes' columns.
-CACHE_VERSION = "6"
+# Bumped whenever a cached entry stops meaning what it meant; "7" added RK4's
+# settings.
+CACHE_VERSION = "7"
 CACHE_NAME = "Metal tuning"
 LOCK_NAME = "metal_tuning.lock"
 LABEL = "Metal"
@@ -79,6 +87,10 @@ LABEL = "Metal"
 # every other one in reverse order so a drifting load favours none.
 WARMUP_STEPS = 2
 TUNE_STEPS = 20
+# Steps an RK4 candidate is timed over: an RK4 step holds four transform pairs
+# where Lie's holds one, so half of TUNE_STEPS keeps the race under 10 s at
+# 4096x4096 (M3 Max).
+RK4_TUNE_STEPS = 10
 # Planes a batch is measured on: VkFFT steps several by separate transforms and
 # a lone one by a convolution, so the fused passes gain more on a batch.
 BATCHED_PLANES = 2
@@ -89,7 +101,7 @@ TUNE_PASSES = 8
 # run's fixed cost, and spread 16 to 80% run to run; 100 spread 1 to 13%
 # (M3 Max, 515 to 2048 nodes, 9 and 16 rows).
 PRODUCT_STEPS = 100
-# Share of the replaced step's time a native product or the fused passes must
+# Share of the replaced step's time a native product or passes of one axis must
 # save to step instead: one measurement's native/MLX ratio strays 1.3 to 4.8%
 # from the median of ten at 1536 to 4096 nodes (M3 Max, MLX 0.32,
 # docs/optimization-log.md "Which product steps a radial line").
@@ -126,15 +138,17 @@ UNTUNED = Setting(VKFFT_DEFAULT)
 _SETTLED: dict[tuple[str | None, str], Setting | Product] = {}
 
 
-# The contexts kept, by thread, batch size, kind (a radial line's or not) and grid,
-# the least recently used first, and their lock. One a thread: a context's last run
-# is an MLX array, which MLX evaluates only in the thread that made it, and the next
-# fill waits for it.
+# The contexts kept, by thread, batch size, kind (a radial line's, a local RK4
+# run's) and grid, the least recently used first, and their lock. One a thread: a
+# context's last run is an MLX array, which MLX evaluates only in the thread that
+# made it, and the next fill waits for it.
 _contexts: OrderedDict = OrderedDict()
 _contexts_lock = threading.Lock()
 
 
-def tuned_step(grid: tuple, batch: int = 1, *, hankel: bool = False) -> MetalStep:
+def tuned_step(
+    grid: tuple, batch: int = 1, *, hankel: bool = False, per_axis: bool = False
+) -> MetalStep:
     """Return the grid's context, made with its measured setting, kept while it fits.
 
     Args:
@@ -142,18 +156,23 @@ def tuned_step(grid: tuple, batch: int = 1, *, hankel: bool = False) -> MetalSte
         batch (int, optional): Fields a run propagates together.
         hankel (bool, optional): A radial line's context, which has no VkFFT
             setting to measure.
+        per_axis (bool, optional): A local RK4 run's context, made with
+            ``rk4_setting``.
 
     Returns:
         MetalStep: Shared by every run on this grid and batch size in this
         thread while it is kept.
     """
-    key = (threading.get_ident(), batch, hankel, *grid)
+    # without fused columns both settings are the split step's: one context
+    per_axis = per_axis and bool(_fused_columns(grid))
+    key = (threading.get_ident(), batch, hankel, per_axis, *grid)
     with _contexts_lock:
         step = _contexts.pop(key, None)
         if step is None and hankel:
             step = MetalStep(grid, batch=batch, hankel=True)
         elif step is None:
-            step = MetalStep(grid, *setting(grid, batch), batch=batch)
+            choose = rk4_setting if per_axis else setting
+            step = MetalStep(grid, *choose(grid, batch), batch=batch)
         _contexts[key] = step
         _drop_over_budget()
     return step
@@ -209,6 +228,32 @@ def setting(grid: tuple, batch: int = 1) -> Setting:
     key = _cache_key(grid, planes)
     chosen = _chosen(key, measure, functools.partial(_usable, grid))
     return UNTUNED if chosen is None else chosen
+
+
+def rk4_setting(grid: tuple, batch: int = 1) -> Setting:
+    """Return what a local RK4 run of a plane is made with, cached or measured.
+
+    Its fused columns take the operator's term per axis in passes of one axis, a
+    column count of its own: at 4096x4096 on an M3 Max RK4 steps 25% slower on
+    the split step's. With none, RK4 runs on the full operator by VkFFT.
+
+    Args:
+        grid (tuple): As ``setting`` takes it.
+        batch (int, optional): Fields a run propagates together.
+
+    Returns:
+        Setting: The split step's coalescedMemory and no fused columns where the grid
+            takes none, while another process measures, or where every
+            candidate failed, which is not cached.
+    """
+    whole = setting(grid, batch)._replace(fused_columns=0)
+    if whole == UNTUNED or not _fused_columns(grid):
+        return whole
+    planes = min(batch, BATCHED_PLANES)
+    measure = functools.partial(_measured_rk4, grid, planes, whole)
+    key = f"{_cache_key(grid, planes)} RK4"
+    chosen = _chosen(key, measure, functools.partial(_usable, grid))
+    return whole if chosen is None else chosen
 
 
 def hankel_product(nodes: int, rows: int, *, non_local: bool) -> Product:
@@ -401,8 +446,8 @@ def _measure(grid: tuple, planes: int) -> Setting | None:
     """Return the fastest of ``COALESCED_BYTES``, then the fastest fused step beside it.
 
     Best of ``TUNE_PASSES`` each, the fused step where it takes ``NATIVE_MARGIN``
-    less time. The fused step does not read ``coalescedMemory``,
-    which the grid's other runs (RK4's, those on a full propagator) do.
+    less time. The fused step does not read ``coalescedMemory``, which the
+    grid's other runs (on a full propagator) do.
 
     Args:
         grid (tuple): ``(ny, nx)``, ``(1, nx)`` or ``(ny, nx, nz)``.
@@ -416,12 +461,32 @@ def _measure(grid: tuple, planes: int) -> Setting | None:
     best = _fastest([Setting(c) for c in COALESCED_BYTES], time_candidate)
     if best is None:
         return None
-    fused = [best._replace(fused_columns=c) for c in _fused_columns(grid)]
+    chosen = _with_columns(best, grid, time_candidate)
+    return best if chosen is None else chosen
+
+
+def _with_columns(
+    whole: Setting, grid: tuple, time_candidate: Callable[[Setting], float]
+) -> Setting | None:
+    """Return ``whole``, or a fused step taking ``NATIVE_MARGIN`` less time.
+
+    Args:
+        whole (Setting): What steps without fused columns.
+        grid (tuple): The context grid.
+        time_candidate (Callable[[Setting], float]): As ``_best_times`` takes it.
+
+    Returns:
+        Setting or None: ``whole`` untimed where the grid takes no fused columns;
+            None where every candidate failed.
+    """
+    fused = [whole._replace(fused_columns=c) for c in _fused_columns(grid)]
     if not fused:
-        return best
-    seconds = _best_times([best, *fused], time_candidate)
+        return whole
+    seconds = _best_times([whole, *fused], time_candidate)
     fastest = min(fused, key=seconds.__getitem__)
-    return fastest if _clearly_faster(seconds[fastest], seconds[best]) else best
+    if _clearly_faster(seconds[fastest], seconds[whole]):
+        return fastest
+    return whole if math.isfinite(seconds[whole]) else None
 
 
 def _clearly_faster(new: float, replaced: float) -> bool:
@@ -456,6 +521,22 @@ def _faster_product(seconds: dict[Product, float]) -> Product | None:
     if math.isinf(native) and math.isinf(mlx):
         return None
     return Product.NATIVE if _clearly_faster(native, mlx) else Product.MLX
+
+
+def _measured_rk4(grid: tuple, planes: int, whole: Setting) -> Setting | None:
+    """Time RK4 on each column count, saying so before and after; None if all fail."""
+    shape = f"a batch of {_name(grid)}" if planes > 1 else _name(grid)
+    say(f"Timing RK4 on the Metal step for {shape}, once for this device...")
+    time_candidate = functools.partial(_time_rk4, grid, planes)
+    best = _with_columns(whole, grid, time_candidate)
+    if best is None:
+        say(f"RK4 on {shape}: every candidate failed, the full operator kept.")
+    elif best.fused_columns:
+        columns = best.fused_columns
+        say(f"RK4 on {shape}: passes of one axis, {columns} columns a group.")
+    else:
+        say(f"RK4 on {shape}: the full operator.")
+    return best
 
 
 def _fastest(
@@ -518,9 +599,41 @@ def _time_candidate(grid: tuple, planes: int, candidate: Setting) -> float:
             step.columns()[...] = 1
             step.offsets()[...] = 0
             field = mx.zeros((planes, *grid), mx.complex64)
-            return _time_native(step, field, {}, TUNE_STEPS // planes)
+            return _time_native(step, field, {}, TUNE_STEPS // planes, _lie_program())
     except RuntimeError as e:
         say(f"Metal step on {_name(grid)}: {candidate} fails ({e}).")
+        return math.inf
+
+
+def _time_rk4(grid: tuple, planes: int, candidate: Setting) -> float:
+    """Return the seconds ``RK4_TUNE_STEPS`` steps of one plane take, inf where they fail.
+
+    ``_time_candidate``'s run, RK4's: no potential, loss or interaction to read,
+    which every candidate would alike.
+
+    Args:
+        grid (tuple): ``(ny, nx)``.
+        planes (int): Fields a step takes; the steps are divided by it.
+        candidate (Setting): What the context is made with: with fused columns a
+            term per axis, else the full operator.
+
+    Returns:
+        float: Seconds, after ``WARMUP_STEPS``.
+    """
+    axes = candidate.fused_columns > 0
+    program = functools.partial(
+        rk4_params,
+        rk4_dz=1.0,
+        propagator=PROPAGATOR_AXES if axes else PROPAGATOR_GRID,
+    )
+    try:
+        with contextlib.closing(MetalStep(grid, *candidate, batch=planes)) as step:
+            for factor in (step.rows(), step.columns()) if axes else (step.grid(),):
+                factor[...] = 1
+            field = mx.zeros((planes, *grid), mx.complex64)
+            return _time_native(step, field, {}, RK4_TUNE_STEPS // planes, program)
+    except RuntimeError as e:
+        say(f"RK4 on {_name(grid)}: {candidate} fails ({e}).")
         return math.inf
 
 
@@ -633,12 +746,30 @@ def _time_native_product(nodes: int, rows: int, non_local: bool) -> float:
             scale = mx.ones((nodes,), mx.float32)
             field = mx.zeros((rows, 1, nodes), mx.complex64)
             bound = {"hankel": [matrix, scale]}
-            return _time_native(
-                step, field, bound, PRODUCT_STEPS, nonlocal_response=int(non_local)
-            )
+            program = _lie_program(PROPAGATOR_GRID, int(non_local))
+            return _time_native(step, field, bound, PRODUCT_STEPS, program)
     except (RuntimeError, ValueError) as e:
         say(f"Radial product on {rows}x{nodes}: native fails ({e}).")
         return math.inf
+
+
+def _lie_program(
+    propagator: int = PROPAGATOR_SEPARABLE, nonlocal_response: int = 0
+) -> Callable[[int], RunParams]:
+    """Return the program of a number of Lie steps, one serial: the rows stay put.
+
+    Args:
+        propagator (int, optional): As ``run_params`` takes it.
+        nonlocal_response (int, optional): 1 where a step reads the intensity
+            smoothed by the context's response.
+    """
+    return functools.partial(
+        run_params,
+        after=(1.0,),
+        propagator=propagator,
+        nonlocal_response=nonlocal_response,
+        serial=new_serial(),
+    )
 
 
 def _time_native(
@@ -646,10 +777,9 @@ def _time_native(
     field: mx.array,
     bound: dict,
     steps: int,
-    *,
-    nonlocal_response: int = 0,
+    program: Callable[[int], RunParams],
 ) -> float:
-    """Return the seconds steps Lie steps of step's take, after ``WARMUP_STEPS``.
+    """Return the seconds steps steps of step's take, after ``WARMUP_STEPS``.
 
     One primitive of ``_nlse_mlx`` each, in MLX's command buffer. A refusal
     raises when the run is issued, a Metal failure when it is evaluated or
@@ -660,26 +790,14 @@ def _time_native(
         field (mx.array): Zeros, ``(batch, *grid)`` complex64.
         bound (dict): The run's keyword arrays: a radial line's ``hankel``.
         steps (int): Steps timed.
-        nonlocal_response (int, optional): 1 where a step reads the intensity
-            smoothed by the context's response, as ``run_params`` takes it.
+        program (Callable[[int], RunParams]): The run of that many steps.
 
     Raises:
         RuntimeError: If the library refuses a run, or a command buffer failed.
     """
     extension = _native.load_mlx_extension()
-    # alive while the runs copy them; one serial, as the rows stay put
-    serial = new_serial()
-    propagator = PROPAGATOR_GRID if step.hankel else PROPAGATOR_SEPARABLE
-    warmup, timed = (
-        run_params(
-            n,
-            after=(1.0,),
-            propagator=propagator,
-            nonlocal_response=nonlocal_response,
-            serial=serial,
-        )
-        for n in (WARMUP_STEPS, steps)
-    )
+    # alive while the runs copy them
+    warmup, timed = program(WARMUP_STEPS), program(steps)
     # each run holds the field's only reference: MLX donates its buffer
     address = ctypes.addressof(warmup)
     (field,) = extension.run(field, step.handle, address, [], [], **bound)

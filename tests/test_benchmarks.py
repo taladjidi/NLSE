@@ -401,6 +401,23 @@ def test_the_metal_path_follows_the_grid_setting(monkeypatch):
         assert roofline.metal_path(1024) == path
 
 
+@pytest.mark.parametrize(
+    "name,path", [("PROPAGATOR_AXES", "one-axis"), ("PROPAGATOR_GRID", "separate")]
+)
+def test_a_metal_rk4_step_is_charged_the_passes_it_takes(name, path):
+    """RK4 is charged for the propagator the run stepped on."""
+    pytest.importorskip("mlx.core")
+    from NLSE.kernels import metal_step
+
+    simu = types.SimpleNamespace(
+        _backend=types.SimpleNamespace(name="MLX"),
+        _stepper=types.SimpleNamespace(
+            last="MetalStepper", propagator=getattr(metal_step, name)
+        ),
+    )
+    assert roofline.step_path(simu, Method.RK4) == path
+
+
 class StubRuns:
     """A `fastest_run` of a fixed cost and a cost per step, keeping the steps asked."""
 

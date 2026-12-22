@@ -6544,6 +6544,47 @@ passes lose to VkFFT on a 4096 x 32 plane (0.51x): the tuner keeps VkFFT there.
 
 The scripts were not kept.
 
+### RK4 in passes of one axis on Metal (2026-12-22)
+
+**Problem.** MLX's RK4 step took 1.67 times OpenCL's at 2048². It applied the
+full propagator at each of its four stages by VkFFT, where OpenCL and CUPY
+transform one axis a pass and join a stage's last pass to the next one's first.
+
+**Change.** The same scheme on the Metal step's fused columns: 4n + 1 passes for
+n steps between callbacks. It does not win everywhere, so at a grid's first
+local RK4 run the tuner times it on each column count and takes the fastest
+where it is 5% faster than the full operator (`metal_tuning.rk4_setting`).
+
+**Its own columns.** The first version ran RK4 on the split step's column count.
+The tuner's timing on each count, ms a step, lone planes (a group of `c` columns
+fits up to 8192 points; bold: the split step's):
+
+| grid | 1 | 2 | 4 | 8 | full operator |
+|---|---|---|---|---|---|
+| 1024² | 1.134 | 1.083 | **0.998** | 1.013 | 0.88–0.91 |
+| 2048² | 5.241 | 4.099 | **4.158** | | 5.41–5.44 |
+| 4096² | 19.52 | **24.36** | | | 28.82–28.84 |
+
+At 4096² the split step's 2 columns cost RK4 25%, and one later race kept the
+full operator there.
+
+**Numbers**, `complex64`, a lossy saturable medium, M3 Max, ms a step: medians of
+8 whole runs (100, 30, 8 and 30 steps), interleaved in one process (bold: what the
+tuner picked; the ratio is its pick's to the full operator):
+
+| grid | full operator | on the split step's columns | on its own | ratio | the race, once |
+|---|---|---|---|---|---|
+| 1024² | **0.984** | 1.026 (4) | | 1 | 0.8 s |
+| 2048² | 5.769 | 4.343 (4) | **4.240** (2) | 0.73 | 2.3 s |
+| 4096² | 31.13 | 26.48 (2) | **20.97** (1) | 0.67 | 8.0 s |
+| 4 of 1024² | 5.136 | **3.878** (8) | the same | 0.76 | 0.8 s |
+
+`roofline.py`'s 1024² row read 0.95 ms here against 0.84 on the tree before, on the
+full operator both: with VkFFT's `coalescedMemory` set alike the two trees take the
+same time (8 B: 0.92 and 0.93 ms; 32 B: 0.90 and 0.90, medians of 4 processes). The
+split step's race, which sets it, is within 7% between 8 and 32 B at 1024², and RK4
+orders the sizes as Lie does at 2048² and 4096²: no race of its own.
+
 ### MLX: two solved half steps are not compiled together (2026-12-22)
 
 A coupled Strang step whose loss varies over the grid holds two of the solved

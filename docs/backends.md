@@ -318,12 +318,21 @@ full propagator, a local or non-local response, and a batch of fields in any
 batch shape the solver broadcasts, with n2, alpha and Isat shared or one per
 member, and the potential shared or broadcast over the batch.
 
-Classic RK4 (`method=Method.RK4`) runs there too, on the full dispersion
-operator, for the same lines, planes, volumes, potentials, losses, responses
-and batches. `CNLSE` and `CNLSE_1d` run there as well, split or RK4, each pair
-of components as two members, the potential shared by every pair or one per
-pair: a `CNLSE` split step on each component's separable propagator, the rest on
-full ones.
+Classic RK4 (`method=Method.RK4`) runs there too, for the same lines, planes,
+volumes, potentials, losses, responses and batches, on the full dispersion
+operator or on a term per axis (below). `CNLSE` and `CNLSE_1d` run there as
+well, split or RK4, each pair of components as two members, the potential shared
+by every pair or one per pair: a `CNLSE` split step on each component's separable
+propagator, the rest on full ones.
+
+A local RK4 run of a plane of powers of two from 32 to 4096 a side, whatever its
+split step takes, on an operator that is a sum of a term per axis (one the solver
+built, with no cross term), may step in four passes of one axis, the columns and
+the lines in turn, each ending a stage and opening the next. The tuner times them against the full
+operator at the first such run, once per grid for a lone plane and once for a
+batch, and takes them where they are 5% faster. That timing takes 0.8 s at
+1024x1024, 2.3 s at 2048x2048 and 8 s at 4096x4096 on an M3 Max. Any other RK4
+run, a pair's or a non-local one's among them, keeps the full operator.
 
 A plane of powers of two from 32 to 4096 a side, on the separable propagator,
 runs each linear sub-step as two passes in place, the columns then the lines,

@@ -33,6 +33,8 @@ NY, NX = 32, 64
 NZ = 8
 # What the fake measurement chooses: a candidate, not the default.
 FAKE_BEST = metal_tuning.Setting(16)
+# A setting with fused columns, which RK4's passes of one axis run on.
+FUSED = metal_tuning.Setting(16, 4)
 # Grids run in turn, as a sweep over three resolutions would.
 TURNS = ((32, 64), (64, 64), (64, 32))
 ROUNDS = 3
@@ -476,3 +478,168 @@ def test_an_mlx_product_that_fails_times_as_infinite(monkeypatch):
     assert seconds == math.inf
     chosen = metal_tuning.hankel_product(RADIAL_NODES, RADIAL_ROWS, non_local=False)
     assert chosen is metal_tuning.Product.NATIVE
+
+
+@pytest.fixture
+def rk4_times(monkeypatch):
+    """Time RK4 on each column count as ``seconds`` says, else 1 s; yield the calls.
+
+    Fill ``rk4_times.seconds``, by fused columns, before the first call. The split
+    step's setting is pinned to ``FUSED``.
+    """
+    timed = []
+
+    def time_rk4(grid, planes, candidate):
+        timed.append((grid, planes, candidate))
+        return time_rk4.seconds.get(candidate.fused_columns, 1.0)
+
+    time_rk4.seconds = {}
+    time_rk4.timed = timed
+    monkeypatch.setattr(metal_tuning, "_time_rk4", time_rk4)
+    monkeypatch.setattr(metal_tuning, "setting", lambda grid, batch: FUSED)
+    return time_rk4
+
+
+def rk4_passes() -> int:
+    """Return the timings one RK4 race of the plane takes."""
+    candidates = 1 + len(metal_tuning._fused_columns((NY, NX)))
+    return metal_tuning.TUNE_PASSES * candidates
+
+
+WHOLE = FUSED._replace(fused_columns=0)
+
+
+@pytest.mark.parametrize(
+    ("seconds", "columns"),
+    [
+        ({2: 0.5}, 2),
+        ({2: 0.6, 8: 0.5}, 8),
+        ({1: 1 - metal_tuning.NATIVE_MARGIN}, 1),
+        ({1: 0.97}, 0),
+        ({}, 0),
+        (dict.fromkeys(metal_tuning.FUSED_COLUMNS, math.inf), 0),
+    ],
+    ids=["faster", "fastest", "by-the-margin", "within-the-margin", "tie", "failed"],
+)
+def test_rk4_takes_its_fastest_columns_timed_once(rk4_times, seconds, columns):
+    """Each candidate is timed each pass, then the entry is obeyed."""
+    rk4_times.seconds.update(seconds)
+    chosen = WHOLE._replace(fused_columns=columns)
+    assert metal_tuning.rk4_setting((NY, NX)) == chosen
+    metal_tuning._SETTLED.clear()  # as a new process
+    assert metal_tuning.rk4_setting((NY, NX)) == chosen
+    assert len(rk4_times.timed) == rk4_passes()
+    assert [entry["fused_columns"] for entry in entries().values()] == [columns]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda entry: entry.update(
+            timestamp=(datetime.now() - STALE).isoformat(timespec="seconds")
+        ),
+        lambda entry: entry.update(fused_columns=3),
+        lambda entry: entry.update(fused_columns=True),
+        lambda entry: entry.pop("fused_columns"),
+    ],
+    ids=["stale", "unknown-columns", "not-an-int", "missing"],
+)
+def test_an_unusable_rk4_entry_is_measured_again(rk4_times, change):
+    """A stale or malformed entry is not used: all are timed anew, and one kept."""
+    rk4_times.seconds[2] = 0.5
+    metal_tuning.rk4_setting((NY, NX))
+    rewrite_entries(change)
+    assert metal_tuning.rk4_setting((NY, NX)).fused_columns == 2
+    assert len(rk4_times.timed) == 2 * rk4_passes()
+    assert [entry["fused_columns"] for entry in entries().values()] == [2]
+
+
+def test_rk4_on_a_batch_of_planes_is_measured_as_its_own(rk4_times):
+    """Every batch shares one entry beside the lone plane's, as the settings do."""
+    for batch in (1, 2, 4):
+        metal_tuning.rk4_setting((NY, NX), batch)
+    planes = [timed[1] for timed in rk4_times.timed]
+    passes = rk4_passes()
+    assert planes == [1] * passes + [metal_tuning.BATCHED_PLANES] * passes
+    assert len(entries()) == 2
+
+
+def test_an_rk4_entry_stands_beside_the_split_steps(monkeypatch):
+    """The two counts of one grid have a key each: neither replaces the other."""
+    monkeypatch.setattr(
+        metal_tuning, "_time_candidate", lambda grid, planes, c: fake_seconds(c, FUSED)
+    )
+    monkeypatch.setattr(
+        metal_tuning,
+        "_time_rk4",
+        lambda grid, planes, c: 0.5 if c.fused_columns == 2 else 1.0,
+    )
+    split = metal_tuning.setting((NY, NX))
+    rk4 = metal_tuning.rk4_setting((NY, NX))
+    metal_tuning._SETTLED.clear()  # as a new process
+    assert metal_tuning.setting((NY, NX)) == split
+    assert metal_tuning.rk4_setting((NY, NX)) == rk4
+    assert rk4.fused_columns == 2 != split.fused_columns
+    assert len(entries()) == 2
+
+
+def test_a_grid_without_fused_columns_times_no_rk4(rk4_times):
+    """A volume takes none: the full operator, nothing timed or cached."""
+    assert metal_tuning.rk4_setting((NY, NX, NZ)) == WHOLE
+    assert rk4_times.timed == []
+    assert not get_metal_tuning_cache_path().exists()
+
+
+def test_rk4_keeps_the_full_operator_while_another_process_tunes(rk4_times):
+    """The lock held elsewhere: nothing is timed or cached."""
+    lock = get_metal_tuning_cache_path().with_name(metal_tuning.LOCK_NAME)
+    lock.write_text("another-host 1 1")
+    assert metal_tuning.rk4_setting((NY, NX)) == WHOLE
+    assert rk4_times.timed == []
+    assert not get_metal_tuning_cache_path().exists()
+
+
+def test_rk4_keeps_the_full_operator_where_every_candidate_fails(rk4_times):
+    """Nothing is stored, and the next call measures again."""
+    columns = (0, *metal_tuning.FUSED_COLUMNS)
+    rk4_times.seconds.update(dict.fromkeys(columns, math.inf))
+    for _ in range(2):
+        assert metal_tuning.rk4_setting((NY, NX)) == WHOLE
+    assert len(rk4_times.timed) == 2 * rk4_passes()
+    assert not get_metal_tuning_cache_path().exists()
+
+
+def test_a_per_axis_context_is_made_of_rk4_s_setting_and_kept(monkeypatch):
+    """Its own context, beside the split step's on the same grid."""
+    monkeypatch.setattr(metal_tuning, "setting", lambda grid, batch: FUSED)
+    monkeypatch.setattr(metal_tuning, "rk4_setting", lambda grid, batch: WHOLE)
+    step = metal_tuning.tuned_step((NY, NX), per_axis=True)
+    assert step.fused_columns == 0
+    assert metal_tuning.tuned_step((NY, NX), per_axis=True) is step
+    split = metal_tuning.tuned_step((NY, NX))
+    assert split is not step
+    assert split.fused_columns == FUSED.fused_columns
+
+
+def test_a_grid_without_fused_columns_keeps_one_context(monkeypatch):
+    """Its RK4 runs share the split step's: the same setting, held once."""
+    monkeypatch.setattr(metal_tuning, "setting", lambda grid, batch: WHOLE)
+    split = metal_tuning.tuned_step((48, 40))
+    assert metal_tuning.tuned_step((48, 40), per_axis=True) is split
+
+
+@pytest.mark.parametrize("planes", [1, metal_tuning.BATCHED_PLANES])
+@pytest.mark.parametrize("candidate", [metal_tuning.Setting(8), FUSED])
+def test_both_rk4_operators_time_a_plane(candidate, planes):
+    """Each operator's steps run and take a finite time."""
+    seconds = metal_tuning._time_rk4((NY, NX), planes, candidate)
+    assert 0 < seconds < math.inf
+
+
+def test_an_rk4_candidate_whose_buffer_fails_times_as_infinite():
+    """A failed command buffer's time is not the step's: the candidate is inf."""
+    with failing_runs(1) as extension:
+        seconds = metal_tuning._time_rk4((NY, NX), 1, FUSED)
+        left = extension.failed_runs()  # the tuner's check took the failure
+    assert seconds == math.inf
+    assert left == ""

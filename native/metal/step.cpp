@@ -64,6 +64,11 @@ constexpr uint32_t SPECTRUM_HALVES = 2;
 constexpr int RK4_BUFFERS = 3;
 constexpr NS::UInteger RK4_FIRST_SLOT = 6;
 constexpr uint32_t RK4_STAGES = 4;
+// An RK4 pass of one axis (fused_axis.metal's rk4_pass) ends a stage and opens the next: pass 0 opens
+// the run's first, pass RK4_LAST ends its last. The same buffers, from buffer(RK4_PASS_SLOT) on.
+constexpr uint32_t RK4_LAST = RK4_STAGES + 1;
+constexpr uint32_t RK4_PASSES = RK4_LAST + 1;
+constexpr uint32_t RK4_PASS_SLOT = 23;
 // A coupled run: its pairs' members (g_x, omega_half), kernels.metal's float2 at
 // buffer(COUPLING_SLOT), and the second component's grid at GRID2_SLOT.
 constexpr size_t COUPLING_VALUES = 2;
@@ -91,12 +96,14 @@ constexpr NS::UInteger COMPLEX_V2_SLOT = 13;
 // on, and its MediumParams at MEDIUM_SLOT.
 constexpr NS::UInteger MEDIUM_FIRST_SLOT = 14;
 constexpr NS::UInteger MEDIUM_SLOT = 22;
-// A plane's fused passes, column_pass and line_pass (fused_axis.metal): their function constants,
-// buffers, and the lengths they transform.
+// A plane's passes of one axis, column_pass, line_pass, rk4_column and rk4_line (fused_axis.metal):
+// their function constants, buffers, and the lengths they transform.
 constexpr uint32_t AXIS_POINTS_CONSTANT = 6;
 constexpr uint32_t AXIS_COLUMNS_CONSTANT = 7;
 constexpr uint32_t LINE_LENGTHS_CONSTANT = 8;
 constexpr uint32_t LOSSLESS_CONSTANT = 9;
+constexpr uint32_t RK4_STAGE_CONSTANT = 10;
+constexpr uint32_t SPLIT_PASS = UINT32_MAX;  // AxisKey's stage of a pass that is not RK4's
 constexpr uint32_t AXIS_TWIDDLE_SLOT = 6;
 constexpr uint32_t AXIS_FACTOR_SLOT = 7;  // the rows, or the lines' factors; line_factors' columns
 constexpr uint32_t AXIS_OFFSETS_SLOT = 8;  // line_factors' alone
@@ -118,6 +125,9 @@ constexpr Macro SHADER_MACROS[] = {
     {"AXIS_COLUMNS_CONSTANT", AXIS_COLUMNS_CONSTANT},
     {"LINE_LENGTHS_CONSTANT", LINE_LENGTHS_CONSTANT},
     {"LOSSLESS_CONSTANT", LOSSLESS_CONSTANT},
+    {"RK4_STAGE_CONSTANT", RK4_STAGE_CONSTANT},
+    {"RK4_LAST", RK4_LAST},
+    {"RK4_PASS_SLOT", RK4_PASS_SLOT},
     {"AXIS_TWIDDLE_SLOT", AXIS_TWIDDLE_SLOT},
     {"AXIS_FACTOR_SLOT", AXIS_FACTOR_SLOT},
     {"AXIS_OFFSETS_SLOT", AXIS_OFFSETS_SLOT},
@@ -292,7 +302,8 @@ static std::mutex medium_mutex;
 static Interaction medium_interactions[INTERACTION_KERNELS][NONLOCAL_KINDS][POTENTIAL_KINDS];
 
 // What a fused pass' pipeline is specialised by: columns a column_pass' group, 0 for a line_pass,
-// whose potential, grid medium, losses and count are those of the lengths it takes.
+// whose potential, grid medium, losses and count are those of the lengths it takes. An RK4 pass has
+// the run's potential and medium on either axis, and its stage.
 struct AxisKey {
     uint32_t points;
     uint32_t columns;
@@ -300,11 +311,12 @@ struct AxisKey {
     bool medium;
     uint32_t lengths;
     bool lossless;
+    uint32_t stage = SPLIT_PASS;
     auto operator<=>(const AxisKey&) const = default;
 };
 
 // Each fused pass' pipeline and each length's twiddles, exp(-2 pi i k / n) for k < n, built by the
-// first run that takes them (ensure_fused) and kept until the process exits, as Shared's.
+// first run that takes them (ensure_fused, ensure_rk4_passes) and kept until the process exits, as Shared's.
 static std::mutex axis_mutex;
 static std::map<AxisKey, MTL::ComputePipelineState*> axis_pipelines;
 static std::map<uint32_t, MTL::Buffer*> axis_twiddles;
@@ -362,10 +374,12 @@ struct nlse_metal_step {
     int32_t filled_linear = 0;     // the sub-steps of that run: the kernels filled
     uint64_t previous_serial = 0;  // the last convolving run's
     // Columns a group of a fused step's column pass, 0 where the context keeps VkFFT's step; and the
-    // run's pipelines, a line pass' by its count of lengths, set by ensure_fused.
+    // run's pipelines, a line pass' by its count of lengths, set by ensure_fused, an RK4 pass' by the
+    // stage it ends, set by ensure_rk4_passes.
     uint32_t fused_columns = 0;
     MTL::ComputePipelineState* column_pass = nullptr;
     MTL::ComputePipelineState* line_pass[MAX_APPLICATIONS + 1] = {};
+    MTL::ComputePipelineState* rk4_pass[RK4_PASSES] = {};
     std::string error;
     Profile* profile = nullptr;  // set during nlse_metal_profile alone: each pass its own command buffer
     Interaction medium;  // the run's GRID_MEDIUM interaction, set by ensure_medium where it binds a medium
@@ -499,16 +513,25 @@ static MTL::ComputePipelineState* make_hankel_pipeline(MTL::Device* device, MTL:
     }
 }
 
-// Threads of a group of column_pass, or of line_pass (columns 0).
+// Threads of a group of columns, or of a line's (columns 0).
 static uint32_t axis_threads(uint32_t points, uint32_t columns) {
     const uint32_t held = points * std::max(columns, 1u);
     return held / (held > AXIS_MAX_POINTS ? AXIS_SPLIT_RADIX : AXIS_RADIX);
 }
 
-// column_pass or line_pass specialised by key: nullptr with error set where Metal makes none, or
-// one whose groups take fewer threads than the pass needs.
+// The kernel key specialises: the split step's or RK4's, of its columns or of its lines.
+static const char* axis_kernel(const AxisKey& key) {
+    if (key.stage == SPLIT_PASS) {
+        return key.columns > 0 ? "column_pass" : "line_pass";
+    } else {
+        return key.columns > 0 ? "rk4_column" : "rk4_line";
+    }
+}
+
+// axis_kernel specialised by key: nullptr with error set where Metal makes none, or one whose
+// groups take fewer threads than the pass needs.
 static MTL::ComputePipelineState* make_axis_pipeline(const Shared* made, const AxisKey& key, std::string& error) {
-    const char* name = key.columns > 0 ? "column_pass" : "line_pass";
+    const char* name = axis_kernel(key);
     const uint32_t threads = axis_threads(key.points, key.columns);
     const bool nonlocal = false;
     NS::Error* ns_error = nullptr;
@@ -520,6 +543,7 @@ static MTL::ComputePipelineState* make_axis_pipeline(const Shared* made, const A
     values->setConstantValue(&key.columns, MTL::DataTypeUInt, AXIS_COLUMNS_CONSTANT);
     values->setConstantValue(&key.lengths, MTL::DataTypeUInt, LINE_LENGTHS_CONSTANT);
     values->setConstantValue(&key.lossless, MTL::DataTypeBool, LOSSLESS_CONSTANT);
+    values->setConstantValue(&key.stage, MTL::DataTypeUInt, RK4_STAGE_CONSTANT);
     MTL::Function* function =
         made->library->newFunction(NS::String::string(name, NS::UTF8StringEncoding), values, &ns_error);
     values->release();
@@ -1637,7 +1661,42 @@ static bool lines_interact(const nlse_metal_step* s, const nlse_metal_run_params
 
 static MTL::Buffer* axis_table(uint32_t points) {
     std::lock_guard<std::mutex> guard(axis_mutex);
-    return axis_twiddles.at(points);  // ensure_fused made it
+    return axis_twiddles.at(points);  // ensure_fused or ensure_rk4_passes made it
+}
+
+// Whether the RK4 pass that ends stage transforms columns: stages 1 and 3 end on them, 0, 2, 4 and
+// RK4_LAST on lines.
+static bool rk4_on_columns(uint32_t stage) { return stage == 1 || stage == 3; }
+
+// The RK4 pass that ends stage and opens the next, every member's.
+static void encode_rk4_pass(nlse_metal_step* s, MTL::ComputeCommandEncoder*& enc, const nlse_metal_run_params& p,
+                            uint32_t stage) {
+    const bool on_columns = rk4_on_columns(stage);
+    const uint32_t points = on_columns ? s->ny : s->nx;
+    const uint32_t width = on_columns ? s->fused_columns : 1;
+    const uint32_t groups = on_columns ? s->nx / width : s->ny;
+    const int factors = on_columns ? NLSE_METAL_LINEAR_ROWS : NLSE_METAL_LINEAR_COLUMNS;
+    const uint32_t size = member_points(s);
+    const AxisParams params{s->ny, s->nx, 1u, 1.0f};  // the factors carry 1 / points
+    const NlParams step{{(float)p.rk4_dz, 0.0f},
+                        1u,
+                        size,
+                        map_stride(s, p, NLSE_METAL_MAP_POTENTIAL, size),
+                        inner_points(s),
+                        padded_row(s),
+                        0u};
+    enc->setComputePipelineState(s->rk4_pass[stage]);
+    bind_interaction(s, enc, p);
+    enc->setBytes(&step, sizeof step, 2);
+    for (int b = 0; b < RK4_BUFFERS; ++b) {
+        enc->setBuffer(s->rk4[b], 0, RK4_PASS_SLOT + b);
+    }
+    enc->setBuffer(axis_table(points), 0, AXIS_TWIDDLE_SLOT);
+    enc->setBuffer(linear_buffer(s, p, factors, 0), 0, AXIS_FACTOR_SLOT);
+    enc->setBytes(&params, sizeof params, AXIS_PARAMS_SLOT);
+    enc->setThreadgroupMemoryLength(std::min(points * width, AXIS_MAX_POINTS) * COMPLEX64_BYTES, 0);
+    enc->dispatchThreadgroups(MTL::Size(groups, s->batch, 1), MTL::Size(axis_threads(points, width), 1, 1));
+    pass_end(s, enc, on_columns ? NLSE_METAL_PASS_COLUMNS : NLSE_METAL_PASS_LINES);
 }
 
 // Sub-step j's column pass, every member's: A += IFFTy((R - 1) FFTy A).
@@ -1895,6 +1954,36 @@ static std::string refusal(const nlse_metal_step* s, const nlse_metal_run_params
     }
 }
 
+// Why p cannot take the AXES propagator it names, or "" where it can or names another.
+static std::string axes_refusal(const nlse_metal_step* s, const nlse_metal_run_params& p) {
+    if (p.propagator != NLSE_METAL_PROPAGATOR_AXES) {
+        return std::string();
+    } else if (p.method != NLSE_METAL_METHOD_RK4) {
+        return "the AXES propagator is RK4's alone";
+    } else if (s->fused_columns == 0) {
+        return "the AXES propagator takes a context of fused columns";
+    } else if (p.coupled == 1 || p.nonlocal_response == 1) {
+        return "the AXES propagator takes a local run of members alone";
+    } else {
+        return std::string();
+    }
+}
+
+// Whether p binds no buffer, and s has none, for a part of sub-step j's propagator.
+static bool propagator_missing(const nlse_metal_step* s, const nlse_metal_run_params& p, int j) {
+    const bool no_rows = linear_buffer(s, p, NLSE_METAL_LINEAR_ROWS, j) == nullptr;
+    const bool no_columns = linear_buffer(s, p, NLSE_METAL_LINEAR_COLUMNS, j) == nullptr;
+    switch (p.propagator) {
+        case NLSE_METAL_PROPAGATOR_GRID:
+            return linear_buffer(s, p, NLSE_METAL_LINEAR_GRID, j) == nullptr ||
+                   (p.coupled == 1 && linear_buffer(s, p, NLSE_METAL_LINEAR_GRID2, j) == nullptr);
+        case NLSE_METAL_PROPAGATOR_AXES:
+            return no_rows || no_columns;
+        default:  // SEPARABLE: params_refusal has refused any other kind
+            return no_rows || no_columns || linear_buffer(s, p, NLSE_METAL_LINEAR_OFFSETS, j) == nullptr;
+    }
+}
+
 // Why params cannot run on any field of s, or "" where they can.
 static std::string params_refusal(const nlse_metal_step* s, const nlse_metal_run_params& p) {
     if (p.n_steps < 0) {
@@ -1904,16 +1993,16 @@ static std::string params_refusal(const nlse_metal_step* s, const nlse_metal_run
                std::to_string(p.n_linear);
     } else if (p.potential < 0 || p.potential >= POTENTIAL_KINDS) {
         return "potential kind must be 0 to 2, got " + std::to_string(p.potential);
-    } else if (p.propagator != NLSE_METAL_PROPAGATOR_SEPARABLE && p.propagator != NLSE_METAL_PROPAGATOR_GRID) {
-        return "propagator kind must be 0 or 1, got " + std::to_string(p.propagator);
+    } else if (p.propagator < NLSE_METAL_PROPAGATOR_SEPARABLE || p.propagator > NLSE_METAL_PROPAGATOR_AXES) {
+        return "propagator kind must be 0 to 2, got " + std::to_string(p.propagator);
     } else if (p.nonlocal_response != 0 && p.nonlocal_response != 1) {
         return "nonlocal_response must be 0 or 1, got " + std::to_string(p.nonlocal_response);
     } else if (p.nonlocal_response == 1 && s->response == nullptr) {
         return "the non-local response was never requested (nlse_metal_response)";
     } else if (p.method != NLSE_METAL_METHOD_SPLIT && p.method != NLSE_METAL_METHOD_RK4) {
         return "method must be 0 or 1, got " + std::to_string(p.method);
-    } else if (p.method == NLSE_METAL_METHOD_RK4 && p.propagator != NLSE_METAL_PROPAGATOR_GRID) {
-        return "RK4 takes the GRID propagator";
+    } else if (p.method == NLSE_METAL_METHOD_RK4 && p.propagator == NLSE_METAL_PROPAGATOR_SEPARABLE) {
+        return "RK4 takes the GRID or the AXES propagator";
     } else if (p.coupled != 0 && p.coupled != 1) {
         return "coupled must be 0 or 1, got " + std::to_string(p.coupled);
     } else if (p.coupled == 1 && s->batch % PAIR != 0) {
@@ -1945,6 +2034,8 @@ static std::string params_refusal(const nlse_metal_step* s, const nlse_metal_run
         return "a radial line's run takes the GRID propagator, uncoupled";
     } else if (!s->hankel && (p.hankel_matrix != nullptr || p.hankel_scale != nullptr)) {
         return "a Hankel matrix binds to a radial line's context alone (nlse_metal_create_hankel)";
+    } else if (const std::string axes = axes_refusal(s, p); !axes.empty()) {
+        return axes;
     } else if (const std::string maps = map_refusal(s, p); !maps.empty()) {
         return maps;
     } else {
@@ -1952,14 +2043,7 @@ static std::string params_refusal(const nlse_metal_step* s, const nlse_metal_run
         bool finite = std::isfinite(p.open) && std::isfinite(p.close) && std::isfinite(p.grid_scale) &&
                       (p.method != NLSE_METAL_METHOD_RK4 || std::isfinite(p.rk4_dz));
         for (int j = 0; j < p.n_linear; ++j) {
-            const bool grid = p.propagator == NLSE_METAL_PROPAGATOR_GRID;
-            const bool missing =
-                grid ? linear_buffer(s, p, NLSE_METAL_LINEAR_GRID, j) == nullptr ||
-                           (p.coupled == 1 && linear_buffer(s, p, NLSE_METAL_LINEAR_GRID2, j) == nullptr)
-                     : linear_buffer(s, p, NLSE_METAL_LINEAR_ROWS, j) == nullptr ||
-                           linear_buffer(s, p, NLSE_METAL_LINEAR_COLUMNS, j) == nullptr ||
-                           linear_buffer(s, p, NLSE_METAL_LINEAR_OFFSETS, j) == nullptr;
-            if (p.n_steps > 0 && missing) {
+            if (p.n_steps > 0 && propagator_missing(s, p, j)) {
                 return "sub-step " + std::to_string(j) + "'s propagator was never requested";
             } else {
                 finite = finite && std::isfinite(p.before[j]) && std::isfinite(p.after[j]);
@@ -2124,10 +2208,26 @@ static int ready_convolution(nlse_metal_step* s, const nlse_metal_run_params& p)
     }
 }
 
+// p's RK4 steps on the AXES propagator: 4 n_steps + 1 passes of one axis, a stage's end and the next
+// one's opening in each.
+static void encode_rk4_passes(nlse_metal_step* s, MTL::ComputeCommandEncoder*& enc, const nlse_metal_run_params& p) {
+    encode_rk4_pass(s, enc, p, 0);
+    for (int i = 0; i < p.n_steps; ++i) {
+        for (uint32_t stage = 1; stage < RK4_STAGES; ++stage) {
+            encode_rk4_pass(s, enc, p, stage);
+        }
+        encode_rk4_pass(s, enc, p, i + 1 < p.n_steps ? RK4_STAGES : RK4_LAST);
+    }
+}
+
 static int encode_rk4(nlse_metal_step* s, MTL::ComputeCommandEncoder*& enc, const nlse_metal_run_params& p) {
     int status = 0;
-    for (int i = 0; i < p.n_steps && status == 0; ++i) {
-        status = encode_rk4_step(s, enc, p, i == 0);
+    if (p.propagator == NLSE_METAL_PROPAGATOR_AXES && p.n_steps > 0) {
+        encode_rk4_passes(s, enc, p);
+    } else {
+        for (int i = 0; i < p.n_steps && status == 0; ++i) {
+            status = encode_rk4_step(s, enc, p, i == 0);
+        }
     }
     return status;
 }
@@ -2232,6 +2332,35 @@ static int ensure_fused(nlse_metal_step* s, const nlse_metal_run_params& p) {
     }
 }
 
+// Sets s->rk4_pass to the pipelines of p's passes, and makes both axes' twiddles: 0, or 1 with
+// s->error set.
+static int ensure_rk4_passes(nlse_metal_step* s, const nlse_metal_run_params& p) {
+    std::lock_guard<std::mutex> guard(axis_mutex);
+    if (!ensure_twiddles(s, s->ny) || !ensure_twiddles(s, s->nx)) {
+        s->error = "RK4: buffer allocation failed for the twiddles";
+        return 1;
+    } else {
+        for (uint32_t stage = 0; stage < RK4_PASSES; ++stage) {
+            const bool on_columns = rk4_on_columns(stage);
+            s->rk4_pass[stage] = axis_pipeline(s, AxisKey{on_columns ? s->ny : s->nx, on_columns ? s->fused_columns : 0,
+                                                          p.potential, medium_bound(p), 0, true, stage});
+            if (s->rk4_pass[stage] == nullptr) {
+                return 1;
+            }
+        }
+        return 0;
+    }
+}
+
+// What p's RK4 steps read beyond their propagator: 0, or 1 with s->error set.
+static int ensure_rk4_program(nlse_metal_step* s, const nlse_metal_run_params& p) {
+    if (ensure_rk4(s) != 0) {
+        return 1;
+    } else {
+        return p.propagator == NLSE_METAL_PROPAGATOR_AXES ? ensure_rk4_passes(s, p) : 0;
+    }
+}
+
 // p's steps where its line passes interact: every length but the run's opening ones in a line pass.
 static int encode_fused_steps(nlse_metal_step* s, MTL::ComputeCommandEncoder*& enc, const nlse_metal_run_params& p) {
     Pending pending;
@@ -2270,7 +2399,7 @@ static int ensure_program(nlse_metal_step* s, const nlse_metal_run_params& p) {
     } else if (p.n_steps == 0) {
         return 0;
     } else if (p.method == NLSE_METAL_METHOD_RK4) {
-        return ensure_rk4(s);
+        return ensure_rk4_program(s, p);
     } else {
         return fuses(s, p) ? ensure_fused(s, p) : ready_convolution(s, p);
     }
@@ -2313,7 +2442,7 @@ extern "C" int nlse_metal_prepare(nlse_metal_step* s, const nlse_metal_run_param
             } else if (medium_bound(*p) && ensure_medium(s, *p) != 0) {
                 return 1;  // built here, not in the caller's encode
             } else if (p->method == NLSE_METAL_METHOD_RK4 && p->n_steps > 0) {
-                return ensure_rk4(s);
+                return ensure_rk4_program(s, *p);
             } else if (p->n_steps > 0 && fuses(s, *p)) {
                 return ensure_fused(s, *p);
             } else if (p->n_steps > 0 && convolves(s, *p) && refills(s, *p)) {

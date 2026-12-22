@@ -1,7 +1,8 @@
 // The linear step of a plane in two passes, each real space to real space in place: columns
 // A += IFFTy((R - 1) FFTy A), then lines A += IFFTx((C - 1) FFTx A), whose last add takes the
 // pending nonlinear lengths too. (1 + (R - 1)) (1 + (C - 1)) = R C, the whole propagator.
-// CMakeLists.txt inlines this file at the end of kernels.metal.
+// RK4 runs in passes of the same transforms (rk4_pass). CMakeLists.txt inlines this file at the end of
+// kernels.metal.
 //
 // A thread holds E points, slot m of thread j point j + m AXIS_POINTS / E: both transforms are
 // Stockham's, a first radix of 2 to E then E again to the axis' points, exchanging points through
@@ -15,6 +16,7 @@
 constant uint AXIS_POINTS [[function_constant(AXIS_POINTS_CONSTANT)]];   // the axis' points, a power of two
 constant uint AXIS_COLUMNS [[function_constant(AXIS_COLUMNS_CONSTANT)]];  // columns a group transforms, column_pass'
 constant uint LINE_LENGTHS [[function_constant(LINE_LENGTHS_CONSTANT)]];  // nonlinear lengths line_pass takes
+constant uint RK4_STAGE [[function_constant(RK4_STAGE_CONSTANT)]];  // the stage an RK4 pass ends (rk4_pass)
 constant bool AXIS_SPLIT = AXIS_POINTS * AXIS_COLUMNS > AXIS_WHOLE_POINTS;
 
 struct AxisParams {
@@ -308,4 +310,203 @@ kernel void line_pass(device float2* field [[buffer(0)]],
         }
         line[i] = interact(a[m], x[m], nl, v_re, v_im, medium);
     }
+}
+
+// Classic RK4 of dA/dz = IFFTy(R FFTy A) + IFFTx(C FFTx A) + N(A) in passes of one axis each, the scheme of
+// kernels/shared_source/fused_axis.h's rk4_pass. A pass ends stage RK4_STAGE with its axis' term L,
+// k = open + L x, and opens the next with open = N(x) + L x. 0 only opens a run's first stage, RK4_LAST
+// only ends its last: lines 0, then a step's columns 1, lines 2, columns 3, and lines 4 or RK4_LAST.
+
+// A member's grids: the step's field, the stage's argument, the slopes' sum and the open slope.
+struct Rk4Fields {
+    device float2* field;
+    device float2* argument;
+    device float2* sum;
+    device float2* open;
+};
+
+// What N reads of a member: nullptr for a map the run does not bind.
+struct Rk4Medium {
+    device const float* real_v;
+    device const float2* complex_v;
+    packed_float3 row;  // the member's alpha, g and inv_isat, read once, ahead of the stores
+    device const float* alpha;
+    device const float* g;
+    device const float* inv_isat;
+    constant MediumParams* params;
+    uint member;
+    uint v_first;  // the member's first point in the potential
+};
+
+// Thread j of line c of width lines a group: its slot m of E is the member's point
+// first + (j + m AXIS_POINTS / E) step.
+struct AxisPlace {
+    uint j;
+    uint c;
+    uint width;
+    uint first;
+    uint step;
+};
+
+template <int E> inline uint slot_point(thread const AxisPlace& at, int m) {
+    return at.first + (at.j + m * (AXIS_POINTS / E)) * at.step;
+}
+
+// x <- IFFT(factors FFT x) of a thread's slots, the factors carrying 1 / AXIS_POINTS.
+template <int E>
+inline void axis_term(Slots x, thread const AxisPlace& at, constant float2* table, constant float2* factors,
+                      threadgroup float2* shared) {
+    axis_fft<E, FFT_FORWARD>(x, at.j, at.c, at.width, table, shared);
+    UNROLL for (int m = 0; m < E; ++m) { x[m] = cmul(x[m], factors[at.j + m * (AXIS_POINTS / E)]); }
+    axis_fft<E, FFT_INVERSE>(x, at.j, at.c, at.width, table, shared);
+}
+
+// N(x) at a member's point, on x's own intensity.
+inline float2 medium_slope(float2 x, thread const Rk4Medium& medium, uint point) {
+    float v_re = 0.0f;
+    float v_im = 0.0f;
+    if (REAL_V) {
+        v_re = medium.real_v[medium.v_first + point];
+    } else if (COMPLEX_V) {
+        v_re = medium.complex_v[medium.v_first + point].x;
+        v_im = medium.complex_v[medium.v_first + point].y;
+    }
+    packed_float3 row = medium.row;
+    if (GRID_MEDIUM) {
+        row = medium_row(row, medium.alpha, medium.g, medium.inv_isat, *medium.params, 0u, medium.member, point);
+    }
+    return kerr_slope(x, x.x * x.x + x.y * x.y, v_re, v_im, row);
+}
+
+// The argument of the stage the pass ends, or of the first: stage 2's from the sum, the first slope then.
+inline float2 stage_argument(thread const Rk4Fields& f, uint i, float h) {
+    if (RK4_STAGE < 2u) {
+        return f.field[i];
+    } else if (RK4_STAGE == 2u) {
+        return f.field[i] + (0.5f * h) * f.sum[i];
+    } else {
+        return f.argument[i];
+    }
+}
+
+// Takes the ended stage's slope k into the sum or the field: returns the next stage's argument.
+inline float2 end_stage(thread const Rk4Fields& f, uint i, float2 k, float h) {
+    const float2 a = f.field[i];
+    float2 next;
+    switch (RK4_STAGE) {
+        case 1u:
+            f.sum[i] = k;
+            next = a + (0.5f * h) * k;
+            break;
+        case 2u:
+            f.sum[i] += 2.0f * k;
+            next = a + (0.5f * h) * k;
+            f.argument[i] = next;
+            break;
+        case 3u:  // the field takes three slopes, stage 4 its own
+            f.field[i] = a + (h / 6.0f) * (f.sum[i] + 2.0f * k);
+            next = a + h * k;
+            f.argument[i] = next;
+            break;
+        default:  // stage 4's, the step's result: the next step's first argument
+            next = a + (h / 6.0f) * k;
+            f.field[i] = next;
+            break;
+    }
+    return next;
+}
+
+// An RK4 pass on E points a thread.
+template <int E>
+inline void rk4_pass(thread const Rk4Fields& f, thread const Rk4Medium& medium, thread const AxisPlace& at, float h,
+                     constant float2* table, constant float2* factors, threadgroup float2* shared) {
+    float2 x[E], slope[E];
+    UNROLL for (int m = 0; m < E; ++m) { x[m] = stage_argument(f, slot_point<E>(at, m), h); }
+    if (RK4_STAGE > 0u) {
+        axis_term<E>(x, at, table, factors, shared);
+        UNROLL for (int m = 0; m < E; ++m) {
+            const uint i = slot_point<E>(at, m);
+            x[m] = end_stage(f, i, f.open[i] + x[m], h);
+        }
+    }
+    if (RK4_STAGE != RK4_LAST) {
+        UNROLL for (int m = 0; m < E; ++m) { slope[m] = medium_slope(x[m], medium, slot_point<E>(at, m)); }
+        axis_term<E>(x, at, table, factors, shared);
+        UNROLL for (int m = 0; m < E; ++m) { f.open[slot_point<E>(at, m)] = slope[m] + x[m]; }
+    }
+}
+
+// Stages 1 and 3, of AXIS_COLUMNS columns a group: group.x counts them, group.y the members.
+kernel void rk4_column(device float2* field [[buffer(0)]],
+                       device const float* real_v [[buffer(1), function_constant(REAL_V)]],
+                       constant NlParams& nl [[buffer(2)]],
+                       device const float2* complex_v [[buffer(3), function_constant(COMPLEX_V)]],
+                       device const packed_float3* members [[buffer(4)]],
+                       constant float2* table [[buffer(AXIS_TWIDDLE_SLOT)]],
+                       constant float2* rows [[buffer(AXIS_FACTOR_SLOT)]],
+                       constant AxisParams& p [[buffer(AXIS_PARAMS_SLOT)]],
+                       device const float* alpha_map [[buffer(MEDIUM_FIRST_SLOT), function_constant(GRID_MEDIUM)]],
+                       device const float* g_map [[buffer(MEDIUM_FIRST_SLOT + 1), function_constant(GRID_MEDIUM)]],
+                       device const float* isat_map [[buffer(MEDIUM_FIRST_SLOT + 2), function_constant(GRID_MEDIUM)]],
+                       constant MediumParams& mp [[buffer(MEDIUM_SLOT), function_constant(GRID_MEDIUM)]],
+                       device float2* argument [[buffer(RK4_PASS_SLOT)]],
+                       device float2* sum [[buffer(RK4_PASS_SLOT + 1)]],
+                       device float2* open [[buffer(RK4_PASS_SLOT + 2)]],
+                       threadgroup float2* shared [[threadgroup(0)]],
+                       uint thread_index [[thread_index_in_threadgroup]],
+                       uint2 group [[threadgroup_position_in_grid]]) {
+    const uint c = thread_index % AXIS_COLUMNS;
+    const AxisPlace at{thread_index / AXIS_COLUMNS, c, AXIS_COLUMNS, group.x * AXIS_COLUMNS + c, p.nx};
+    const uint size = p.ny * p.nx, start = group.y * size;
+    const Rk4Fields f{field + start, argument + start, sum + start, open + start};
+    // a map the run does not bind is an argument the pipeline does not have: never read
+    const Rk4Medium medium{REAL_V ? real_v : nullptr,
+                           COMPLEX_V ? complex_v : nullptr,
+                           members[group.y],
+                           GRID_MEDIUM ? alpha_map : nullptr,
+                           GRID_MEDIUM ? g_map : nullptr,
+                           GRID_MEDIUM ? isat_map : nullptr,
+                           GRID_MEDIUM ? &mp : nullptr,
+                           group.y,
+                           group.y * nl.v_stride};
+    if (AXIS_SPLIT) {
+        rk4_pass<AXIS_SPLIT_RADIX>(f, medium, at, nl.dz[0], table, rows, shared);
+    } else {
+        rk4_pass<AXIS_RADIX>(f, medium, at, nl.dz[0], table, rows, shared);
+    }
+}
+
+// Stages 0, 2, 4 and RK4_LAST, of one line a group: group.x is the line, group.y the member.
+kernel void rk4_line(device float2* field [[buffer(0)]],
+                     device const float* real_v [[buffer(1), function_constant(REAL_V)]],
+                     constant NlParams& nl [[buffer(2)]],
+                     device const float2* complex_v [[buffer(3), function_constant(COMPLEX_V)]],
+                     device const packed_float3* members [[buffer(4)]],
+                     constant float2* table [[buffer(AXIS_TWIDDLE_SLOT)]],
+                     constant float2* columns [[buffer(AXIS_FACTOR_SLOT)]],
+                     constant AxisParams& p [[buffer(AXIS_PARAMS_SLOT)]],
+                     device const float* alpha_map [[buffer(MEDIUM_FIRST_SLOT), function_constant(GRID_MEDIUM)]],
+                     device const float* g_map [[buffer(MEDIUM_FIRST_SLOT + 1), function_constant(GRID_MEDIUM)]],
+                     device const float* isat_map [[buffer(MEDIUM_FIRST_SLOT + 2), function_constant(GRID_MEDIUM)]],
+                     constant MediumParams& mp [[buffer(MEDIUM_SLOT), function_constant(GRID_MEDIUM)]],
+                     device float2* argument [[buffer(RK4_PASS_SLOT)]],
+                     device float2* sum [[buffer(RK4_PASS_SLOT + 1)]],
+                     device float2* open [[buffer(RK4_PASS_SLOT + 2)]],
+                     threadgroup float2* shared [[threadgroup(0)]],
+                     uint j [[thread_index_in_threadgroup]],
+                     uint2 group [[threadgroup_position_in_grid]]) {
+    const AxisPlace at{j, 0u, 1u, group.x * p.nx, 1u};
+    const uint size = p.ny * p.nx, start = group.y * size;
+    const Rk4Fields f{field + start, argument + start, sum + start, open + start};
+    // a map the run does not bind is an argument the pipeline does not have: never read
+    const Rk4Medium medium{REAL_V ? real_v : nullptr,
+                           COMPLEX_V ? complex_v : nullptr,
+                           members[group.y],
+                           GRID_MEDIUM ? alpha_map : nullptr,
+                           GRID_MEDIUM ? g_map : nullptr,
+                           GRID_MEDIUM ? isat_map : nullptr,
+                           GRID_MEDIUM ? &mp : nullptr,
+                           group.y,
+                           group.y * nl.v_stride};
+    rk4_pass<AXIS_RADIX>(f, medium, at, nl.dz[0], table, columns, shared);
 }

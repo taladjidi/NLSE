@@ -18,6 +18,7 @@ from .backend import (
     Backend,
     DeviceError,
     Drive,
+    LinearStep,
     Method,
     Segment,
     profile_extent,
@@ -235,7 +236,9 @@ class MLXBackend(Backend):
         potential shared or broadcast over the batch (n2, alpha, Isat and a
         pair's coupled terms also per grid point), a propagator in factors
         (2D) or of the grid's shape, split steps or RK4's (on the dispersion
-        operator, the field as wide as the batch, local or not), a coupled
+        operator, or its term per axis where the tuner found that faster,
+        ``metal_tuning.rk4_setting``, the field as wide as the batch, local or
+        not), a coupled
         pair's too (on the two components' propagators, each potential shared
         or one per pair): anything else returns None and steps on MLX.
         So does a native failure, after a warning, once a process. A driven
@@ -264,6 +267,7 @@ class MLXBackend(Backend):
             return None
         else:
             from .. import _native
+            from ..kernels import metal_step
             from . import metal_tuning
         grid = tuple(segment.field.shape[-segment.transform_axes :])
         context = (1, *grid) if len(grid) == 1 else grid  # a line is a 1 x nx context
@@ -279,7 +283,14 @@ class MLXBackend(Backend):
                 is not metal_tuning.Product.NATIVE
             ):
                 return None
-            step = metal_tuning.tuned_step(context, rows, hankel=hankel)
+            per_axis = native[0].propagator == metal_step.PROPAGATOR_AXES
+            step = metal_tuning.tuned_step(
+                context, rows, hankel=hankel, per_axis=per_axis
+            )
+            if per_axis and step.fused_columns == 0:  # the full operator is faster
+                native = _native_params(segment, per_axis=False)
+                if native is None:
+                    return None
             stepper = MetalStepper(step, extension, segment, native)
             metal_tuning.trim_contexts()  # the fill may have made buffers
             return stepper
@@ -322,7 +333,7 @@ class MetalStepper:
         step (metal_step.MetalStep): The grid's context.
         extension (ModuleType): ``_nlse_mlx``, from ``_native.load_mlx_extension``.
         segment (Segment): The segment opened.
-        native (tuple): ``_native_params(segment)``.
+        native (tuple): ``_native_params(segment)``, of the operator chosen for ``step``.
 
     Raises:
         RuntimeError: If the library refuses the fill.
@@ -412,7 +423,9 @@ class MetalStepper:
 
         key = (segment.delta_z, segment.merged)
         if key not in self._runs:
-            native = _native_params(segment)
+            # the operator chosen at open, a tuner's choice, holds for every step size
+            per_axis = self._kinds.propagator == metal_step.PROPAGATOR_AXES
+            native = _native_params(segment, per_axis=per_axis)
             if native is None:
                 self._params = None
                 return
@@ -552,6 +565,10 @@ def _bindings(linear: tuple, params: Any, coupled: bool, shape: tuple) -> list:
             bindings.append((metal_step.LINEAR_ROWS, j, rows * scale))
             bindings.append((metal_step.LINEAR_COLUMNS, j, columns))
             bindings.append((metal_step.LINEAR_OFFSETS, j, offsets * scale))
+        elif params.propagator == metal_step.PROPAGATOR_AXES:
+            rows, columns = sub.increments()  # they carry 1/n
+            bindings.append((metal_step.LINEAR_ROWS, j, mx.array(rows)))
+            bindings.append((metal_step.LINEAR_COLUMNS, j, mx.array(columns)))
         elif coupled:  # the pair's two, (2, *grid)
             both = mx.array(sub.propagator)
             bindings.append((metal_step.LINEAR_GRID, j, both[0].reshape(shape)))
@@ -563,11 +580,15 @@ def _bindings(linear: tuple, params: Any, coupled: bool, shape: tuple) -> list:
     return [(kind, j, array.astype(mx.complex64)) for kind, j, array in bindings]
 
 
-def _native_params(segment: Segment) -> tuple | None:
+def _native_params(segment: Segment, *, per_axis: bool = True) -> tuple | None:
     """Return the native program of a segment it can run, and its sub-steps.
 
     Args:
         segment (Segment): What the solver offers.
+        per_axis (bool, optional):
+            Whether a local RK4 run of a plane takes ``PROPAGATOR_AXES`` where its
+            operator is a term per axis. Default is True: a caller without its
+            context yet asks again where the tuner chooses the full operator.
 
     Returns:
         tuple or None:
@@ -625,11 +646,14 @@ def _native_params(segment: Segment) -> tuple | None:
     if not metal_step.available():
         return None
     linear = segment.linear()
-    propagator = _propagator_kind(linear, pair, grid)
+    nonlocal_response = int(reads)
+    if per_axis and rk4 and not (pair or reads) and _has_increments(linear[0]):
+        propagator = metal_step.PROPAGATOR_AXES
+    else:
+        propagator = _propagator_kind(linear, pair, grid)
     # the Hankel pair T T = 1 carries no 1/N
     grid_scale = 1.0 if hankel or linear[0].unnorm_ifft else 1 / math.prod(grid)
-    nonlocal_response = int(reads)
-    if propagator is None or (rk4 and propagator != metal_step.PROPAGATOR_GRID):
+    if propagator is None or (rk4 and propagator == metal_step.PROPAGATOR_SEPARABLE):
         return None
     else:
         members = _pair_rows(values)
@@ -753,6 +777,7 @@ def _program(
             potential,
             nonlocal_response,
             coupled=pair,
+            propagator=propagator,
         )
     before, after = NONLINEAR_SHARES[segment.splitting]
     half = segment.delta_z / 2 if segment.merged else 0.0
@@ -918,6 +943,11 @@ def _has_factors(factors: tuple | None, pair: int) -> bool:
     if factors is None:
         return False
     return not pair or (len(factors) == PAIR and None not in factors)
+
+
+def _has_increments(sub: LinearStep) -> bool:
+    """Return whether a dispersion operator is a term per axis of a plane."""
+    return sub.increments is not None and sub.increments() is not None
 
 
 def _propagator_kind(linear: tuple, pair: int, grid: tuple) -> int | None:

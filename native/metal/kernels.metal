@@ -291,6 +291,13 @@ inline void rk4_advance(device float2* field, device float2* state, device float
     }
 }
 
+// The slope N(a) = (i g I sat - alpha sat + i V) a, sat = 1 / (1 + I inv_isat): I is intensity, |a|^2 or
+// its smoothing, and medium (alpha, g, inv_isat).
+inline float2 kerr_slope(float2 a, float intensity, float v_re, float v_im, packed_float3 medium) {
+    const float sat = 1.0f / (1.0f + intensity * medium.z);
+    return cmul(float2(-medium.x * sat - v_im, medium.y * intensity * sat + v_re), a);
+}
+
 // One RK4 stage, increment holding lin = L(a_in): k = lin + (i g I sat - alpha sat + i V) a_in,
 // I = |a_in|^2 or its smoothing, sat = 1 / (1 + I inv_isat). Stages 1-3 add k
 // (1, 2, 2 times) to sum and write the next argument A + (h/2, h/2, h) k to
@@ -332,8 +339,7 @@ kernel void rk4_stage(device float2* field [[buffer(0)]],
     }
     const uint row = gid.y * (p.size / p.inner) + gid.x / p.inner;
     const float intensity = NONLOCAL ? smoothed[row * p.padded + gid.x % p.inner] : a_in.x * a_in.x + a_in.y * a_in.y;
-    const float sat = 1.0f / (1.0f + intensity * m.z);
-    const float2 k = increment[i] + cmul(float2(-m.x * sat - v_im, m.y * intensity * sat + v_re), a_in);
+    const float2 k = increment[i] + kerr_slope(a_in, intensity, v_re, v_im, m);
     rk4_advance(field, state, stage_in, sum, i, a, k, p);
 }
 

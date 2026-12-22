@@ -36,7 +36,7 @@ created when first needed.
 | `cuda_tuning.lock` | The process measuring `cuda_tuning.json` | While it measures |
 | `cl_tuning.json` | The OpenCL fused-axis passes' shapes, or that VkFFT is faster, per device and grid | By the first OpenCL run on a GPU of a grid the passes serve |
 | `cl_tuning.lock` | The process measuring `cl_tuning.json` | While it measures |
-| `metal_tuning.json` | The Metal step's VkFFT settings per grid, and which matrix product steps NLSE_radial | By the first run of the native Metal step on a grid, or the first `NLSE_radial` run on MLX |
+| `metal_tuning.json` | The Metal step's VkFFT settings per grid, which operator steps RK4 there, and which matrix product steps NLSE_radial | By the first run of the native Metal step on a grid, its first local RK4 run, or the first `NLSE_radial` run on MLX |
 | `metal_tuning.lock` | The process measuring `metal_tuning.json` | While it measures |
 | `fftw_wisdom/` | FFTW's wisdom: one file per FFTW version, dtype, thread count and machine, and per row length for the blocked step's row plans | By the first CPU transform of a grid on a machine, at `FFTW_MEASURE` |
 | `fftw_wisdom/*.lock` | The process planning a grid's 2D transform | While it plans |
@@ -113,17 +113,20 @@ but a volume. A shape past the device's limits, a file of another version or an 
 measured again. A process that finds `cuda_tuning.lock` or `cl_tuning.lock` held
 waits up to 60 s, once, then reads the file again.
 
-`metal_tuning.json` is `{"version": "6", "entries": {key: entry}}`, the key
+`metal_tuning.json` is `{"version": "7", "entries": {key: entry}}`, the key
 `<device> <grid> x<planes> VkFFT <version> libnlse_metal ABI <version>`: the GPU's
 name, the grid of the Metal step (`NYxNX`, `1xNX` for a line, `NYxNXxNZ`), the fields
 it was timed on (2 for a batch of planes the fused passes may step, 1 for all else),
 VkFFT's version as an integer and the library's ABI, for example
-`Apple M3 Max 1024x1024 x1 VkFFT 10304 libnlse_metal ABI 24` for VkFFT 1.3.4. An entry is
+`Apple M3 Max 1024x1024 x1 VkFFT 10304 libnlse_metal ABI 25` for VkFFT 1.3.4. An entry is
 `{"coalesced_bytes": int, "fused_columns": int, "timestamp": ISO 8601}`: VkFFT's
 `coalescedMemory`, 8, 16, 32 or 64 B, the fastest as measured, and the columns a
 group of the fused column pass takes, 0 where the fused passes take over 95% of
 VkFFT's time or the grid has none. Entries older than 30 days, of
 another version, or not of that form are measured again.
+RK4's entry of a plane has that key followed by ` RK4` and the same form: its
+`fused_columns` are those of its passes of one axis, 0 where they take over 95% of the
+full operator's time.
 A radial line's entry has the key
 `<device> hankel <rows>x<nodes> local|non-local MLX <version> libnlse_metal ABI <n>`
 and reads `{"product": "mlx" | "native", "timestamp": ISO 8601}`.
