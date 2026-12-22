@@ -16,22 +16,27 @@ namespace nlse::kernels {
 // block, twiddles and factor together stay near a 32 KiB L1.
 constexpr std::size_t LEAF_BYTES = 16384;
 
-// The lengths of the nonlinear steps between two linear ones, 0 for none.
+// Lines stepped together at most: a coupled pair.
+constexpr std::size_t MAX_COMPONENTS = 2;
+
+// What stands between two linear steps: two nonlinear lengths, 0 for none, and,
+// of a pair, the Rabi rotation in between, by an angle of cos and sin.
 template <class T>
 struct Between {
     T first, second;
+    double cos, sin;
 };
 
-// One run, the same for every line. Vectors as in spectral.h.
+// One run, the same for every line but a pair's rotations. Vectors as in spectral.h.
 template <class T>
 struct Line {
     const Table<T> *kernels;
-    std::size_t nx;
+    std::size_t nx, components;
     // The butterflies' twiddles and those of the level across lanes (twiddles.h).
     const T *twiddles, *lane_twiddles;
     std::size_t turns, substeps;  // linear sub-steps of the run, and of a step
     // Each sub-step's propagator with 1/nx in it, in the transform's order, less
-    // 1/nx where the line adds its increment.
+    // 1/nx where the line adds its increment; a pair's two, one after the other.
     const T *factors[NLSE_CPU_LINE_MAX_SUBSTEPS];
     bool increments;
     Between<T> opening, after[NLSE_CPU_LINE_MAX_SUBSTEPS], closing;
@@ -50,7 +55,7 @@ struct LineMedium {
 template <class T>
 constexpr std::size_t LINE_PAD = 5 * LINE_BYTES / sizeof(T);
 
-// Ts of the scratch line_run is given.
+// Ts of the scratch line_run is given a component.
 template <class T>
 std::size_t line_scratch(std::size_t nx) {
     return 2 * (2 * nx + LINE_PAD<T>);
@@ -58,9 +63,9 @@ std::size_t line_scratch(std::size_t nx) {
 
 #if defined(NLSE_ISA)
 namespace NLSE_ISA {
-// line_isa.cpp's, for the table of this ISA: the whole run on one line, in place.
+// line_isa.cpp's, for the table of this ISA: the whole run on one member, in place.
 template <class T>
-void line_run(const Line<T> &line, const LineMedium<T> &medium, T *field, T *scratch);
+void line_run(const Line<T> &line, const LineMedium<T> *media, T *field, T *scratch);
 }  // namespace NLSE_ISA
 #endif
 

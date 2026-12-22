@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <atomic>
 #include <bit>
+#include <cmath>
 #include <cstddef>
 #include <new>
 
@@ -21,6 +22,7 @@ using nlse::kernels::Between;
 using nlse::kernels::Line;
 using nlse::kernels::LINE_BYTES;
 using nlse::kernels::LineMedium;
+using nlse::kernels::MAX_COMPONENTS;
 using nlse::kernels::SPAN;
 
 // Points of a line and threads of the largest plan: its bytes stay below 2^63.
@@ -31,14 +33,14 @@ template <class T>
 struct Plan {
     Line<T> line{};
     std::size_t parts = 0;
-    T *memory = nullptr;  // both tables, then a scratch a part
+    T *memory = nullptr;  // both tables, then a scratch a part and component
     T *scratch = nullptr;
 
     ~Plan() { ::operator delete(memory, std::align_val_t{LINE_BYTES}); }
 };
 
 template <class T>
-Plan<T> *create(std::size_t nx, std::size_t parts) {
+Plan<T> *create(std::size_t nx, std::size_t components, std::size_t parts) {
     using namespace nlse::kernels;
     auto *plan = new (std::nothrow) Plan<T>;
     if (plan == nullptr) {
@@ -47,11 +49,12 @@ Plan<T> *create(std::size_t nx, std::size_t parts) {
     Line<T> &line = plan->line;
     line.kernels = &table<T>();
     line.nx = nx;
+    line.components = components;
     const std::size_t lanes = line.kernels->lanes;
     // A whole number of cache lines, as every array of vectors here starts one.
     const std::size_t blocks = std::max(nx / lanes / 4, LINE_BYTES / sizeof(T));
     const std::size_t tables = 2 * nx + 2 * TWIDDLES * blocks;
-    const std::size_t size = tables + parts * line_scratch<T>(nx);
+    const std::size_t size = tables + parts * components * line_scratch<T>(nx);
     plan->parts = parts;
     plan->memory = static_cast<T *>(
         ::operator new(size * sizeof(T), std::align_val_t{LINE_BYTES}, std::nothrow));
@@ -70,33 +73,45 @@ Plan<T> *create(std::size_t nx, std::size_t parts) {
 template <class T>
 struct Members {
     const Plan<T> &plan;
-    const Line<T> &line;
-    const nlse_cpu_line_medium *media;
+    const Line<T> &line;  // but for what stands between its linear steps
+    const nlse_cpu_line_run &run;
     T *field;
-    std::size_t count;
     std::atomic<std::size_t> next{0};
 };
 
-// One share: a line after the other until none is left, on scratch of its own.
+// Two nonlinear lengths, a pair's rotation by omega in between.
+template <class T>
+Between<T> between(double first, double second, double omega) {
+    const double angle = omega * (first + second);
+    return {static_cast<T>(first), static_cast<T>(second), std::cos(angle), std::sin(angle)};
+}
+
+// One share: a member after the other until none is left, on scratch of its own.
 template <class T>
 void take_lines(void *context, std::size_t share) {
     auto &members = *static_cast<Members<T> *>(context);
-    const Line<T> &line = members.line;
-    T *scratch = members.plan.scratch + share * nlse::kernels::line_scratch<T>(line.nx);
+    const nlse_cpu_line_run &run = members.run;
+    Line<T> line = members.line;
+    const std::size_t components = line.components;
+    T *scratch =
+        members.plan.scratch + share * components * nlse::kernels::line_scratch<T>(line.nx);
     for (;;) {
         const std::size_t i = members.next.fetch_add(1, std::memory_order_relaxed);
-        if (i >= members.count) break;
-        const nlse_cpu_line_medium &own = members.media[i];
-        const LineMedium<T> medium{static_cast<const T *>(own.potential),
-                                   own.complex_potential != 0,
-                                   at_width<T>(0, own.alpha, own.g, own.isat)};
-        line.kernels->line_run(line, medium, members.field + 2 * i * line.nx, scratch);
+        if (i >= run.members) break;
+        const nlse_cpu_line_medium *own = run.media + i * components;
+        LineMedium<T> media[MAX_COMPONENTS];
+        for (std::size_t c = 0; c < components; ++c) {
+            media[c] = {static_cast<const T *>(own[c].potential), own[c].complex_potential != 0,
+                        at_width<T>(0, own[c].alpha, own[c].g, own[c].isat, own[c].g12,
+                                    own[c].isat2)};
+        }
+        line.opening = between<T>(0, run.opening, own->omega);  // a pair turns first
+        line.closing = between<T>(run.closing[0], run.closing[1], own->omega);
+        for (std::size_t k = 0; k < line.substeps; ++k) {
+            line.after[k] = between<T>(run.lengths[k][0], run.lengths[k][1], own->omega);
+        }
+        line.kernels->line_run(line, media, members.field + 2 * i * components * line.nx, scratch);
     }
-}
-
-template <class T>
-Between<T> between(double first, double second) {
-    return {static_cast<T>(first), static_cast<T>(second)};
 }
 
 template <class T>
@@ -105,23 +120,23 @@ int execute(const Plan<T> &plan, T *field, const nlse_cpu_line_run &run) {
     line.turns = run.n_steps * run.substeps;
     line.substeps = run.substeps;
     line.increments = run.increments != 0;
-    line.opening = between<T>(run.opening, 0);
-    line.closing = between<T>(run.closing[0], run.closing[1]);
     for (std::size_t k = 0; k < run.substeps; ++k) {
         line.factors[k] = static_cast<const T *>(run.factors[k]);
-        line.after[k] = between<T>(run.lengths[k][0], run.lengths[k][1]);
     }
     // As the kernels: a thread is worth SPAN elements stepped.
-    const std::size_t spans = run.members * line.nx * line.turns / SPAN;
+    const std::size_t spans = run.members * line.components * line.nx * line.turns / SPAN;
     const std::size_t shares = std::clamp<std::size_t>(spans, 1, std::min(plan.parts, run.members));
-    Members<T> members{plan, line, run.media, field, run.members};
+    Members<T> members{plan, line, run, field};
     return nlse::pool::parallel_for(shares, take_lines<T>, &members);
 }
 
 template <class T>
 int order(const Plan<T> &plan, const void *propagator, void *ordered) {
-    nlse::kernels::order_along_x(static_cast<const T *>(propagator), plan.line.nx,
-                                 plan.line.kernels->lanes, T(1), static_cast<T *>(ordered));
+    const Line<T> &line = plan.line;
+    for (std::size_t at = 0; at < 2 * line.components * line.nx; at += 2 * line.nx) {
+        nlse::kernels::order_along_x(static_cast<const T *>(propagator) + at, line.nx,
+                                     line.kernels->lanes, T(1), static_cast<T *>(ordered) + at);
+    }
     return NLSE_CPU_OK;
 }
 
@@ -141,17 +156,19 @@ struct nlse_cpu_line_plan {
     Plan<double> *c128;  // one of the two
 };
 
-nlse_cpu_line_plan *nlse_cpu_line_create(size_t nx, size_t complex_bytes, size_t parts) {
+nlse_cpu_line_plan *nlse_cpu_line_create(size_t nx, size_t complex_bytes, size_t components,
+                                         size_t parts) {
     const bool single = complex_bytes == 2 * sizeof(float);
     if (nx < NLSE_CPU_LINE_MIN_POINTS || nx > MAX_POINTS || !std::has_single_bit(nx) ||
-        parts == 0 || parts > MAX_PARTS || (!single && complex_bytes != 2 * sizeof(double))) {
+        components == 0 || components > MAX_COMPONENTS || parts == 0 || parts > MAX_PARTS ||
+        (!single && complex_bytes != 2 * sizeof(double))) {
         return nullptr;
     }
     auto *plan = new (std::nothrow) nlse_cpu_line_plan{nullptr, nullptr};
     if (plan != nullptr && single) {
-        plan->c64 = create<float>(nx, parts);
+        plan->c64 = create<float>(nx, components, parts);
     } else if (plan != nullptr) {
-        plan->c128 = create<double>(nx, parts);
+        plan->c128 = create<double>(nx, components, parts);
     }
     if (plan != nullptr && plan->c64 == nullptr && plan->c128 == nullptr) {
         delete plan;

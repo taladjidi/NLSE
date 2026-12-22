@@ -573,17 +573,32 @@ void square_mod(const T *field, T *sq, std::size_t start, std::size_t stop) {
 // a1 = c a1 - i s a2 and a2 = c a2 - i s a1 at once, in double at either
 // width: rounded to float, c and s leave the unit circle by up to 2**-24 and
 // every step moves the total power the same way. The compiler vectorizes it.
-template <class T>
-void rabi(T *__restrict a1, T *__restrict a2, double c, double s, std::size_t start,
-          std::size_t stop) {
-    for (std::size_t i = start; i < stop; ++i) {
-        double r1 = a1[2 * i], i1 = a1[2 * i + 1];
-        double r2 = a2[2 * i], i2 = a2[2 * i + 1];
-        a1[2 * i] = static_cast<T>(c * r1 + s * i2);
-        a1[2 * i + 1] = static_cast<T>(c * i1 - s * r2);
-        a2[2 * i] = static_cast<T>(c * r2 + s * i1);
-        a2[2 * i + 1] = static_cast<T>(c * i2 - s * r1);
+// LANES: the elements between an element's two parts, 1 interleaved, else a split
+// vector's.
+template <std::size_t LANES, class T>
+void rabi_elements(T *__restrict a1, T *__restrict a2, double c, double s, std::size_t start,
+                   std::size_t stop) {
+    for (std::size_t v = 2 * start; v < 2 * stop; v += 2 * LANES) {
+        for (std::size_t re = v; re < v + LANES; ++re) {
+            const std::size_t im = re + LANES;
+            double r1 = a1[re], i1 = a1[im];
+            double r2 = a2[re], i2 = a2[im];
+            a1[re] = static_cast<T>(c * r1 + s * i2);
+            a1[im] = static_cast<T>(c * i1 - s * r2);
+            a2[re] = static_cast<T>(c * r2 + s * i1);
+            a2[im] = static_cast<T>(c * i2 - s * r1);
+        }
     }
+}
+
+template <class T>
+void rabi(T *a1, T *a2, double c, double s, std::size_t start, std::size_t stop) {
+    rabi_elements<1>(a1, a2, c, s, start, stop);
+}
+
+template <class T>
+void rabi_split(T *a1, T *a2, double c, double s, std::size_t count) {
+    rabi_elements<Vector<T>::lanes>(a1, a2, c, s, 0, count);
 }
 
 // The reservoir map's five coefficients (nlse_cpu.h), as vectors.
@@ -770,6 +785,54 @@ void step_coupled(T *field, const T *sq, const T *sq2, const T *potential,
         run<CoupledFrozen, Source::Pair, Potential::Complex>(elements, r, s, start, stop);
     } else {
         run<CoupledFrozen, Source::Pair, Potential::Real>(elements, r, s, start, stop);
+    }
+}
+
+// Both components on the elements of F from element i, each by the other's |A|^2.
+template <class F, class Step, Potential P, class T, class C>
+void pair_at(T *const (&fields)[2], const T *const (&potentials)[2], std::size_t i,
+             const C (&c)[2]) {
+    F re[2], im[2];
+    Point<F> p[2];
+    for (std::size_t k = 0; k < 2; ++k) {
+        load_split(fields[k] + 2 * i, re[k], im[k]);
+        p[k] = load_point<Source::Field, P>(Reads<T>{nullptr, nullptr, potentials[k]}, i, re[k],
+                                            im[k]);
+    }
+    for (std::size_t k = 0; k < 2; ++k) {
+        p[k].sq2 = p[1 - k].sq;
+        Step::apply(re[k], im[k], p[k], coefficients_at<F>(c[k], i));
+        store_split(fields[k] + 2 * i, re[k], im[k]);
+    }
+}
+
+template <class Step, Potential P, class T>
+void run_pair(T *const (&fields)[2], const T *const (&potentials)[2], const Scalars<T> (&s)[2],
+              std::size_t count) {
+    using G = Vecs<T>;
+    using F = Vector<T>;
+    const Coefficients<F> c[2] = {broadcast(s[0]), broadcast(s[1])};
+    std::size_t i = 0;
+    for (; i + G::lanes <= count; i += G::lanes) {
+        pair_at<G, Step, P>(fields, potentials, i, c);
+    }
+    for (; i < count; i += F::lanes) {
+        pair_at<F, Step, P>(fields, potentials, i, c);
+    }
+}
+
+// step_coupled's branches; one potential goes with the other.
+template <class T>
+void step_pair_split(T *const (&fields)[2], const T *const (&potentials)[2],
+                     bool complex_potential, const Scalars<T> (&s)[2], std::size_t count) {
+    if (potentials[0] == nullptr && s[0].alpha == 0 && s[1].alpha == 0) {
+        run_pair<CoupledLossless, Potential::None>(fields, potentials, s, count);
+    } else if (potentials[0] == nullptr) {
+        run_pair<CoupledPerLane, Potential::None>(fields, potentials, s, count);
+    } else if (complex_potential) {
+        run_pair<CoupledFrozen, Potential::Complex>(fields, potentials, s, count);
+    } else {
+        run_pair<CoupledFrozen, Potential::Real>(fields, potentials, s, count);
     }
 }
 
@@ -1096,13 +1159,15 @@ extern const Isa isa = {
      propagate_offset<float>, gather_columns<float>, scatter_columns<float>,
      chi_medium<float>, grid_step<float>, grid_slope<float>, radial_rows<float>,
      step_split<float>, slope_split<float>, F32::lanes, spectral_columns<float>,
-     spectral_stage<float>, spectral_rows<float>, line_run<float>},
+     spectral_stage<float>, spectral_rows<float>, step_pair_split<float>,
+     rabi_split<float>, line_run<float>},
     {step<double>, step_given<double>, step_coupled<double>, square_mod<double>,
      rabi<double>, reservoir<double>, axpy<double>, slope<double>, propagate<double>,
      propagate_offset<double>, gather_columns<double>, scatter_columns<double>,
      chi_medium<double>, grid_step<double>, grid_slope<double>, radial_rows<double>,
      step_split<double>, slope_split<double>, F64::lanes, spectral_columns<double>,
-     spectral_stage<double>, spectral_rows<double>, line_run<double>},
+     spectral_stage<double>, spectral_rows<double>, step_pair_split<double>,
+     rabi_split<double>, line_run<double>},
     fma_probe,
 };
 

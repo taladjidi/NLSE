@@ -29,6 +29,9 @@ class _Medium(ctypes.Structure):
         ("alpha", _DOUBLE),
         ("g", _DOUBLE),
         ("isat", _DOUBLE),
+        ("g12", _DOUBLE),
+        ("isat2", _DOUBLE),
+        ("omega", _DOUBLE),
     ]
 
 
@@ -50,41 +53,63 @@ class _Run(ctypes.Structure):
 
 _ORDER = _bind("nlse_cpu_line_order", _POINTER, _POINTER, _POINTER)
 _EXECUTE = _bind("nlse_cpu_line_execute", _POINTER, _POINTER, ctypes.POINTER(_Run))
-_LIB.nlse_cpu_line_create.argtypes = (_SIZE,) * 3
+_LIB.nlse_cpu_line_create.argtypes = (_SIZE,) * 4
 _LIB.nlse_cpu_line_create.restype = _POINTER
 _LIB.nlse_cpu_line_destroy.argtypes = (_POINTER,)
 _LIB.nlse_cpu_line_destroy.restype = None
 
 
 class LineStep:
-    """Split steps of a batch of lines, one run at a time.
+    """Split steps of a batch of lines, or of coupled pairs, one run at a time.
 
     Args:
         nx (int): Points of a line, which ``cpu_spectral.holds`` takes.
         dtype (np.dtype): Complex dtype of the field.
-        members (list of tuple): ``(V, (alpha, g, Isat))`` per line of the field, in
-            its order: V pre-scaled, of ``(nx,)``, or None.
+        lines (list of tuple): ``(V, (alpha, g, Isat))`` per line of the field, in
+            its order: V pre-scaled, of ``(nx,)``, or None. A pair's two lines follow
+            one another with ``(alpha, g, Isat, g12, Isat2, omega)``: g12 and Isat2
+            the other line's, omega ``rabi_coupling``'s. Their V are both of one
+            dtype, or both None.
         threads (int): Pool threads a run takes at most.
+        components (int): Lines stepped together: 1, or 2 for pairs.
 
     Raises:
+        ValueError: If one line of a pair has another kind of potential.
         MemoryError: If its tables and scratch cannot be allocated.
     """
 
-    def __init__(self, nx: int, dtype: np.dtype, members: list, threads: int) -> None:
+    def __init__(
+        self,
+        nx: int,
+        dtype: np.dtype,
+        lines: list,
+        threads: int,
+        components: int = 1,
+    ) -> None:
         self._handle = None
-        self.shape = (nx,)
+        self.shape = (nx,) if components == 1 else (components, nx)
         self.dtype = np.dtype(dtype)
-        self._media = (_Medium * len(members))()
+        self._media = (_Medium * len(lines))()
         self._potentials = []  # the media point into them
-        line = np.empty(self.shape, self.dtype)
-        for medium, (V, constants) in zip(self._media, members):
-            medium.alpha, medium.g, medium.isat = constants
+        line = np.empty(nx, self.dtype)
+        for medium, (V, (alpha, g, isat, *pair)) in zip(self._media, lines):
+            medium.alpha, medium.g, medium.isat = alpha, g, isat
+            if pair:
+                medium.g12, medium.isat2, medium.omega = pair
             if V is not None:
                 V, medium.complex_potential = _potential(V, line, "line step")
                 medium.potential = V.ctypes.data
                 self._potentials.append(V)
+        for i in range(0, len(lines), components):
+            kinds = {
+                (bool(medium.potential), medium.complex_potential)
+                for medium in self._media[i : i + components]
+            }
+            if len(kinds) > 1:
+                raise ValueError("line step: a pair's potentials are of two kinds")
+        self._members = len(lines) // components
         self._handle = _LIB.nlse_cpu_line_create(
-            nx, self.dtype.itemsize, min(threads, len(members))
+            nx, self.dtype.itemsize, components, min(threads, self._members)
         )
         if self._handle is None:
             raise MemoryError(f"line step: no plan of {nx} points")
@@ -106,7 +131,8 @@ class LineStep:
         """Take ``n_steps`` steps of ``program`` on every line, in place.
 
         Args:
-            field (np.ndarray): C-contiguous ``(..., nx)`` field, modified in place.
+            field (np.ndarray): C-contiguous ``(..., nx)`` field, a pair's lines side
+                by side, modified in place.
             program (Program): What each step does, its factors from ``ordered``.
             n_steps (int): Steps, 1 or more.
 
@@ -118,11 +144,9 @@ class LineStep:
                 layout.
             RuntimeError: If the pool could not start: nothing ran.
         """
-        members = len(self._media)
-        _require(
-            field.reshape(-1, *self.shape), (members, *self.shape), self.dtype, "field"
-        )
-        run = _Run(n_steps=n_steps, substeps=len(program.factors), members=members)
+        members = field.reshape(-1, *self.shape)
+        _require(members, (self._members, *self.shape), self.dtype, "field")
+        run = _Run(n_steps, len(program.factors), members=self._members)
         run.increments = self.dtype == np.complex64
         run.opening, run.closing, run.media = (
             program.opening,

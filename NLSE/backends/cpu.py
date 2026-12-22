@@ -29,8 +29,9 @@ from .backend import (
 # Points along an axis of the smallest grid tune_cpu_step measures.
 MIN_GRID_SIZE = 1
 
-# Transformed axes of a line.
+# Transformed axes of a line, and lines of a coupled pair.
 LINE_AXES = 1
+PAIR = 2
 
 # NumPy kinds scipy.fft transformed in double whatever their width (5.0.0):
 # bool, signed and unsigned integers.
@@ -301,23 +302,42 @@ def _spectral_members(segment: Segment, axes: int) -> list | None:
 
     Returns:
         list of tuple or None: ``(V, (alpha, g, Isat))`` per grid or line of the
-            segment's, in its order: V of that shape or None, floats. None where
-            the segment is not split or RK4 steps of complex fields, each on its
-            own through a Kerr medium of one value a constant a field, or a
-            line's RK4 steps.
+            segment's, in its order: V of that shape or None, floats, a pair's as
+            ``LineStep`` takes them. None where the segment is not split or RK4
+            steps of complex fields through a Kerr medium of one value a constant
+            a field, or is a line's RK4 steps or a grid's coupled ones.
     """
-    field, V = segment.field, segment.V_scaled
-    params = (segment.alpha_half, segment.g, segment.Isat)
-    others = (segment.nl_response, segment.coupling, segment.drive, segment.chi)
+    field, pair = segment.field, segment.coupling
+    others = (segment.nl_response, segment.drive, segment.chi, segment.hankel)
     if (
         segment.method not in (Method.SPLIT_STEP, Method.RK4)
         or segment.splitting not in NONLINEAR_SHARES
         or (segment.method is Method.RK4 and axes == LINE_AXES)
-        or any(other is not None for other in (*others, segment.hankel))
+        or (pair is not None and axes != LINE_AXES)
+        or any(other is not None for other in others)
         or field.dtype not in cpu_fft.PRECISIONS
         or not _steps_in_place(field, field.shape, field.dtype)
     ):
         return None
+    params = (segment.alpha_half, segment.g, segment.Isat)
+    if pair is None:
+        return _member_media(field, segment.V_scaled, params, axes)
+    omega = pair.omega / 2  # as CNLSE._split_step hands rabi_coupling
+    params += (pair.g12, pair.Isat, omega)
+    second = (pair.alpha_half, pair.g, pair.Isat, pair.g21, segment.Isat, omega)
+    firsts = _member_media(field[..., 0, :], segment.V_scaled, params, axes)
+    seconds = _member_media(field[..., 1, :], pair.V_scaled, second, axes)
+    if firsts is None or seconds is None:
+        return None
+    return [line for lines in zip(firsts, seconds, strict=True) for line in lines]
+
+
+def _member_media(field: np.ndarray, V: Any, params: tuple, axes: int) -> list | None:
+    """Return ``(V, params)`` of each grid or line of ``field``, V its own, floats.
+
+    None where a parameter varies over the grid or does not broadcast, or V is not
+    one the native steps read.
+    """
     batch = field.shape[:-axes]
     try:
         if batching.batch_depth(params, field.shape) > len(batch):
@@ -375,7 +395,12 @@ def _spectral_program(
         (after * sub.delta_z, before * following)
         for sub, following in zip(linear, follows, strict=True)
     )
-    if np.all(segment.alpha_half == 0) and not np.iscomplexobj(segment.V_scaled):
+    rates = [segment.alpha_half]
+    if segment.coupling is not None:
+        rates += [segment.coupling.alpha_half, segment.coupling.omega]
+    if all(np.all(rate == 0) for rate in rates) and not np.iscomplexobj(
+        segment.V_scaled
+    ):
         lengths = tuple((first + second, 0.0) for first, second in lengths)
     return Program(
         factors,
@@ -528,6 +553,8 @@ class CPUBackend(Backend):
     def open_segment(self, segment: Segment) -> SpectralStepper | None:
         """Open split or RK4 steps of uncoupled 2D fields, or split steps of lines.
 
+        Lines may be coupled in pairs.
+
         None where the grid has no ``SpectralStep`` (``cpu_tuning.blocked_step``),
         and for every other segment: the solver steps those.
         """
@@ -541,7 +568,9 @@ class CPUBackend(Backend):
             return None
         elif axes == LINE_AXES:
             try:
-                step = LineStep(*grid, dtype, members, cpu_fft.pool_threads())
+                components = 1 if segment.coupling is None else PAIR
+                threads = cpu_fft.pool_threads()
+                step = LineStep(*grid, dtype, members, threads, components)
             except MemoryError:  # for its scratch: the solver's steps need less
                 return None
         else:

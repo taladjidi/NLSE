@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from helpers import WAIST, WINDOW, Ahead, make
-from NLSE import Method, NLSE_1d, Splitting
+from NLSE import CNLSE_1d, Method, NLSE_1d, Splitting
 from NLSE.backends.backend import NONLINEAR_SHARES
 from NLSE.backends.cpu import CPUBackend, SpectralStepper
 from NLSE.kernels import cpu_line
@@ -44,6 +44,7 @@ SOLVER_BOUND = {np.complex64: 1e-6, np.complex128: 1e-13}
 LONG_STEPS = 100_000
 LONG_N = 64
 NORM_ATOL = 2e-5
+OMEGA = 300.0  # rad/m, of the pairs that turn: 0.4 rad over a run
 NOT_HELD = 96  # points, no power of two
 NL_LENGTH = WINDOW / 20  # m
 TOO_LARGE = 2**63  # points whose bytes wrap a size_t
@@ -160,6 +161,35 @@ def test_a_batch_is_its_members_alone_to_the_bit(dtype):
         assert np.array_equal(got, expected), shares
 
 
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+def test_a_batch_of_pairs_is_its_pairs_alone_to_the_bit(dtype):
+    """On any number of threads, each pair on its own media and angle."""
+    nx, count = 1024, 5
+    field, V, _, own = line_problem((2 * count, nx), dtype, "real", 1)
+    propagator = np.stack([own[0], own[0] / 2])
+    lines = [
+        (V * i, (LOSSY, G / (i + 1), ISAT, G / 2, 2 * ISAT, 0.1 * (i // 2)))
+        for i in range(2 * count)
+    ]
+
+    def run(part, own_lines, shares):
+        step = LineStep(nx, dtype, own_lines, shares, components=2)
+        program = program_of(Splitting.STRANG, (step.ordered(propagator),))
+        return step.run(part.copy(), program, STEPS)
+
+    alone = [run(field[i : i + 2], lines[i : i + 2], 1) for i in range(0, 2 * count, 2)]
+    for shares in (1, 2, SHARES, 8):
+        assert np.array_equal(run(field, lines, shares), np.concatenate(alone)), shares
+
+
+def test_a_pair_refuses_two_kinds_of_potential():
+    """Catches the run reading a null potential for one line of the two."""
+    V = np.zeros(64, np.float32)
+    medium = (LOSSY, G, ISAT, G, ISAT, 0.0)
+    with pytest.raises(ValueError, match="two kinds"):
+        LineStep(64, np.complex64, [(V, medium), (None, medium)], 1, components=2)
+
+
 REFUSED = {
     "a line short": lambda A, f: (A[:-1], f),
     "another width": lambda A, f: (A.astype(np.complex128), f),
@@ -193,7 +223,7 @@ def test_the_library_refuses_a_run_it_cannot_take():
 def test_the_library_refuses_a_length_it_has_no_transform_of(nx):
     """NULL. Catches a buffer of a wrapped size, which the run overruns."""
     width = np.dtype(np.complex64).itemsize
-    assert cpu_line._LIB.nlse_cpu_line_create(nx, width, 1) is None
+    assert cpu_line._LIB.nlse_cpu_line_create(nx, width, 1, 1) is None
 
 
 # ── Through the solver ───────────────────────────────────────────────────────
@@ -227,14 +257,28 @@ def on_the_host(monkeypatch, solve, *args, **kwargs):
 
 
 def line_solver(case):
-    """Return a solver and its field, complex128, for a CASES run."""
+    """Return a solver and its field, complex128, for a CASES or PAIRS run."""
     x = np.linspace(-WINDOW / 2, WINDOW / 2, N)
     V = None
     if "potential" in case:
         V = POTENTIAL * np.random.default_rng(2).normal(size=N)
-        V = V + 0.1j * POTENTIAL if case == "complex potential" else V
-    simu = make(NLSE_1d, "CPU", n=N, V=V)
+        V = V + 0.1j * POTENTIAL if "complex potential" in case else V
     field = np.exp(-((x / WAIST) ** 2) + 20j * x / WINDOW)
+    if case.startswith("pair"):
+        omega = OMEGA if "turning" in case else None
+        simu = make(CNLSE_1d, "CPU", n=N, V=V, symmetric=False, omega=omega)
+        field = np.stack([field, 0.5 * np.roll(field.conj(), N // 9)])
+        if "lossless" in case:
+            simu.alpha = simu.alpha2 = 0
+        elif "one of no loss" in case:
+            simu.alpha2 = 0
+        if "batch" in case:
+            scales = np.array([1.0, 0.5, 2.0])[:, None, None]
+            simu.n2, simu.n12 = scales * simu.n2, scales[::-1] * simu.n12
+            simu.omega = scales * OMEGA
+            field = np.stack([field, field[::-1], field.conj()])
+        return simu, field
+    simu = make(NLSE_1d, "CPU", n=N, V=V)
     if case == "lossless":
         simu.alpha = 0
     elif case.startswith("batch"):
@@ -266,16 +310,30 @@ CASES = [
     "batch",
     "batch, potential",
 ]
+PAIRS = [
+    "pair",
+    "pair, lossless",
+    "pair, one of no loss",
+    "pair, turning",
+    "pair, lossless, turning",
+    "pair, turning, potential",
+    "pair, complex potential",
+    "pair, batch, turning, potential",
+]
 
 
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
 @pytest.mark.parametrize("splitting", list(SUBSTEPS))
-@pytest.mark.parametrize("case", CASES)
+@pytest.mark.parametrize("case", CASES + PAIRS)
 @pytest.mark.filterwarnings("ignore:splitting=")
 def test_the_solver_steps_lines_to_its_own_steps_result(
     counting, monkeypatch, case, splitting, dtype
 ):
-    """Every step in the stepper's runs. Catches a merged run's bracket left out."""
+    """Every step in the stepper's runs.
+
+    Catches a merged run's bracket left out, a component stepped on the other's
+    constants or intensity, and a rotation left out, taken twice or out of place.
+    """
     expected = on_the_host(monkeypatch, solve, case, dtype, splitting)
     assert not CountingStepper.runs, "stepped natively all the same"
     got = solve(case, dtype, splitting)
@@ -305,15 +363,16 @@ RUNS = {
 
 @pytest.mark.parametrize("splitting", list(SUBSTEPS))
 @pytest.mark.parametrize("run", sorted(RUNS))
+@pytest.mark.parametrize("case", ["batch, potential", PAIRS[-1]])
 @pytest.mark.filterwarnings("ignore:splitting=")
 def test_a_run_changed_on_its_way_is_the_solver_s(
-    counting, monkeypatch, run, splitting
+    counting, monkeypatch, case, run, splitting
 ):
     """Steps a callback asks for, a field it edits, runs of five steps, z < 0.
 
     Catches a program kept for another step and a half step taken twice.
     """
-    args = ("batch, potential", np.complex128, splitting)
+    args = (case, np.complex128, splitting)
     expected = on_the_host(monkeypatch, solve, *args, **RUNS[run])
     got = solve(*args, **RUNS[run])
     assert sum(CountingStepper.runs) >= SOLVER_STEPS, CountingStepper.runs
