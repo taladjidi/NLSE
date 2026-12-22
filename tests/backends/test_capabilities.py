@@ -148,6 +148,33 @@ def test_a_missing_capability_has_its_fallback(backend_name):
         )
 
 
+def kernel_signatures(backend_name):
+    """Return the arguments of each public kernel of a backend, by its name."""
+    kernels = get_backend(backend_name).kernels
+    return {
+        name: tuple(inspect.signature(function).parameters)
+        for name, function in inspect.getmembers(kernels, inspect.isroutine)
+        if not name.startswith("_") and function.__module__.startswith("NLSE.")
+    }
+
+
+def test_a_kernel_backends_share_has_one_signature():
+    """Kernels the solvers call alike take the same arguments on every backend.
+
+    MLX's linear_step once dropped unnorm_ifft, and nothing compared them.
+    """
+    signatures = {}
+    for backend_name in AVAILABLE_BACKENDS:
+        for name, arguments in kernel_signatures(backend_name).items():
+            signatures.setdefault(name, {})[backend_name] = arguments
+    differing = {
+        name: by_backend
+        for name, by_backend in signatures.items()
+        if len(set(by_backend.values())) > 1
+    }
+    assert not differing
+
+
 def round_trip(backend, plans, field, normalize):
     """Return a field after a forward and an inverse transform, on the host."""
     A = backend.from_numpy(field.copy())
@@ -177,98 +204,6 @@ def test_an_unnormalized_ifft_really_skips_the_factor(backend_name):
         f"{backend_name} declares supports_unnormalized_ifft but its ifft "
         f"normalized anyway, so the propagator's 1/N would be applied twice"
     )
-
-
-@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
-def test_fused_signatures_accept_the_documented_arguments(backend_name):
-    """Fused entry points must share one signature across backends."""
-    backend = get_backend(backend_name)
-    kernels = backend.kernels
-    expected = {
-        # Every documented entry point: MLX's linear_step once dropped
-        # unnorm_ifft because nothing compared the signatures.
-        "linear_step": ["A", "propagator", "plan", "unnorm_ifft"],
-        "split_step_fused": [
-            "A",
-            "propagator",
-            "V_scaled",
-            "dz",
-            "alpha",
-            "g",
-            "Isat",
-            "splitting",
-            "plan",
-            "unnorm_ifft",
-            "factors",
-        ],
-        "linear_nonlinear_step": [
-            "A",
-            "propagator",
-            "plan",
-            "V_scaled",
-            "dz",
-            "alpha",
-            "g",
-            "Isat",
-            "factors",
-        ],
-        "split_step_rk4_fused": [
-            "A",
-            "propagator",
-            "V_scaled",
-            "dz",
-            "alpha",
-            "g",
-            "Isat",
-            "plan",
-        ],
-        "rk4_set_and_axpy": ["acc", "out", "A", "k", "c"],
-        "rk4_acc_and_axpy": ["acc", "out", "A", "k", "w", "c"],
-        "split_step_coupled_fused": [
-            "A",
-            "propagator",
-            "V1_scaled",
-            "V2_scaled",
-            "dz",
-            "alpha1",
-            "alpha2",
-            "g11",
-            "g12",
-            "g21",
-            "g22",
-            "Isat1",
-            "Isat2",
-            "splitting",
-            "plan",
-            "omega",
-            "unnorm_ifft",
-        ],
-        "rk4_rhs_coupled_fused": [
-            "A_in",
-            "k",
-            "V1_scaled",
-            "V2_scaled",
-            "propagator",
-            "plan",
-            "alpha1",
-            "alpha2",
-            "g11",
-            "g12",
-            "g21",
-            "g22",
-            "Isat1",
-            "Isat2",
-            "unnorm_ifft",
-        ],
-    }
-    for method, params in expected.items():
-        if not hasattr(kernels, method):
-            continue
-        sig = inspect.signature(getattr(kernels, method))
-        got = [p for p in sig.parameters if p != "self"]
-        assert got == params, (
-            f"{backend_name}.{method} signature is {got}, expected {params}"
-        )
 
 
 # ---------------------------------------------------------------------------

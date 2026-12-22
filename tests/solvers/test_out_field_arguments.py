@@ -259,3 +259,13 @@ def test_the_scheme_is_checked_once_per_call_not_per_step(splitting):
             callback_args=(1e-4, 1),
         )
     assert checked.call_count == CHECKS_PER_CALL
+
+
+def test_callback_invalid_raises(backend):
+    """Invalid callback type raises ValueError."""
+    simu = solver(backend)
+
+    with pytest.raises(ValueError, match="callbacks should be a callable"):
+        simu.out_field(
+            beam(simu), L, verbose=False, plot=False, callback="not_a_callable"
+        )
