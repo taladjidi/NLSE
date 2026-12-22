@@ -6,6 +6,7 @@ with its reason, rather than reading the package's constant back.
 """
 
 import functools
+import math
 
 import numpy as np
 import pytest
@@ -169,6 +170,50 @@ def test_the_potential_is_searched_for_gain_once_per_potential(monkeypatch):
     assert not simu._density_is_pumped(backward=True)
 
 
+@pytest.mark.parametrize("backend", AVAILABLE_BACKENDS)
+@pytest.mark.parametrize("batch", [(), (BATCH_SIZE,)], ids=["one", "batch"])
+def test_one_amplifying_point_is_found(batch, backend):
+    """One pixel of gain, in the last member only, is gain in its direction alone."""
+    simu = make(NLSE, backend, n=N, alpha=0.0)
+    V = np.full((*batch, N, N), 1e-6j, dtype=np.complex64)
+    point = (*(size - 1 for size in batch), N // 2, N // 3)
+    for backward, sign in ((False, 1), (True, -1)):
+        absorbing = sign * V
+        simu._precompute_step_constants(absorbing.copy(), np.complex64)
+        assert not simu._density_is_pumped(backward=backward)
+        absorbing[point] = -sign * 1e-6j
+        simu._precompute_step_constants(absorbing, np.complex64)
+        assert simu._density_is_pumped(backward=backward)
+
+
+def _signed_potential(kind: str, batch: tuple, scale: float) -> np.ndarray:
+    """Return a V whose largest magnitude is negative, another one per member."""
+    V = np.linspace(-2.0, 1.0, N * N, dtype=np.float32).reshape(N, N) * scale
+    if kind == "complex":
+        V = (V + 0.5j * V[::-1]).astype(np.complex64)
+    members = np.arange(1, math.prod(batch) + 1, dtype=np.float32)
+    return V * members.reshape((*batch, 1, 1))
+
+
+@pytest.mark.parametrize("backend", AVAILABLE_BACKENDS)
+@pytest.mark.parametrize("cls", [NLSE, CNLSE], ids=lambda c: c.__name__)
+@pytest.mark.parametrize("batch", [(), (BATCH_SIZE,)], ids=["one", "batch"])
+@pytest.mark.parametrize("kind", ["real", "complex"])
+def test_the_potential_rate_is_the_largest_v_k_over_2(kind, batch, cls, backend):
+    """``max |V k / 2|`` of each member; a pair takes the larger potential's."""
+    simu = make(cls, backend, n=N)
+    V = _signed_potential(kind, batch, WEAK_POTENTIAL)
+    if cls is CNLSE:
+        V2 = 3 * V
+        simu.set_medium(V, V2)
+        expected = np.abs(V2).max(axis=(-2, -1)) * simu.k2 / 2
+    else:
+        expected = np.abs(V).max(axis=(-2, -1)) * simu.k / 2
+    simu._precompute_step_constants(V, np.complex64)
+
+    np.testing.assert_allclose(simu._local_linear_peaks(), expected, rtol=1e-6)
+
+
 def test_the_second_potential_alone_pumps_a_coupled_solver():
     """V2's gain counts while V absorbs."""
     simu = make(CNLSE_1d, n=N)
@@ -215,12 +260,18 @@ def _noting_download(seen, download, array):
     [((), ()), ((BATCH_SIZE,), ()), ((BATCH_SIZE,), (BATCH_SIZE,))],
     ids=["one", "shared V", "a V each"],
 )
-def test_a_real_potential_stays_on_the_device(batch, held, cls, backend, monkeypatch):
-    """Split step, one or several fields or pairs: a real V's run downloads no real grid.
+@pytest.mark.parametrize("kind", ["real", "absorbing"])
+@pytest.mark.parametrize("method", [Method.SPLIT_STEP, Method.RK4])
+def test_a_potential_stays_on_the_device(
+    method, kind, batch, held, cls, backend, monkeypatch
+):
+    """One or several fields or pairs: a run downloads nothing of V's size.
 
-    RK4 runs, and a pair whose two potentials differ in shape, still download V.
+    A pair whose two potentials differ in shape still downloads V.
     """
     V = np.linspace(0.0, WEAK_POTENTIAL, N * N, dtype=np.float64).reshape(N, N)
+    if kind == "absorbing":
+        V = V + 1j * V
     simu = make(
         cls,
         backend,
@@ -231,13 +282,12 @@ def test_a_real_potential_stays_on_the_device(batch, held, cls, backend, monkeyp
     seen = []
     noting = functools.partial(_noting_download, seen, simu._backend.to_numpy)
     monkeypatch.setattr(simu._backend, "to_numpy", noting)
+    # MLX hands the result over without to_numpy: note it there too.
+    monkeypatch.setattr(simu._backend, "handed_over", noting)
     shape = (N, N) if cls is NLSE else (PAIR, N, N)
     field = np.ones((*batch, *shape), dtype=np.complex64)
-    simu.out_field(field, LOSSY_LENGTH, delta_z=None)
+    out = simu.out_field(field, LOSSY_LENGTH, delta_z=None, method=method)
 
-    real = [
-        shape
-        for shape, dtype in seen
-        if np.prod(shape) >= N * N and "complex" not in str(dtype)
-    ]
-    assert not real
+    large = [shape for shape, _ in seen if np.prod(shape) >= N * N]
+    # The result, once.
+    assert large == [out.shape]

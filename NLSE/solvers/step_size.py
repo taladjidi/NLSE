@@ -343,21 +343,16 @@ class StepSize:
         return self._backend.from_numpy(A) if isinstance(A, np.ndarray) else A
 
     def _potential_magnitude(self) -> Any:
-        """Return ``|Re V|``, scaled, or None without a potential.
-
-        Where V is if V is real, else on the host.
-        """
+        """Return ``|Re V|``, scaled, where V is, or None without a potential."""
         if self._V_scaled is None:
             return None
-        if not np.iscomplexobj(self._V_scaled):
-            return abs(self._V_scaled)
-        return np.abs(np.real(self._as_host_array(self._V_scaled)))
+        return abs(self._V_scaled.real)
 
     def _potential_absorption(self) -> Any:
-        """Return ``|Im V|``, scaled, on the host, or None where V is real."""
+        """Return ``|Im V|``, scaled, where V is, or None where V is real."""
         if self._V_scaled is None or not np.iscomplexobj(self._V_scaled):
             return None
-        return np.abs(np.imag(self._as_host_array(self._V_scaled)))
+        return abs(self._V_scaled.imag)
 
     def _probe_buffer(self, name: str, shape: tuple, dtype: Any) -> Any:
         """Return a scratch field the probes write into, one per name and shape.
@@ -546,6 +541,28 @@ class StepSize:
         first = max(values.ndim - len(self._last_axes), 0)
         return np.max(values, axis=tuple(range(first, values.ndim)))
 
+    def _member_peak(self, values: Any) -> Any:
+        """Return each simulation's largest ``|values|`` over its grid.
+
+        A device array is reduced where it is, by the intensity moments.
+
+        Args:
+            values (Any): Host array, scalar, or device array, real or complex.
+
+        Returns:
+            Any: One value per simulation, over the batch axes.
+        """
+        if isinstance(values, np.ndarray) or np.isscalar(values):
+            return self._member_max(np.abs(values))
+        lead = tuple(np.shape(values)[: -len(self._last_axes)])
+        if not np.iscomplexobj(values):
+            # The moments take a complex field; by name, as MLX has its own dtypes.
+            double = "float64" in str(values.dtype)
+            dtype = np.complex128 if double else np.complex64
+            values = self._backend.cast(values, dtype)
+        rows = self._backend.kernels.intensity_moments(values, math.prod(lead))
+        return np.sqrt(rows[:, moments.PEAK]).reshape(lead)
+
     def _local_linear_peaks(self) -> Any:
         """Return each simulation's fastest linear rate RK4 evaluates point by point.
 
@@ -556,10 +573,9 @@ class StepSize:
             Any: ``max |V k / 2|`` over each simulation's grid, or 0 without a
                 potential.
         """
-        V_scaled = self._as_host_array(self._V_scaled)
-        if V_scaled is None:
+        if self._V_scaled is None:
             return 0.0
-        return self._member_max(np.abs(V_scaled))
+        return self._member_peak(self._V_scaled)
 
     def _rabi_rate(self) -> float:
         """Return the rate the linear coupling between components turns at.
@@ -627,9 +643,10 @@ class StepSize:
         """
         if V_scaled is None or not np.iscomplexobj(V_scaled):
             return False
-        V = self._as_host_array(V_scaled)
         direction = -1 if backward else 1
-        return bool(np.any(direction * V.imag < 0))
+        loss = direction * V_scaled.imag
+        # |loss| - loss is nonzero only where loss < 0: its peak shows any gain.
+        return bool(np.any(self._member_peak(abs(loss) - loss) > 0))
 
     def _peak_interaction_rates(self, peaks: np.ndarray) -> Any:
         """Return ``|g| I / (1 + I / Isat)`` at each simulation's peak intensity.
@@ -863,7 +880,9 @@ class StepSize:
             return np.inf
         else:
             absorption = self._potential_absorption()
-            potential = 0.0 if absorption is None else np.max(absorption)
+            potential = (
+                0.0 if absorption is None else np.max(self._member_peak(absorption))
+            )
             drift = self.k * np.max(self.chi.largest_absorption) + 2 * potential
             change = self.k / 2 * np.max(self.chi.largest_slope)
             product = float(drift * change)
