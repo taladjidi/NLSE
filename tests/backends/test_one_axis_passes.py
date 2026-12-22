@@ -39,6 +39,7 @@ AMPLITUDE = 1e4  # V/m, the plane waves': 0.85 rad of Kerr phase over STEPS * DZ
 LOSS = 400.0  # 1/m, the saturable one's: |A|^2 falls by a tenth over STEPS * DZ
 NARROW = WAIST / 8  # m, a beam that diffracts over FAR
 FAR = 0.2  # m, 0.8 Rayleigh lengths of it
+SHORT = FAR / 2  # m, a batch's whose members diffract up to twice as much
 MEMBERS = np.array([1.0, 1.5, 2.0]).reshape(-1, 1, 1)  # a sweep's factors
 WELL_DEPTH = 1e-4  # index change
 CHI_NODES = np.geomspace(1e-3, 1e8, 705)  # W/m^2
@@ -300,6 +301,43 @@ def test_the_input_is_only_read(backend, runs):
     simu.out_field(given, STEPS * DZ, **QUIET)
     assert runs == [STEPS]
     assert np.array_equal(as_numpy(simu, given), before)
+
+
+class PerMember(NLSE):
+    """An NLSE whose dispersion is one factor a member of a batch, in ``factors``."""
+
+    factors = MEMBERS
+
+    def _compute_propagator_rk4(self):
+        return super()._compute_propagator_rk4() * self.factors
+
+
+@pytest.mark.parametrize(
+    ("factors", "batch", "served"),
+    [
+        (MEMBERS, (3,), True),
+        (MEMBERS, (2, 3), True),
+        (MEMBERS[:, None], (3, 2), False),
+    ],
+    ids=["one a member", "one an inner member", "one an outer member"],
+)
+def test_each_member_takes_its_own_propagator(
+    factors, batch, served, backend, runs, monkeypatch
+):
+    """A (*, ny, nx) propagator steps each member by its own, or is handed back."""
+    monkeypatch.setattr(PerMember, "factors", factors)
+    each = np.broadcast_to(factors, (*batch, 1, 1)).reshape(-1)
+    simu = make(PerMember, backend, N, alpha=0.0, n2=0.0, Isat=np.inf)
+    simu.delta_z = SHORT / STEPS
+    beam = functools.partial(
+        gaussian_beam, simu.XX**2 + simu.YY**2, NARROW, simu.k, dims=2
+    )
+    field = np.broadcast_to(beam(z=0.0), (*batch, N, N))
+    out = stepped(simu, field, SHORT, normalize=False)
+    assert runs == ([STEPS] if served else [])
+    # a dispersion m times larger is a distance m times longer
+    expected = np.reshape([beam(z=m * SHORT) for m in each], out.shape)
+    assert relative_l2(out, expected) < RUN_RTOL
 
 
 def test_a_propagator_past_the_increments_keeps_the_library_s_step(backend, runs):
