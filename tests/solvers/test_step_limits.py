@@ -144,23 +144,21 @@ def test_the_potential_is_searched_for_gain_once_per_potential(monkeypatch):
     counted = functools.partialmethod(
         functools.partial(counted_has_gain, calls, StepSize._has_gain)
     )
-    simu = make(NLSE, n=N)
+    simu = make(NLSE, n=N, alpha=0.0)
     absorbing = np.full((N, N), 1e-6j, dtype=np.complex64)
-    simu.V = absorbing
+    simu._precompute_step_constants(absorbing, np.complex64)
     field = np.ones((N, N), dtype=np.complex64)
-    simu.out_field(field, 0, delta_z=1e-9, verbose=False)
     monkeypatch.setattr(StepSize, "_has_gain", counted)
 
     for _ in range(3):
         simu._split_step_max_dz(field)
         simu._split_step_max_dz(field, backward=True)
 
-    # The forward answer is the run's, so only the backward one is searched.
-    assert len(calls) == 1
+    # Once forward, once backward.
+    assert len(calls) == 2
     assert not simu._density_is_pumped()
     assert simu._density_is_pumped(backward=True)
-    simu.V = -absorbing
-    simu._precompute_step_constants(simu.V, np.complex64)
+    simu._precompute_step_constants(-absorbing, np.complex64)
     assert simu._density_is_pumped()
     assert not simu._density_is_pumped(backward=True)
 
