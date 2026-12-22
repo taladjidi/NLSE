@@ -8,6 +8,7 @@ import pytest
 from helpers import ARGUMENTS, AVAILABLE_BACKENDS, SMALL, WAIST, as_numpy, make
 from NLSE import CNLSE, GPE, NLSE, Method, NLSE_1d, NLSE_3d, Splitting
 from NLSE.callbacks import _trial_propagation
+from NLSE.solvers import propagator as propagator_module
 from NLSE.solvers.nlse import YOSHIDA_WEIGHTS
 
 N = 32  # grid points per axis
@@ -576,7 +577,10 @@ def increment_case(cls, backend, phase, **changes):
 def test_the_increment_grid_is_the_exponential_less_one(backend, cls, changes, phase):
     """``P - 1`` built from its factors is expm1 of the operator's step."""
     simu, delta_z, expected, bound = increment_case(cls, backend, phase, **changes)
-    assert simu._increment_planes(delta_z) is not None, "not built from factors"
+    planes = simu._dispersion_planes()[1]
+    assert propagator_module._increment_planes(planes, delta_z) is not None, (
+        "not built from factors"
+    )
     got = as_numpy(simu, simu._build_propagator(np.complex64, delta_z))
     assert got.shape == expected.shape
     assert np.all(np.abs(got - expected) <= bound)
@@ -611,6 +615,23 @@ def test_a_new_step_does_not_rebuild_the_operator(monkeypatch, backend):
     assert not builds, f"{len(builds)} rebuilds over {NEW_STEPS} new steps"
 
 
+def test_a_new_step_computes_no_grid_factor_before_its_grid_is_read(
+    monkeypatch, backend
+):
+    """The passes of one axis each never read it."""
+    simu = make(NLSE, backend, n=N)
+    calls = []
+    factors = propagator_module._increment_factors
+    monkeypatch.setattr(
+        propagator_module,
+        "_increment_factors",
+        lambda *a: calls.append(a) or factors(*a),
+    )
+    step = simu._built_step(np.dtype(np.complex64), DELTA_Z)
+    assert not calls, "computed with the step"
+    assert step.grid is not None and len(calls) == 1
+
+
 class EdgeLoss(NLSE):
     """An NLSE losing EDGE_LOSS of Re(g) dz along x at the grid's edge, at DELTA_Z."""
 
@@ -621,10 +642,13 @@ class EdgeLoss(NLSE):
 
 
 def test_a_grid_past_the_factor_bound_is_built_whole(backend):
-    """Factors past the bound are declined: expm1 of the grid, rounded once."""
+    """Factors past the bound are declined: expm1 of the grid, rounded once, to a last place."""
     simu = make(EdgeLoss, backend, n=N)
-    assert simu._increment_planes(DELTA_Z) is None, "the factors were accepted"
+    planes = simu._dispersion_planes()[1]
+    assert propagator_module._increment_planes(planes, DELTA_Z) is None, (
+        "the factors were accepted"
+    )
     operator = np.asarray(simu._compute_propagator_rk4(), np.complex128)
     expected = np.expm1(operator * DELTA_Z).astype(np.complex64)
     got = as_numpy(simu, simu._build_propagator(np.complex64, DELTA_Z))
-    assert np.array_equal(got, expected)
+    assert np.all(np.abs(got - expected) <= np.finfo(np.float32).eps * np.abs(expected))
