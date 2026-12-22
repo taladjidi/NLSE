@@ -566,9 +566,12 @@ def test_a_pass_that_does_not_build_is_asked_once(kind, gpu, monkeypatch):
     assert len(attempts) == len(set(attempts)), attempts
 
 
-def solver_runs(gpu, make_solver, field, splitting, monkeypatch, **options):
-    """Return the passes' field and the FFT path's, the passes checked taken.
+def solver_runs(
+    gpu, make_solver, field, splitting, monkeypatch, served=True, **options
+):
+    """Return the passes' field and the FFT path's, the passes checked ``served``.
 
+    ``served``: whether the passes are to take every segment or to decline every one.
     ``options`` holds what out_field takes besides.
     """
     taken, results = [], []
@@ -579,7 +582,7 @@ def solver_runs(gpu, make_solver, field, splitting, monkeypatch, **options):
             field, STEPS * DZ, delta_z=DZ, splitting=splitting, verbose=False, **options
         )
         results.append(np.asarray(gpu.to_numpy(out)))
-    assert taken and all(taken), "the passes did not step it"
+    assert taken and set(taken) == {served}, f"passes taken: {taken}"
     return results
 
 
@@ -691,12 +694,68 @@ class CurvedExciton(DDGPE):
         return branches
 
 
-@pytest.mark.parametrize("cls", [DDGPE, CurvedExciton])
-def test_only_ddgpe_s_own_branches_are_said_to_be_flat(cls, gpu):
-    """A solver that overrides the branches says nothing of a flat exciton."""
-    simu = polariton_solver(gpu.name, cls=cls)
+def curve_exciton(operator):
+    """Return the operator with half the cavity's added to the exciton's."""
+    curved = operator.copy()
+    curved[..., 0, :, :] += curved[..., 1, :, :] / 2
+    return curved
+
+
+class CurvedOnGrid(DDGPE):
+    """A DDGPE whose exciton disperses on the grid's operator alone."""
+
+    def _operator_on_grid(self):
+        """Return DDGPE's operator, the exciton's curved."""
+        return curve_exciton(super()._operator_on_grid())
+
+
+def curved_rk4(own):
+    """Return ``own()``, a _compute_propagator_rk4, the exciton's curved."""
+    return curve_exciton(own())
+
+
+def curved_rk4_solver(backend):
+    """Return DDGPE with a curved _compute_propagator_rk4 set on the instance."""
+    simu = polariton_solver(backend)
+    simu._compute_propagator_rk4 = functools.partial(
+        curved_rk4, simu._compute_propagator_rk4
+    )
+    return simu
+
+
+# Solvers whose exciton disperses, by what was overridden.
+DISPERSING_EXCITONS = {
+    "branches": functools.partial(polariton_solver, cls=CurvedExciton),
+    "operator on grid": functools.partial(polariton_solver, cls=CurvedOnGrid),
+    "instance rk4": curved_rk4_solver,
+}
+
+
+@pytest.mark.parametrize("case", [None, *DISPERSING_EXCITONS])
+def test_only_a_flat_exciton_is_said_to_be_flat(case, gpu):
+    """A solver whose exciton disperses says nothing of a flat one."""
+    make_solver = DISPERSING_EXCITONS.get(case, polariton_solver)
+    simu = make_solver(gpu.name)
     step = simu._built_step(np.dtype(np.complex64), DZ)
-    assert (simu._linear_step(step, DZ, N).factors is None) == (cls is CurvedExciton)
+    assert (simu._linear_step(step, DZ, N).factors is None) == (case is not None)
+
+
+@pytest.mark.parametrize("case", ["operator on grid", "instance rk4"])
+def test_a_dispersing_exciton_s_run_matches_the_fft_path(case, gpu, monkeypatch):
+    """The passes decline a curved exciton, so it keeps its dispersion."""
+    make_solver = DISPERSING_EXCITONS[case]
+    simu = make_solver(gpu.name)
+    passes, fft = solver_runs(
+        gpu,
+        make_solver,
+        polariton_field(simu),
+        Splitting.LIE,
+        monkeypatch,
+        served=False,
+        laser_excitation=None,
+        callback_args=[pump_and_probe(simu)],
+    )
+    assert relative_l2(passes, fft) < FFT_PATH_RTOL
 
 
 def pair_solver(backend, axes=2, grid=(N, N), wells=False, **medium):

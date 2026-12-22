@@ -40,17 +40,14 @@ NOISE_AREA_FACTOR = 4
 # Bits of the noise generator's key: Philox4x32's two 32-bit key words
 # (native/cpu/noise.cpp).
 SEED_BITS = 64
-# The two components of a DDGPE field, exciton then cavity, each its own noise.
-NOISE_COMPONENTS = 2
+# The two components of a DDGPE field, exciton then cavity.
+FIELD_COMPONENTS = 2
 # Share of a Strang step the reservoir takes on each side of it: R(h/2) S(h) R(h/2).
 RESERVOIR_HALF = 0.5
 # The reservoir sub-step's coefficients: amplitude, decay, gain, phase_n, phase_i.
 RESERVOIR_COEFFICIENTS = 5
 # An amplitude decays at half its density's rate, unitless: |psi|^2 loses gamma_in.
 AMPLITUDE_PER_DENSITY = 0.5
-
-# What makes the exciton's propagator flat over the grid; a subclass's own may not.
-FLAT_EXCITON = ("_branches", "_branches_at", "_compute_propagator_rk4")
 
 
 def checked_seed(seed: int) -> int:
@@ -487,7 +484,7 @@ class DDGPE(CNLSE):
         # A Wiener increment's variance, not its deviation, grows with dt.
         increment = np.sqrt(abs(dt))
         area = NOISE_AREA_FACTOR * (simu.delta_X * simu.delta_Y)
-        scales = np.empty((*lead, NOISE_COMPONENTS))
+        scales = np.empty((*lead, FIELD_COMPONENTS))
         for component, gamma in ((0, simu.gamma), (1, simu.gamma2)):
             # np.asarray: MLX holds a per-member gamma on the device during a run.
             # The conversion into the reservoir is each component's loss too.
@@ -663,10 +660,7 @@ class DDGPE(CNLSE):
             np.ndarray: ``(..., 2, NY, NX)``, the exciton's flat; the leading
                 axes are a batched omega_pump's.
         """
-        return self._branches_at(self.Kxx**2 + self.Kyy**2)
-
-    def _branches_at(self, K2: np.ndarray) -> np.ndarray:
-        """Return ``_branches`` at squared in-plane wavenumbers, a 2D array."""
+        K2 = self.Kxx**2 + self.Kyy**2
         cavity = self.omega_cav * np.sqrt(1 + K2 / self.k_z**2)
         exciton = np.full_like(cavity, self.omega_exc)
         return np.array([exciton, cavity]) - self.omega_pump
@@ -675,23 +669,40 @@ class DDGPE(CNLSE):
         """Compute the raw DDGPE polariton dispersion operators for RK4."""
         return -1j * self._branches()
 
+    def _flat_exciton(self) -> np.ndarray | None:
+        """Return the exciton's eigenvalue of the dispersion operator, if flat.
+
+        Returns:
+            np.ndarray or None: One per member, the -1j included; None where a
+                member's exciton disperses.
+        """
+        split = self._dispersion_splits()
+        if split is None:
+            return None
+        # The operator is (..., 2, NY, NX): every other plane is an exciton's.
+        planes = split[1][::FIELD_COMPONENTS]
+        if not all(
+            plane is not None
+            and np.all(plane[0] == plane[0][0])
+            and np.all(plane[1] == plane[1].flat[0])
+            for plane in planes
+        ):
+            return None
+        return np.array([first[0] + rest.flat[0] for first, rest in planes])
+
     def _linear_step(
         self, step: StepPropagator, delta_z: float, rows: int
     ) -> LinearStep:
         """Return the pair's linear sub-step of ``delta_z``, as ``NLSE._linear_step``.
 
         Its factors say that the exciton's propagator is flat, where the backend
-        takes them and ``_branches`` made it.
+        takes them and the dispersion operator is.
         """
-        if (
-            self._backend.takes_component_factors
-            and self._built_now(step) is not None
-            and all(getattr(type(self), n) is getattr(DDGPE, n) for n in FLAT_EXCITON)
-        ):
-            exciton = np.ravel(self._branches_at(np.zeros((1, 1)))[..., 0, 0, 0])
-            factors = ((np.expm1(-1j * exciton * delta_z),), None)
+        if self._backend.takes_component_factors and self._built_now(step) is not None:
+            exciton = self._flat_exciton()
         else:
-            factors = None
+            exciton = None
+        factors = None if exciton is None else ((np.expm1(exciton * delta_z),), None)
         return LinearStep(delta_z, step, step.unnorm, factors)
 
     def _dispersion_operator(self) -> np.ndarray:

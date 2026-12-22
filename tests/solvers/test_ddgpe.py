@@ -725,6 +725,15 @@ def test_a_batched_omega_runs_each_member_at_its_own(backend) -> None:
         assert error <= BATCH_RTOL, f"member {member} is {error:.2e} off its own run"
 
 
+def test_a_batched_detuning_leaves_each_member_s_exciton_flat() -> None:
+    """_flat_exciton gives the exciton's eigenvalue, one per member."""
+    detunings = detuning * MEMBER_OMEGAS.reshape(-1, 1, 1, 1)
+    simu = make_solver(n=UNIFORM_N, detuning=detunings)
+    expected = -1j * (omega_exc - np.ravel(simu.omega_pump))
+    assert expected.size == MEMBER_OMEGAS.size
+    np.testing.assert_array_equal(simu._flat_exciton(), expected)
+
+
 def noop_callback(simu, A, z, i) -> None:
     """Do nothing: its presence keeps a run on the callback path."""
 
