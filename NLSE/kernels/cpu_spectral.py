@@ -133,8 +133,8 @@ class SpectralStep:
         ValueError: If the library takes no plan of the grid.
     """
 
-    # The plan's buffers are its own: none for the unblocked step to share.
-    increment = None
+    # The step's buffers are its own: none for the unblocked step to share.
+    lends_increment = False
 
     def __init__(self, shape: tuple, dtype: np.dtype, threads: int) -> None:
         self._handle = None
