@@ -5,20 +5,30 @@ import functools
 import numpy as np
 import pytest
 from helpers import AVAILABLE_BACKENDS, make
-from NLSE import CNLSE, NLSE, Method, NLSE_3d, Splitting
+from NLSE import CNLSE, NLSE, CNLSE_1d, Method, NLSE_3d, Splitting
 from scipy.constants import c
 
 N = 64
 L = 1e-3
 WAIST = 2.23e-3
 WINDOW = 4 * WAIST
-# Relative. At COUPLED_PHASE the scalar bracket of a merged run is off by
-# 1.3e-3 (CPU and MLX, measured 2026-11-27); the run without it by 0.
+# Relative. The coupled runs: merged against stepped, at most 6e-7 apart
+# on the CPU. One half step's loss left out is alpha dz / 4 = 2.5e-4.
 COUPLED_TOLERANCE = 1e-5
-# Phase per step, rad: large, so that a wrong half step shows.
-COUPLED_PHASE = 0.5
-# Loss of both components (1/m), so that the second one's is in the run too.
+COUPLED_STEPS = 20
+# Loss of the first component (1/m), and the second one's over it: unequal, so
+# that a component losing at the other's rate shows.
 COUPLED_ALPHA = 20
+COUPLED_LOSS_RATIO = 0.35
+# Each component's loss over COUPLED_ALPHA (COUPLED_LOSS_RATIO times it for the
+# second), one per batch member: unequal, one gain, one lossless each.
+BATCH_LOSS_1 = np.array([1, 0, -0.5]).reshape(3, 1, 1, 1)
+BATCH_LOSS_2 = np.array([-1, 1, 0]).reshape(3, 1, 1, 1)
+RABI = 1e3  # rad/m
+# A potential well for both components, dimensionless.
+COUPLED_POTENTIAL = 1e-4 * np.exp(
+    -(np.linspace(-1, 1, N)[:, None] ** 2 + np.linspace(-1, 1, N) ** 2) / 0.1
+).astype(np.float32)
 # The 3D case: points per axis, steps over L, the pulse's window (s) and its
 # 1/e half-width as a fraction of it, energy (J) and saturation (W/m^2) (about
 # 5 rad at the peak over L: k*n2*I*L/(1 + I/Isat) with I = 6e5 W/m^2), and
@@ -64,9 +74,9 @@ def build(backend, cls=NLSE, **overrides):
     return make(cls, backend, n=N, **params)
 
 
-def propagate(solver, coupled=False, phase=0.1, callback=None):
+def propagate(solver, phase=0.1):
     """Run one propagation at a step giving this phase, in Strang splitting."""
-    A = beam(coupled)
+    A = beam()
     prepared, _ = solver._prepare_output_array(A.copy(), normalize=True)
     solver._precompute_step_constants(solver.V, np.complex64)
     rates = solver._energy_rates(prepared)
@@ -79,7 +89,6 @@ def propagate(solver, coupled=False, phase=0.1, callback=None):
         plot=False,
         splitting=Splitting.STRANG,
         method=Method.SPLIT_STEP,
-        callback=callback,
     )
     return np.asarray(solver._backend.to_numpy(out))
 
@@ -309,23 +318,122 @@ def no_callback(simu, A, z, i):
     """Do nothing: any callback keeps a run off the merged path."""
 
 
-def run_coupled(backend_name, callback):
-    """Return a lossy two-component Strang run, stepped under this callback."""
-    solver = build(backend_name, cls=CNLSE, symmetric=False, alpha=COUPLED_ALPHA)
-    return propagate(solver, coupled=True, phase=COUPLED_PHASE, callback=callback)
+def run_coupled(backend_name, cls, callback, **overrides):
+    """Return a two-component Strang run of a class, stepped under this callback."""
+    solver = build(backend_name, cls=cls, symmetric=False, **overrides)
+    solver.alpha2 = COUPLED_LOSS_RATIO * solver.alpha
+    A = beam(coupled=True)
+    A = A[:, N // 2].copy() if cls is CNLSE_1d else A
+    out = solver.out_field(
+        A,
+        L,
+        delta_z=L / COUPLED_STEPS,
+        verbose=False,
+        plot=False,
+        splitting=Splitting.STRANG,
+        callback=callback,
+    )
+    return np.asarray(solver._backend.to_numpy(out))
 
 
 @pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
-def test_a_coupled_strang_run_keeps_its_cross_coupling(backend_name):
-    """A coupled run must not take the scalar half steps of a merged one."""
-    assert not CNLSE._lie_step_is_strang_body
-    stepped = run_coupled(backend_name, no_callback)
-    merged = run_coupled(backend_name, None)
+@pytest.mark.parametrize("cls", [CNLSE, CNLSE_1d])
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"alpha": 0},
+        {"alpha": COUPLED_ALPHA},
+        {"alpha": COUPLED_ALPHA, "V": COUPLED_POTENTIAL},
+    ],
+    ids=["lossless", "lossy", "lossy with V"],
+)
+def test_a_coupled_strang_run_merges_its_halves(backend_name, cls, overrides):
+    """Merged halves keep the cross coupling and both losses, the run its answer."""
+    if cls is CNLSE_1d and "V" in overrides:
+        overrides = {**overrides, "V": COUPLED_POTENTIAL[N // 2]}
+    solver = build(backend_name, cls=cls, **overrides)
+    solver._precompute_step_constants(solver.V, np.complex64)
+    assert solver._merges_strang_halves(Splitting.STRANG)
+    stepped = run_coupled(backend_name, cls, no_callback, **overrides)
+    merged = run_coupled(backend_name, cls, None, **overrides)
     difference = np.max(np.abs(merged - stepped)) / np.max(np.abs(stepped))
     assert difference < COUPLED_TOLERANCE, (
-        f"{backend_name}: a coupled Strang run differs by {difference:.3e} from "
-        f"the same run stepped under a callback"
+        f"{backend_name}: a merged coupled Strang run differs by {difference:.3e} "
+        f"from the same run stepped under a callback"
     )
+
+
+def run_losses(backend_name, A, alpha, alpha2, callback):
+    """Return a CNLSE Strang run of ``A`` with these two losses."""
+    solver = build(backend_name, cls=CNLSE, symmetric=False, alpha=alpha)
+    solver.alpha2 = alpha2
+    solver._precompute_step_constants(solver.V, np.complex64)
+    assert solver._merges_strang_halves(Splitting.STRANG)
+    out = solver.out_field(
+        A.copy(),
+        L,
+        delta_z=L / COUPLED_STEPS,
+        verbose=False,
+        plot=False,
+        splitting=Splitting.STRANG,
+        callback=callback,
+    )
+    return np.asarray(solver._backend.to_numpy(out))
+
+
+@pytest.mark.parametrize("callback", [None, no_callback], ids=["merged", "called back"])
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+def test_a_coupled_batch_keeps_each_members_losses(backend_name, callback):
+    """Each member of a batch, merged or not, is its own run, stepped under a callback."""
+    alpha = COUPLED_ALPHA * BATCH_LOSS_1
+    alpha2 = COUPLED_LOSS_RATIO * COUPLED_ALPHA * BATCH_LOSS_2
+    A = beam(coupled=True)
+    batch = np.stack([A] * len(alpha))
+    stepped = run_losses(backend_name, batch, alpha, alpha2, callback)
+    for k in range(len(alpha)):
+        alone = run_losses(
+            backend_name, A, alpha[k].item(), alpha2[k].item(), no_callback
+        )
+        difference = np.max(np.abs(stepped[k] - alone)) / np.max(np.abs(alone))
+        assert difference < COUPLED_TOLERANCE, (
+            f"{backend_name}: member {k} of a coupled batch differs by "
+            f"{difference:.3e} from the same run alone"
+        )
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+def test_a_merged_coupled_run_takes_lie_steps(backend_name):
+    """On the solver's own path, a merged coupled run's body is a Lie step."""
+    solver = build(backend_name, cls=CNLSE, alpha=COUPLED_ALPHA)
+    seen = []
+    # An instance attribute, so a backend's native segment steps aside.
+    solver._split_step = functools.partial(
+        recorded_split_step, solver, CNLSE._split_step, seen
+    )
+    solver.out_field(
+        beam(coupled=True),
+        L,
+        delta_z=L / COUPLED_STEPS,
+        verbose=False,
+        plot=False,
+        splitting=Splitting.STRANG,
+    )
+    assert set(seen) == {Splitting.LIE}
+    # CUPY calls the step to warm up and to capture it, then replays the graph.
+    if backend_name != "CUPY":
+        assert len(seen) >= COUPLED_STEPS - 1
+
+
+@pytest.mark.parametrize(
+    "omega,V2,merges",
+    [(None, None, True), (0, None, True), (RABI, None, False), (None, "Im", False)],
+)
+def test_a_coupled_merge_declines_where_it_is_not_exact(omega, V2, merges):
+    """A Rabi rotation stands between two halves; a complex V2 is applied frozen."""
+    solver = build("CPU", cls=CNLSE, omega=omega)
+    solver.V2 = None if V2 is None else COMPLEX_POTENTIAL
+    solver._precompute_step_constants(solver.V, np.complex64)
+    assert solver._merges_strang_halves(Splitting.STRANG) is merges
 
 
 def run_rk4(backend_name, splitting):

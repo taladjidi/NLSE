@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 from helpers import as_numpy, skip_without_double
 from NLSE import CNLSE, NLSE, ChiTable, Method, NLSE_1d, NLSE_3d, Splitting
-from NLSE.solvers.nlse import CHI_PEAK_RTOL
+from NLSE.solvers.chi_run import CHI_PEAK_RTOL
 from scipy.constants import c, epsilon_0
 from scipy.special import lambertw
 

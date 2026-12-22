@@ -140,6 +140,7 @@ cache-keys = [
   { file = "pyproject.toml" },
   { file = "native/**/*" },
   { file = "NLSE/kernels/shared_source/chi_medium.h" },
+  { file = "NLSE/kernels/shared_source/loss_series.h" },
   { file = "NLSE/kernels/mlx_source/rotation.metal" },
 ]
 

@@ -10,8 +10,11 @@ inline float2 nlse_turn(float phase) {
     return float2(-2.0f * half_sin * half_sin, 2.0f * half_sin * half_cos);
 }
 
-// a exp(i phase), its change added last.
-inline float2 nlse_rotate(float2 a, float phase) {
+// a exp(i phase) - a.
+inline float2 nlse_change(float2 a, float phase) {
     const float2 t = nlse_turn(phase);
-    return a + float2(fma(a.x, t.x, -(a.y * t.y)), fma(a.x, t.y, a.y * t.x));
+    return float2(fma(a.x, t.x, -(a.y * t.y)), fma(a.x, t.y, a.y * t.x));
 }
+
+// a exp(i phase), its change added last.
+inline float2 nlse_rotate(float2 a, float phase) { return a + nlse_change(a, phase); }

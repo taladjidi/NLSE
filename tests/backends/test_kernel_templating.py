@@ -20,6 +20,7 @@ SOURCE_DIALECTS = [
     (source, dialect)
     for source in (
         templating.moments_source,
+        templating.pair_peak_source,
         templating.chi_source,
         templating.radial_source,
     )
@@ -85,11 +86,11 @@ SCALARS = {"dz": 0.25, "alpha": 0.5, "g": 2.0, "Isat": 8.0}
 # A device address, in bytes, with bits set in both halves of its word.
 POINTER = 0x7F00DEADBEE0
 
-# The lossy step's limit and pass count, which each dialect writes for itself:
-# how a Python module and a C source spell them. libnlse_cpu is the reference,
-# as kernels/cpu.py reads it.
-_PY_LOSS = (r"^_LOSS_SOLVED_LIMIT = (\S+)$", r"for _ in range\((\d+)\):")
-_C_LOSS = (r"^#define NLSE_LOSS_SOLVED_LIMIT (\S+)$", r"pass < (\d+); \+\+pass")
+# The lossy step's limit, which each dialect writes for itself: how a Python
+# module and a C source spell it. libnlse_cpu is the reference, as
+# kernels/cpu.py reads it.
+_PY_LOSS = r"^_LOSS_SOLVED_LIMIT = (\S+)$"
+_C_LOSS = r"^#define NLSE_LOSS_SOLVED_LIMIT (\S+)$"
 LOSS_MODEL_COPIES = {
     "NLSE/kernels/mlx_kernels.py": _PY_LOSS,
     "NLSE/kernels/cuda_source/nonlinear_step.cuh": _C_LOSS,
@@ -307,7 +308,7 @@ def test_an_increment_twin_is_its_plain_twin_plus_the_add(base, suffix):
 # its grid twin reads as grids; a marker line, as the source writes one.
 GRID_BASES = {
     "nl_prop": ("alpha", "g", "Isat"),
-    "nl_prop_c": ("alpha", "g11", "g12", "Isat1", "Isat2"),
+    "nl_prop_c": ("alpha", "g11", "g12", "Isat1", "Isat2", "alpha2"),
     "rk4_nl_rhs": ("alpha", "g", "Isat"),
     "square_mod_rk4_stage": ("alpha", "g", "Isat"),
     "rk4_nl_rhs_c": ("alpha", "g11", "g12", "Isat1", "Isat2"),
@@ -319,7 +320,7 @@ GRID_MARKER = re.compile(r"^// \{\{(END_)?GRID_BLOCK\}\}.*\n", re.MULTILINE)
 GRID_TERMS = {
     "OpenCL": (
         r"__global const float* \1, const int \1_start",
-        r"\1[\1_start + idx - (int)get_global_offset(0)]",
+        r"\1[\1_start + GRID_ID]",
     ),
     "CUDA": (r"const float* \1", r"\1[idx]"),
 }
@@ -385,8 +386,10 @@ def test_the_step_is_written_once():
     """kernels.cu and fft_callbacks.cu call the step rather than restating it."""
     kernels = code_of((SOURCES / "cuda_source" / "kernels.cu").read_text())
     callbacks = code_of(templating.CALLBACK_SOURCE.read_text())
-    assert "nlse_loss_factor(" not in kernels, "kernels.cu restates the step"
-    assert "nlse_loss_factor(" not in callbacks, "fft_callbacks.cu restates the step"
+    assert "nlse_loss_saturation(" not in kernels, "kernels.cu restates the step"
+    assert "nlse_loss_saturation(" not in callbacks, (
+        "fft_callbacks.cu restates the step"
+    )
     assert kernels.count("nlse_nonlinear_element(") == len(STEP_KERNELS), (
         f"{' and '.join(STEP_KERNELS)} should each call the shared step once"
     )
@@ -444,7 +447,11 @@ def test_each_width_calls_its_own_math(dtype):
         templating.cuda_kernel_template() + templating.CALLBACK_SOURCE.read_text()
     )
     functions = {*re.findall(r"(\w+)\{\{FP_SUFFIX\}\}", templates), SINCOS}
+    # loss_series.h serves three dialects, so it calls the fma each overloads by type
+    loss = templating.fill_types(templating.loss_source("CUDA"), dtype, "CUDA")
     code = cuda_source(dtype)
+    assert code_of(loss) in code
+    code = code.replace(code_of(loss), "")
     for function in sorted(functions):
         assert re.search(rf"\b{function}{MATH_SUFFIX[fp]}\(", code), (
             f"{dtype}: {function} is never called in its {fp} form"
@@ -547,8 +554,10 @@ def test_only_the_batched_callback_wraps_the_propagator():
         templating.CALLBACK_SOURCE,
         templating.NONLINEAR_SOURCE,
         templating.MOMENTS_SOURCE,
+        templating.PAIR_PEAK_SOURCE,
         templating.CHI_SOURCE,
         templating.FUSED_AXIS_SOURCE,
+        templating.LOSS_SOURCE,
     ],
 )
 def test_the_callback_source_uses_only_known_placeholders(path):
@@ -558,6 +567,33 @@ def test_the_callback_source_uses_only_known_placeholders(path):
     assert not unknown, (
         f"{path.name} uses placeholders no backend fills in: {sorted(unknown)}"
     )
+
+
+def opencl_kernel_source():
+    """Return the OpenCL kernels' source at complex64, as kernels/cl.py builds it."""
+    pytest.importorskip("pyopencl")
+    from NLSE.kernels import cl as cl_kernels
+
+    return cl_kernels._get_kernel_source("complex64")
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        templating.cuda_kernel_template,
+        lambda: templating.store_callbacks_source("complex64"),
+        lambda: templating.fused_axis_source("CUDA", {}),
+        lambda: templating.fused_axis_source("OpenCL", {}),
+        opencl_kernel_source,
+    ],
+    ids=["cuda", "callbacks", "cuda_fused_axis", "opencl_fused_axis", "opencl"],
+)
+def test_each_source_holds_the_loss_once(build):
+    """Every generated source defines the loss series once, and no old solve."""
+    source = build()
+    assert source.count("nlse_loss_saturation(const") == 1
+    assert "nlse_loss_factor" not in source
+    assert "nlse_pair_loss" not in source
 
 
 def nonlinear_struct(dtype):
@@ -669,7 +705,7 @@ def test_v_suffix_names_the_twin_a_potential_needs(V, suffix):
 
 @pytest.mark.parametrize("path", LOSS_MODEL_COPIES)
 def test_each_dialect_carries_the_cpu_loss_model(path):
-    """A dialect's limit and pass count are the CPU kernels'.
+    """A dialect's limit is the CPU kernels'.
 
     Read as text: the CuPy and MLX modules do not import everywhere, and a
     copy that drifted would otherwise show only on the device it runs on.
@@ -677,17 +713,12 @@ def test_each_dialect_carries_the_cpu_loss_model(path):
     Args:
         path (str): The source, from the repository's root.
     """
-    limit_pattern, passes_pattern = LOSS_MODEL_COPIES[path]
     source = (REPO / path).read_text()
-    limits = [float(x) for x in re.findall(limit_pattern, source, re.MULTILINE)]
-    passes = [int(x) for x in re.findall(passes_pattern, source)]
+    found = re.findall(LOSS_MODEL_COPIES[path], source, re.MULTILINE)
+    limits = [float(x) for x in found]
     assert limits == [cpu_kernels._LOSS_SOLVED_LIMIT], (
         f"{path} solves the lossy step up to {limits} where kernels/cpu.py "
         f"stops at {cpu_kernels._LOSS_SOLVED_LIMIT}"
-    )
-    assert passes == [cpu_kernels._LOSS_PASSES], (
-        f"{path} iterates the loss {passes} times where kernels/cpu.py takes "
-        f"{cpu_kernels._LOSS_PASSES} passes"
     )
 
 
@@ -716,7 +747,12 @@ def test_radial_source_refuses_metal():
 
 @pytest.mark.parametrize(
     "source",
-    [templating.moments_source, templating.chi_source, templating.radial_source],
+    [
+        templating.moments_source,
+        templating.pair_peak_source,
+        templating.chi_source,
+        templating.radial_source,
+    ],
 )
 def test_opencl_casts_no_local_id_past_a_barrier(source):
     """PoCL 6.0 can lose a cast of the local id across a barrier."""

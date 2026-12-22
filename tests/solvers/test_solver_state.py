@@ -20,7 +20,7 @@ from NLSE import CNLSE, DDGPE, GPE, NLSE, Method, Splitting, progress
 from NLSE.backends import get_backend, list_available_backends
 from NLSE.callbacks import adapt_delta_z
 from NLSE.solvers.nlse import DEFAULT_MIN_STEPS, DEFAULT_PHASE_PER_STEP
-from NLSE.solvers.run import HostStepper
+from NLSE.solvers.run import HostStepper, Propagation
 from NLSE.solvers.step_size import (
     CAPPED_STEP_FRACTION,
     RK4_CUBIC_RADIUS,
@@ -350,7 +350,7 @@ class TestCallbackArguments:
     def test_no_callbacks_is_a_run_without_one(self, none, monkeypatch):
         """An empty list or tuple of callbacks runs as no callback does."""
         called = Mock(side_effect=AssertionError("the callbacks ran"))
-        monkeypatch.setattr(NLSE, "_run_callbacks", called)
+        monkeypatch.setattr(Propagation, "_call_back", called)
         runs = [
             make_solver().out_field(
                 gaussian_input(), 1e-3, delta_z=2e-4, verbose=False, callback=given
@@ -1355,7 +1355,7 @@ class TestArraysComeBackFromTheDevice:
                 callback=raise_midway,
             )
 
-        for attr in simu._gpu_array_attrs:
+        for attr in (*simu._gpu_array_attrs, "propagator"):
             value = getattr(simu, attr, None)
             if value is not None:
                 assert isinstance(value, np.ndarray), (
@@ -1364,18 +1364,18 @@ class TestArraysComeBackFromTheDevice:
 
     @pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
     def test_the_propagator_comes_back_only_when_read(self, backend_name):
-        """The one array a run leaves on the device, until it is read.
+        """A run leaves its propagator unread, and the first read brings it back.
 
-        Most callers never read it. Read, it is the host array the run used,
-        as it always was, and it is brought back once rather than every read.
+        Most callers never read it. Read, it is the host array of the propagator the
+        run stepped with, and it is brought back once rather than every read.
         """
         simu = self.solver(backend_name)
         if not simu._backend.is_device_backend:
             pytest.skip("a host backend never moves the propagator")
         simu.out_field(gaussian_input(), 2e-3, verbose=False, plot=False, delta_z=1e-4)
-        left = simu._propagator
-        assert not isinstance(left, np.ndarray), "the run brought the propagator back"
-        expected = np.asarray(simu._backend.to_numpy(left))
+        assert "grid" not in vars(simu._linear), "the run brought the propagator back"
+        built = simu._build_propagator(np.dtype(np.complex64), simu._step_in_force)
+        expected = np.asarray(simu._backend.to_numpy(built))
         read = simu.propagator
         assert isinstance(read, np.ndarray), (
             f"reading the propagator gave a {type(read).__name__}"

@@ -23,6 +23,7 @@ from helpers import (
     mlx_field,
     native_run,
     relative_error,
+    run_segment,
 )
 from NLSE import (
     CNLSE,
@@ -38,9 +39,9 @@ from NLSE import (
 )
 from NLSE.backends import DeviceError, get_backend
 from NLSE.backends.backend import LinearStep, Segment
+from NLSE.solvers.chi_run import CHI_PEAK_RTOL
 from NLSE.solvers.cnlse import COUPLED_BYPASSED, COUPLED_RK4_BYPASSED
 from NLSE.solvers.nlse import (
-    CHI_PEAK_RTOL,
     NATIVE_BYPASSED,
     NONLOCAL_BYPASSED,
     RK4_BYPASSED,
@@ -186,7 +187,7 @@ RADIAL_SPREAD = {Method.SPLIT_STEP: 1.6, Method.RK4: 2.2}
 # A grid with a prime factor above 13, transformed by Rader's algorithm.
 NON_SMOOTH_N = 170
 # What a tuned grid may run with: a candidate, not the default.
-TUNED = (16,)
+TUNED = (16, 2)
 # Gaussian diffraction, as test_closed_forms.py runs it: w(zR) = sqrt(2) w0,
 # in a medium longer than zR, 0.16 m, so in one segment.
 DIFFRACTION_N, DIFFRACTION_WINDOW, DIFFRACTION_WAIST = 256, 4e-3, 200e-6
@@ -325,7 +326,9 @@ def runs(monkeypatch):
     Pinned, so a fresh cache's measurement runs are not counted: every run
     recorded is a segment's. A segment is one run (``whole_segment``).
     """
-    monkeypatch.setattr(metal_tuning, "setting", lambda grid: metal_tuning.UNTUNED)
+    monkeypatch.setattr(
+        metal_tuning, "setting", lambda grid, batch: metal_tuning.UNTUNED
+    )
     monkeypatch.setattr(metal_tuning, "hankel_product", native_product)
     monkeypatch.setattr(progress.Pacer, "next", whole_segment)
     metal_tuning.forget_contexts()
@@ -358,7 +361,7 @@ def recorded_run(self, run, calls, *args):
     return run(self, *args)
 
 
-def untuned(grid):
+def untuned(grid, batch):
     """``metal_tuning.setting`` pinned to VkFFT's own, for any grid."""
     return metal_tuning.UNTUNED
 
@@ -698,8 +701,10 @@ def test_a_coupled_run_is_as_close_to_cpu_as_mlx(
     with monkeypatch.context() as patch:
         patch.setattr(mlx_backend.MLXBackend, "open_segment", decline)
         mlx = propagate_pair(cls, "MLX", np.complex64, **stepping)
-    assert [(p.coupled, p.nonlocal_response) for p, _ in runs] == [
-        (1, int(nl_length > 0))
+    factors = cls is CNLSE and method is Method.SPLIT_STEP  # a plane's exponentials
+    kind = metal_step.PROPAGATOR_SEPARABLE if factors else metal_step.PROPAGATOR_GRID
+    assert [(p.coupled, p.nonlocal_response, p.propagator) for p, _ in runs] == [
+        (1, int(nl_length > 0), kind)
     ]
     assert relative_error(native, reference) <= error_bound(
         relative_error(mlx, reference)
@@ -960,11 +965,11 @@ def test_a_native_run_is_as_close_to_cpu_as_mlx(
 def test_a_tuned_setting_is_as_close_to_cpu_as_mlx(runs, monkeypatch):
     """A context made with a measured setting, not the defaults."""
     tuned = metal_tuning.Setting(*TUNED)
-    monkeypatch.setattr(metal_tuning, "setting", lambda grid: tuned)
+    monkeypatch.setattr(metal_tuning, "setting", lambda grid, batch: tuned)
     native, mlx = errors(monkeypatch, Splitting.STRANG)
     assert len(runs) == 1
     step = metal_tuning.tuned_step((N, N))
-    assert (step.coalesced_bytes,) == TUNED
+    assert (step.coalesced_bytes, step.fused_columns) == TUNED
     assert native <= error_bound(mlx)
 
 
@@ -1073,7 +1078,7 @@ def test_yoshida_is_fourth_order_natively(runs):
     assert np.log2(coarse / fine) > YOSHIDA_ORDER
 
 
-def raise_runtime_error(*args):
+def raise_runtime_error(*args, **kwargs):
     """Fail as the library does."""
     raise RuntimeError("libnlse_metal: injected")
 
@@ -1502,14 +1507,14 @@ def lie_segment(backend, field, rows):
         g=1.0,
         Isat=np.inf,
         V_scaled=None,
-        linear=lambda: (LinearStep(Z / STEPS, None, False, factors),),
+        linear=lambda: (LinearStep(Z / STEPS, None, False, lambda: factors),),
         transform_axes=2,
     )
 
 
 def run_into(backend, segment, results, i):
     """Run ``segment`` on ``backend``, its field into ``results[i]``."""
-    results[i] = backend.to_numpy(backend.run_segment(segment))
+    results[i] = backend.to_numpy(run_segment(backend, segment))
 
 
 def test_two_threads_on_one_grid_keep_their_own_fields(runs, monkeypatch):
@@ -1523,7 +1528,7 @@ def test_two_threads_on_one_grid_keep_their_own_fields(runs, monkeypatch):
     rng = np.random.default_rng(5)
     fields = [beam(simu) * np.exp(2j * np.pi * rng.random((N, N))) for _ in range(2)]
     segments = [lie_segment(backend, f, rows) for f in fields]
-    alone = [backend.to_numpy(backend.run_segment(s)) for s in segments]
+    alone = [backend.to_numpy(run_segment(backend, s)) for s in segments]
     together = [None, None]
     threads = [
         threading.Thread(target=run_into, args=(backend, segments[i], together, i))
@@ -1953,10 +1958,10 @@ def test_a_segment_leaves_its_input_and_steps_from_its_values(runs, layout):
     """
     backend = get_backend("MLX")
     segment, field = random_segment(backend, 6)
-    expected = np.array(backend.run_segment(segment))
+    expected = np.array(run_segment(backend, segment))
     given = laid_out(field, layout)
     before = np.array(given)
-    out = backend.run_segment(dataclasses.replace(segment, field=given))
+    out = run_segment(backend, dataclasses.replace(segment, field=given))
     assert len(runs) == 2
     np.testing.assert_array_equal(np.array(given), before)
     np.testing.assert_array_equal(np.array(out), expected)
@@ -1970,9 +1975,9 @@ def test_a_field_broadcast_over_a_batch_steps_every_member(runs):
     """
     backend = get_backend("MLX")
     segment, _ = random_segment(backend, 7)
-    alone = np.array(backend.run_segment(segment))
+    alone = np.array(run_segment(backend, segment))
     g = np.ones((BROADCAST_MEMBERS, 1, 1))
-    out = np.array(backend.run_segment(dataclasses.replace(segment, g=g)))
+    out = np.array(run_segment(backend, dataclasses.replace(segment, g=g)))
     assert len(runs) == 2
     assert out.shape == (BROADCAST_MEMBERS, N, N)
     for member in out:

@@ -5,12 +5,11 @@
     python benchmarks/cpu_blocked_step.py --sizes 1024 2048 4096 --dtypes complex128
 
 Each grid is tuned first (``NLSE.backends.tune_cpu_step``), from the cache if
-it holds the grid, and the table says what the tuning chose: blocks of so many
-rows on so many threads and their column pass's store, streamed past the caches
-or plain; "unblocked"; or "batch", which the blocked step declines. "before" is
-the solver without the hook (``CPUBackend.has_linear_nonlinear_step = False``),
-the code as it was; "after" is with it, so on rows it declines, the gain is the
-cost of asking.
+it holds the grid, and the table says what the tuning chose: two passes a step
+in the mixed domain (powers of two) on so many threads; blocks of so many rows on
+so many threads and their column pass's store, streamed past the caches or
+plain; "unblocked"; or "batch", on what its planes were tuned as. "before" is the
+unblocked step (``NLSE_CPU_BLOCKING=0``), "after" the tuned one.
 
 Both sides run in this process, alternating which goes first. Per-step cost is
 the slope between two step counts, so the solver's setup cancels, as in
@@ -19,6 +18,7 @@ timed alone over HOOK_CALLS calls: a number that survives a noisy machine.
 """
 
 import argparse
+import os
 import platform
 import sys
 import time
@@ -29,7 +29,6 @@ import numpy as np
 import scipy
 from NLSE import NLSE, Splitting
 from NLSE.backends import cpu_fft, cpu_tuning, tune_cpu_step
-from NLSE.backends.cpu import CPUBackend
 from profile_backends import ISAT, N2, POWER, WAIST, interleave, step_slope
 
 # Step at 1024^2, scaled by the cell area below: the split step's dispersion
@@ -91,9 +90,9 @@ def time_run(n, steps, dtype, splitting, batch):
     return time.perf_counter() - start
 
 
-def per_step(n, hooked, dtype, splitting, batch):
+def per_step(n, tuned, dtype, splitting, batch):
     """Return the cost of one step, as the slope between two step counts."""
-    CPUBackend.has_linear_nonlinear_step = hooked
+    os.environ["NLSE_CPU_BLOCKING"] = "1" if tuned else "0"
     run = partial(time_run, n, dtype=dtype, splitting=splitting, batch=batch)
     # The warm-up compiles the kernels and fills the pools.
     return step_slope(run, STEPS_LOW, STEPS_HIGH, warm_up=True)
@@ -114,7 +113,7 @@ def time_hook(simu, A, z, i, plans, timing):
     """Time the solver's call of the hook, HOOK_CALLS times, as a callback."""
     if i != HOOK_STEP:
         return
-    args = (A, None, simu.propagator, plans, step_of(simu.NX))
+    args = (A, None, simu._linear, plans, step_of(simu.NX))
     start = time.perf_counter()
     for _ in range(HOOK_CALLS):
         taken = simu._linear_nonlinear_step(*args)
@@ -124,7 +123,7 @@ def time_hook(simu, A, z, i, plans, timing):
 
 def hook_cost(n, dtype, batch):
     """Return the hook's cost per call where it declines, or None if it takes."""
-    CPUBackend.has_linear_nonlinear_step = True
+    os.environ["NLSE_CPU_BLOCKING"] = "1"
     simu = build(n)
     E = field(n, dtype, batch)
     plans = simu._backend.build_fft(E.shape, axes=(-2, -1), dtype=E.dtype)
@@ -148,8 +147,10 @@ def chosen(n, dtype, batch):
         return f"batch of {batch}"
     if entry is None:
         return "not tuned"  # another process is tuning it
-    if entry["rows"] is None:
+    if entry["threads"] is None:
         return "unblocked"
+    if entry["rows"] is None:
+        return f"mixed domain x {entry['threads']}"
     store = "streamed" if entry["streamed"] else "plain"
     return f"{entry['rows']} rows x {entry['threads']}, {store}"
 
@@ -190,7 +191,7 @@ def header(splitting):
 
 
 def main(argv=None):
-    """Tune each grid, then time the step before and after the hook."""
+    """Tune each grid, then time the unblocked step and the tuned one."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sizes", nargs="*", type=int, default=[256, 1024, 2048, 4096])
     parser.add_argument(
@@ -209,13 +210,10 @@ def main(argv=None):
     warnings.filterwarnings("ignore", message="splitting=")  # advice, not timing
     splitting = Splitting(args.splitting)
     header(splitting)
-    try:
-        for dtype in map(np.dtype, args.dtypes):
-            row(min(args.sizes), dtype, splitting, BATCH)
-            for n in args.sizes:
-                row(n, dtype, splitting, 0)
-    finally:
-        CPUBackend.has_linear_nonlinear_step = True
+    for dtype in map(np.dtype, args.dtypes):
+        row(min(args.sizes), dtype, splitting, BATCH)
+        for n in args.sizes:
+            row(n, dtype, splitting, 0)
     return 0
 
 

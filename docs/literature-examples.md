@@ -100,9 +100,6 @@ downstream, the negative-energy modes. The spectra come from one weak kick of
 the stationary state and its free ring-down, and the simulated positive-norm
 branch is asserted against the closed form, column by column and in its slope.
 
-DDGPE's lossy real-space step is still frozen, so it is first order in a
-lossy medium: see [Open](optimization-log.md#open).
-
 Built as `examples/ddgpe_horizon.py`: [its gallery
 page](auto_examples/ddgpe_horizon).
 

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 from NLSE import _native
-from NLSE.kernels import moments
+from NLSE.kernels import moments, pair_peak
 
 # These tests read the tree as text, which pytest-testmon does not follow.
 pytestmark = pytest.mark.untraced
@@ -18,6 +18,7 @@ CPU_HEADER = PROJECT_ROOT / "native" / "cpu" / "include" / "nlse_cpu.h"
 ABI_DEFINE = r"^#define NLSE_CPU_ABI_VERSION (\d+)$"
 MOMENT_DEFINE = r"^#define NLSE_CPU_MOMENT_(\w+) (\d+)"
 MOMENTS_DEFINE = r"^#define NLSE_CPU_MOMENTS (\d+)$"
+PAIR_TERMS_DEFINE = r"^#define NLSE_CPU_PAIR_TERMS (\d+)$"
 # An MLX no extension is built against.
 OTHER_MLX = "0.0.0"
 
@@ -52,6 +53,7 @@ def test_the_header_s_moment_columns_are_the_package_s():
     assert [int(n) for n in re.findall(MOMENTS_DEFINE, header, re.M)] == [
         moments.MOMENTS
     ]
+    assert re.findall(PAIR_TERMS_DEFINE, header, re.M) == [str(pair_peak.TERMS)]
 
 
 def test_the_package_s_own_library_is_found(monkeypatch):

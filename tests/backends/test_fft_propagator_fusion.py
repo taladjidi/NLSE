@@ -46,8 +46,8 @@ COMPLEX_V = (REAL_V * ABSORBING).astype(np.complex64)
 K_HALF = 1e6
 
 
-def no_separable_propagator(dtype, delta_z, rows, unnorm_ifft):
-    """Stand-in for ``NLSE._separable_propagator`` that offers no factors."""
+def no_factors(step, rows):
+    """Stand-in for ``NLSE._propagator_factors`` that offers none."""
     return None
 
 
@@ -102,7 +102,7 @@ def propagate(
                 patch.setattr(_CuFFTPlan, "_callback_plan", refuse_every_callback)
             simu = make(cls, "CUPY", n=N, **dict(physics))
             if not separable:
-                simu._separable_propagator = no_separable_propagator
+                simu._propagator_factors = no_factors
             out = simu.out_field(
                 gaussian(shape, dtype=dtype),
                 STEPS * DELTA_Z,
@@ -414,7 +414,7 @@ def separable_arguments(cp, shape, dtype):
 
     Returns:
         tuple: ``(a, rows, columns)`` on the device; ``rows`` carries 1/N and
-            repeats over the batch, as ``NLSE._separable_propagator``'s does.
+            repeats over the batch, as ``NLSE._separable_factors``'s does.
     """
     rng = np.random.default_rng(0)
     host = rng.normal(size=shape) + 1j * rng.normal(size=shape)
@@ -764,7 +764,7 @@ def test_a_run_frees_its_own_plans_when_a_callback_swaps_the_backend():
         for plan in plans:
             plan.increment  # the property makes the buffer, as a stopped run leaves it
         # No run survives its backend going; its own plans are still freed.
-        with pytest.raises(TypeError):
+        with pytest.raises(AttributeError, match="'NoneType' object has no attribute"):
             simu.out_field(
                 start, STEPS * DELTA_Z, delta_z=DELTA_Z, verbose=False, callback=_to_cpu
             )

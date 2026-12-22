@@ -1,10 +1,11 @@
 """How a batch of simulations splits into kernel launches.
 
-The CUDA and OpenCL kernels take one simulation's parameters as scalars and
-index every array with one flat id. A batch whose parameters differ between
-members, or whose potential is shared by them, is therefore run one launch per
-member. What a member is, and which value of each parameter it takes, follows
-numpy's broadcasting rules against the field; this module states them once.
+The CUDA and OpenCL kernels take one simulation's parameters as scalars. The CUDA
+kernels index every array with one flat id, so a batch whose parameters differ between
+members, or whose potential is shared by them, is run one launch per member; OpenCL's
+launch has a dimension for the members that share both (``member_depth``). What a member
+is, and which value of each parameter it takes, follows numpy's broadcasting rules
+against the field; this module states them once.
 
 Nothing here imports cupy or pyopencl: the rules read shapes and host values
 and cut an array by indexing alone, so a numpy array serves as a device one.
@@ -224,6 +225,30 @@ def loop_depth(field_shape, params, grids):
         if grid is not None and grid.shape != field_shape:
             depth = max(depth, grid_depth(grid.shape, field_shape))
     return depth
+
+
+def member_depth(field_shape, params, grids, depth):
+    """Return how many of ``depth`` leading axes need a launch per member.
+
+    Members past them share their parameters and grids, so a launch with a
+    dimension of its own for them covers them all.
+
+    Args:
+        field_shape (tuple of int): Shape of the field.
+        params (sequence): Physical parameters, host scalars or numpy arrays.
+        grids (sequence): Grid-shaped arrays read alongside the field.
+        depth (int): Leading axes that are members, at least ``loop_depth``'s.
+
+    Returns:
+        int: Index past the last of those axes along which a parameter varies or
+            a grid is not one value.
+    """
+    outer = batch_depth(params, field_shape)
+    for grid in grids:
+        # The grid's own axes among the field's leading ``depth``.
+        axes = max(grid.ndim - (len(field_shape) - depth), 0)
+        outer = max(outer, param_depth(grid.shape[:axes], field_shape[:depth]))
+    return outer
 
 
 def member_grid(grid, field_shape, index):

@@ -184,7 +184,7 @@ calls that raised now run:
 - **numba is no longer a dependency.** `NUMBA_NUM_THREADS` no longer caps the
   CPU step; `NLSE_CPU_THREADS` sizes its pool
   ([environment variables](environment.md)).
-- **`cpu_blocking.json` is at version 10** (5.0.0 wrote version 3), so a
+- **`cpu_blocking.json` is at version 11** (5.0.0 wrote version 3), so a
   file written before is measured again, once. The other cache files are new;
   [Environment variables](environment.md#cache-files) lists them all.
 

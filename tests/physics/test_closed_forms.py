@@ -7,7 +7,7 @@ import pytest
 from helpers import as_numpy, gaussian_beam
 from NLSE import CNLSE, NLSE, CNLSE_1d, Method, NLSE_1d, NLSE_3d, Splitting
 from NLSE.backends import get_backend
-from NLSE.solvers.nlse import _increment_factors
+from NLSE.solvers.propagator import _increment_factors
 from scipy.constants import c, epsilon_0
 from scipy.optimize import brentq
 

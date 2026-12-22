@@ -35,6 +35,16 @@ SAME_ROUNDING = {"x86_64": ("sse41", "scalar"), "arm64": ("neon", "scalar")}
 COUNT = 3 * cpu._SPAN + 905
 DZ, G, ISAT = 0.3, 0.5, 2.0
 G12, ISAT2 = -0.2, 3.0  # the other component's, for the coupled step
+# Each component's loss of a coupled step, in units of its branch's alpha: a
+# solved step where both lose, or one alone, and both off the solved one.
+PAIR_LOSSES = {
+    "lossless": ("lossless", 0, 0),
+    "solved": ("solved", 1, 0.35),
+    "solved_own": ("solved", 1, 0),
+    "solved_other": ("solved", 0, 1),
+    "frozen": ("frozen", 1, 0.35),
+    "frozen_by_the_other": ("frozen", 0.05, 1),
+}
 AXPY_C = 0.37  # an RK4 stage's h / 2, say: no power of 2, so rounded at either width
 RABI_OMEGA = 3.7  # 1/m: omega DZ = 1.11 rad, in no quadrant's corner
 # alpha of each branch: lossless, solved (u = 0.03), frozen (u = 0.6).
@@ -71,26 +81,29 @@ SQUARE_MOD_EPS = 1
 # rounding of the product. Measured at most 0.43 on an M3 Max (neon and scalar;
 # not measured on a Ryzen 3 4100).
 PROPAGATOR_EPS = 1
-# alpha of the solved branch per width: u = 2 alpha DZ with u**5 under eps, as
-# the iteration's error is fifth order (cpu._LOSS_PASSES = 3) and this test is
-# of the rounding: u = 0.03 in float32, 1e-4 in float64.
+# alpha of the solved branch per width: the series' error is u**4 of P, which
+# enters the phase and the loss times dz and u, and this test is of the
+# rounding: u = 0.03 in float32, 1e-4 in float64.
 SOLVED_ALPHA = {np.complex64: 0.05, np.complex128: 1 / 6000}
 # A grid medium's terms, element by element: each element takes option
 # (i // stride) % len(options), so neighbours differ in alpha (lossless, solved,
 # frozen in turn: both regimes in every vector of every ISA) and the other
 # terms change across lanes too.
-GRID_STRIDES = (1, 1, 3, 2, 4)  # alpha, g11, g12, isat1, isat2
-# Terms (alpha, g11, g12, isat1, isat2) off the branches' usual ground: a NaN
+GRID_STRIDES = (1, 1, 3, 2, 4, 5)  # alpha, g11, g12, isat1, isat2, alpha2
+# Terms (alpha, g11, g12, isat1, isat2, alpha2) off the branches' usual ground: a NaN
 # alpha, which solved() leaves frozen, and no saturation at SOLVED_ALPHA's
 # complex64 alpha.
 UNUSUAL_MEDIA = {
-    "nan_alpha": (np.nan, G, G12, ISAT, ISAT2),
-    "infinite_isat": (0.05, G, G12, np.inf, np.inf),
+    "nan_alpha": (np.nan, G, G12, ISAT, ISAT2, 0.05),
+    "nan_alpha2": (0.05, G, G12, ISAT, ISAT2, np.nan),
+    "infinite_isat": (0.05, G, G12, np.inf, np.inf, 0.02),
 }
 # Indices into grid_medium's options, in the kernels' order: (alpha, g11, g12,
-# isat1, isat2) of a coupled step; (alpha, g, isat) of a scalar one.
-COUPLED_TERMS = (0, 1, 2, 3, 4)
+# isat1, isat2, alpha2) of a coupled step, all but alpha2 of a coupled slope;
+# (alpha, g, isat) of a scalar one.
+COUPLED_TERMS = (0, 1, 2, 3, 4, 5)
 SCALAR_TERMS = (0, 1, 3)
+SLOPE_TERMS = 5  # the most a slope takes
 NEWTON_PASSES = 8  # on the exact intensity: converged in 4 from u * sat
 BROADCAST_GRID = 64  # cells a side of the one-axis potential test
 # The FMA probe (nlse_cpu_fma_probe): chains of PROBE_REPS FMAs x + x eps, eps
@@ -100,6 +113,12 @@ BROADCAST_GRID = 64  # cells a side of the one-axis potential test
 # outside it.
 PROBE_EPS = 1e-7
 PROBE_REPS = 1000
+# The solved step at the end of its range, complex128: u = 2 alpha DZ, the end and
+# half of it. SERIES_ERROR: measured 1.1e-9 (one field) and 2.5e-9 (a pair) at
+# u = 0.1, falling 16 times a halving, so halving u divides the error by 10 or more.
+SERIES_U = (0.1, 0.05)
+SERIES_ORDER_RATIO = 10
+SERIES_ERROR = {"single": 3e-9, "pair": 6e-9}
 PROBE_GROWTH_SHARE = 0.6
 PROBE_BLOCKS = 5  # blocks of nlse_cpu_fma_probe_floats() floats probed
 PROBE_REST = 7  # floats past the last whole block, which it leaves alone
@@ -280,45 +299,100 @@ def test_each_branch_is_its_closed_form_at_a_given_intensity(
         assert in_eps(got, expected) <= CLOSED_FORM_EPS, isa
 
 
-def exact_coupled_step(field, sq1, sq2, V, alpha, g11, g12, isat1, isat2):
-    """Return A1 after DZ at the intensities frozen through it, exactly.
+def mean_decay(v):
+    """Return (1 - exp(-v)) / v, 1 at v = 0."""
+    return -np.expm1(-v) / v if v.any() else np.ones_like(v)
 
-    dA1/dz = (-alpha s + i ((g11 y1 + g12 y2) s + V)) A1, s = 1 / (1 + y1 /
-    isat1 + y2 / isat2), y1 and y2 the given sq1 and sq2: the coupled step
-    reads them once, at any loss.
+
+def mean_saturation(x1, x2, u1, u2):
+    """Return the mean over a step of s = 1 / (1 + x1 + x2), x1 and x2 decaying.
+
+    Each falls as exp(-u tau) while dtau = s dz, so the mean P solves P (1 + x1
+    q(u1 P) + x2 q(u2 P)) = 1, q = mean_decay: Newton on it, of slope 1 + x1
+    exp(-u1 P) + x2 exp(-u2 P).
+    """
+    P = 1 / (1 + x1 + x2)
+    for _ in range(NEWTON_PASSES):
+        value = P * (1 + x1 * mean_decay(u1 * P) + x2 * mean_decay(u2 * P)) - 1
+        P = P - value / (1 + x1 * np.exp(-u1 * P) + x2 * np.exp(-u2 * P))
+    return P
+
+
+def exact_coupled_step(field, sq1, sq2, V, alpha, alpha2, solved):
+    """Return A1 after DZ of dA1/dz = (-alpha s + i ((G y1 + G12 y2) s + V)) A1.
+
+    s = 1 / (1 + y1 / ISAT + y2 / ISAT2), y1 and y2 the given sq1 and sq2 at z =
+    0. ``solved``, each then falls at its own loss, 2 alpha s and 2 alpha2 s
+    ("Solving the coupled lossy step", optimization-log.md); else both are
+    frozen, exactly the step's own closed form past the solved range. Im V is
+    a loss of the field alone in both.
     """
     A = field.astype(np.clongdouble)
     y1, y2 = sq1.astype(np.longdouble), sq2.astype(np.longdouble)
-    s = 1 / (1 + y1 / isat1 + y2 / isat2)
     V = 0 if V is None else V.astype(np.clongdouble)
-    rate = -alpha * s + 1j * ((g11 * y1 + g12 * y2) * s + V)
-    return A * np.exp(np.longdouble(DZ) * rate)
+    dz, x1, x2 = np.longdouble(DZ), y1 / ISAT, y2 / ISAT2
+    u1, u2 = (2 * np.longdouble(a) * dz for a in (alpha, alpha2))
+    s = mean_saturation(x1, x2, u1, u2) if solved else 1 / (1 + x1 + x2)
+    if solved:
+        y1, y2 = y1 * mean_decay(u1 * s), y2 * mean_decay(u2 * s)
+    return A * np.exp(dz * (-alpha * s + 1j * ((G * y1 + G12 * y2) * s + V)))
 
 
-def step_coupled(field, sq1, sq2, V, alpha):
+def step_coupled(field, sq1, sq2, V, alpha, alpha2):
     """Return nl_prop_c's (or, V None, nl_prop_without_V_c's) step of a copy."""
     out = field.copy()
+    terms = (G, G12, ISAT, ISAT2, alpha2)
     if V is None:
-        cpu._nl_prop_without_V_c(out, sq1, sq2, DZ, alpha, G, G12, ISAT, ISAT2)
+        cpu._nl_prop_without_V_c(out, sq1, sq2, DZ, alpha, *terms)
     else:
-        cpu._nl_prop_c(out, sq1, sq2, DZ, alpha, V, G, G12, ISAT, ISAT2)
+        cpu._nl_prop_c(out, sq1, sq2, DZ, alpha, V, *terms)
     return out
 
 
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
 @pytest.mark.parametrize("kind", ["none", "real", "complex"])
-@pytest.mark.parametrize("branch", ["lossless", "frozen"])
-def test_each_coupled_branch_is_its_closed_form(restore_isa, dtype, kind, branch):
+@pytest.mark.parametrize("losses", PAIR_LOSSES)
+def test_each_coupled_branch_is_its_closed_form(restore_isa, dtype, kind, losses):
     """One component of two, saturated by and interacting with both, every ISA."""
     field, V = problem(dtype, kind)
     sq1 = given_sq(field)
     sq2 = given_sq(problem(dtype, "none", seed=1)[0], seed=3)
-    alpha = BRANCHES[branch]
-    expected = exact_coupled_step(field, sq1, sq2, V, alpha, G, G12, ISAT, ISAT2)
+    branch, *shares = PAIR_LOSSES[losses]
+    loss = SOLVED_ALPHA[dtype] if branch == "solved" else BRANCHES[branch]
+    alpha, alpha2 = (loss * share for share in shares)
+    solved = branch == "solved"
+    expected = exact_coupled_step(field, sq1, sq2, V, alpha, alpha2, solved)
     for isa in available_isas():
         assert LIB.nlse_cpu_set_isa(isa.encode()) == 0
-        got = step_coupled(field, sq1, sq2, V, alpha)
+        got = step_coupled(field, sq1, sq2, V, alpha, alpha2)
         assert in_eps(got, expected) <= CLOSED_FORM_EPS, isa
+
+
+def series_error(case, u):
+    """Return max|got - exact| / max|exact| of the solved step at u = 2 alpha DZ."""
+    field, _ = problem(np.complex128, "none")
+    alpha = u / (2 * DZ)
+    if case == "single":
+        expected = exact_step(field, None, alpha, G, ISAT)
+        got = step(field, None, alpha)
+    else:
+        sq1 = given_sq(field)
+        sq2 = given_sq(problem(np.complex128, "none", seed=1)[0], seed=3)
+        alpha2 = PAIR_LOSSES["solved"][2] * alpha
+        expected = exact_coupled_step(field, sq1, sq2, None, alpha, alpha2, solved=True)
+        got = step_coupled(field, sq1, sq2, None, alpha, alpha2)
+    return np.abs(got - expected).max() / np.abs(expected).max()
+
+
+@pytest.mark.parametrize("case", SERIES_ERROR)
+def test_the_solved_step_keeps_its_order_to_the_end_of_its_range(restore_isa, case):
+    """The series' truncation, on every ISA: third order in P, and its size."""
+    end, half = SERIES_U
+    for isa in available_isas():
+        assert LIB.nlse_cpu_set_isa(isa.encode()) == 0
+        error = series_error(case, end)
+        assert error <= SERIES_ERROR[case], isa
+        assert error >= SERIES_ORDER_RATIO * series_error(case, half), isa
 
 
 def exact_slope(k, field, sq1, sq2, V, alpha):
@@ -375,7 +449,7 @@ def grid_medium(dtype, coupled):
     """Return each element's option of each term, and the options at dtype's width.
 
     Terms in the kernels' order: (alpha, g, isat), or (alpha, g11, g12, isat1,
-    isat2) for a coupled step.
+    isat2, alpha2) for a coupled step.
     """
     options = [
         (0.0, SOLVED_ALPHA[dtype], BRANCHES["frozen"]),
@@ -383,6 +457,7 @@ def grid_medium(dtype, coupled):
         (G12, -G12 / 2),
         (ISAT, 3 * ISAT),
         (ISAT2, 2 * ISAT2),
+        (0.0, 0.35 * SOLVED_ALPHA[dtype], BRANCHES["frozen"]),
     ]
     terms = COUPLED_TERMS if coupled else SCALAR_TERMS
     index = np.stack(
@@ -395,13 +470,14 @@ def nonlinear_call(prefix, slope, out, field, sq1, sq2, V, terms):
     """Call the cpu kernel ``prefix`` + nl_prop or rk4_nl_rhs these arrays take.
 
     ``terms`` as numbers (prefix "") or grids (prefix "grid_"), in
-    grid_medium's order; ``field`` is read by a slope only.
+    grid_medium's order; ``field`` is read by a slope only, which takes no
+    alpha2.
     """
     coupled = "_c" if sq2 is not None else ""
     pair = (sq1,) if sq2 is None else (sq1, sq2)
     if slope:
         name = f"rk4_nl_rhs{coupled}{'' if V is None else '_v'}"
-        args = (out, field, *pair, *([] if V is None else [V]), *terms)
+        args = (out, field, *pair, *([] if V is None else [V]), *terms[:SLOPE_TERMS])
     else:
         name = f"nl_prop{'_without_V' if V is None else ''}{coupled}"
         args = (out, *pair, DZ, terms[0], *([] if V is None else [V]), *terms[1:])
@@ -475,13 +551,15 @@ def test_a_constant_grid_makes_the_plain_kernel_s_choice(
         assert np.array_equal(nan_blind_bits(got), nan_blind_bits(expected)), isa
 
 
-def test_a_grid_medium_without_the_other_component_s_terms_is_refused():
-    """A coupled step needs g12 and isat2: none is a bad argument, not a read of 0."""
+@pytest.mark.parametrize("missing", [2, 4, 5], ids=["g12", "isat2", "alpha2"])
+def test_a_grid_medium_without_the_other_component_s_terms_is_refused(missing):
+    """A coupled step needs g12, isat2 and alpha2: none of one is a bad argument."""
     field, _ = problem(np.complex64, "none")
     sq = given_sq(field)
     ones = np.ones(COUNT, np.float32)
+    medium = tuple(None if term == missing else ones for term in COUPLED_TERMS)
     with pytest.raises(RuntimeError, match="grid_nl_prop_c"):
-        cpu._grid_step("grid_nl_prop_c", field, sq, sq, None, DZ, (ones,) * 4 + (None,))
+        cpu._grid_step("grid_nl_prop_c", field, sq, sq, None, DZ, medium)
 
 
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
@@ -1349,13 +1427,15 @@ def test_moments_of_sizes_no_field_has_are_refused():
 @pytest.mark.parametrize("status", sorted(cpu._NATIVE_STATUS))
 def test_each_status_raises_with_its_reason(status):
     """Catches a status of nlse_cpu.h raised as an unknown one."""
-    with pytest.raises(RuntimeError, match=cpu._NATIVE_STATUS[status]):
+    error = MemoryError if status == cpu.CPU_NO_MEMORY else RuntimeError
+    with pytest.raises(error, match=cpu._NATIVE_STATUS[status]):
         cpu._check(status, "a kernel")
 
 
 HEADER = Path(__file__).parents[2] / "native" / "cpu" / "include" / "nlse_cpu.h"
 STATUS_DEFINE = re.compile(
-    r"#define NLSE_CPU_(OK|NO_THREADS|BAD_ARGUMENT|TRANSFORM_FAILED) \(?(-?\d+)\)?"
+    r"#define NLSE_CPU_"
+    r"(OK|NO_THREADS|BAD_ARGUMENT|TRANSFORM_FAILED|NO_MEMORY) \(?(-?\d+)\)?"
 )
 
 
@@ -1369,6 +1449,7 @@ def test_the_status_constants_are_the_headers():
         "NO_THREADS": cpu.CPU_NO_THREADS,
         "BAD_ARGUMENT": cpu.CPU_BAD_ARGUMENT,
         "TRANSFORM_FAILED": cpu.CPU_TRANSFORM_FAILED,
+        "NO_MEMORY": cpu.CPU_NO_MEMORY,
     }
 
 

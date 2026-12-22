@@ -1,6 +1,7 @@
 """Abstract base class for NLSE backends."""
 
 import contextlib
+import math
 import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator
@@ -10,6 +11,8 @@ from typing import Any, Protocol
 
 import numpy as np
 import numpy.typing as npt
+
+from .. import progress
 
 
 class DeviceError(Exception):
@@ -53,7 +56,7 @@ NONLINEAR_SHARES = {
     Splitting.YOSHIDA: (0.5, 0.5),
 }
 # Step sizes a native stepper keeps the runs of (Stepper.retarget): the
-# solver's PROPAGATOR_CACHE_SIZE (solvers/nlse.py), whose propagators they bind.
+# solver's PROPAGATOR_CACHE_SIZE (solvers/propagator.py), whose propagators they bind.
 RUN_CACHE_SIZE = 8
 # rk4_accumulate's weight in a bare increment step, A += 1 * increment
 # (dimensionless; NLSE._steps_by_increment): 1 * x is exact, so A + increment rounds
@@ -122,19 +125,48 @@ def _dtype_key(dtype: Any) -> str:
         return str(dtype)
 
 
+def multiplier_of(propagator: Any) -> Any:
+    """Return what a kernel multiplies the spectrum by, built here if it was not.
+
+    Args:
+        propagator (Any): A ``StepPropagator`` (solvers/propagator.py), or the array.
+    """
+    return getattr(propagator, "multiplier", propagator)
+
+
 @dataclass(frozen=True)
 class LinearStep:
     """One linear sub-step of a segment's steps, as the solver's kernels take it."""
 
     delta_z: float
-    # What the kernel multiplies the spectrum by: the twin carrying 1/N where
-    # unnorm_ifft, as the solver's _fused_propagator says.
-    propagator: Any
+    linear: Any  # what multiplier_of takes
     unnorm_ifft: bool
-    # (rows, columns) of it from _propagator_factors, (rows, columns, offsets)
+    # Returns (rows, columns) of it from _propagator_factors, (rows, columns, offsets)
     # where the field steps by increment, or None where the dispersion has a
-    # cross term or the propagator is not one the solver built.
-    factors: tuple | None
+    # cross term or the propagator is not one the solver built. A coupled pair's,
+    # None unless the backend takes_component_factors: such a tuple per component,
+    # or DDGPE's ((values,), None), its exciton's P - 1 flat over the grid, one
+    # value or one per member, and its cavity's not in factors.
+    build_factors: Callable[[], tuple | None] | None
+    # Returns a grid's or a volume's step as an increment an axis (_axis_increments),
+    # RK4's operator as a term an axis (_axis_operator), or None: called by the passes
+    # that step so alone, as it builds them. None where none are known.
+    increments: Callable[[], tuple | None] | None = None
+    # Whether the solver built linear and would build the same now (_built_now).
+    built: bool = False
+
+    @property
+    def propagator(self) -> Any:
+        """What the kernel multiplies the spectrum by: over N where unnorm_ifft.
+
+        Read it only without factors: reading builds it.
+        """
+        return multiplier_of(self.linear)
+
+    @property
+    def factors(self) -> tuple | None:
+        """The step's factors (``build_factors``), or None: built, and uploaded, here."""
+        return None if self.build_factors is None else self.build_factors()
 
 
 @dataclass(frozen=True)
@@ -159,6 +191,31 @@ class Coupling:
 HALF_KICK = 0.5
 
 
+def profile_extent(shape: tuple, batch: tuple, grid: tuple) -> tuple:
+    """Return what a drive's profile spreads to: one grid, or one grid per member.
+
+    Args:
+        shape (tuple): The profile's.
+        batch (tuple): The field's batch axes.
+        grid (tuple): The grid's shape.
+
+    Returns:
+        tuple: ``grid`` where the profile's leading axes hold one value, else
+            ``(*batch, *grid)``; ``p.reshape(p.shape[-len(extent):])``
+            broadcasts to it.
+
+    Raises:
+        ValueError: If the profile does not broadcast to the extent.
+    """
+    extent = grid if math.prod(shape[: -len(grid)]) == 1 else (*batch, *grid)
+    lead = max(len(shape) - len(extent), 0)
+    own = shape[lead:] if math.prod(shape[:lead]) == 1 else shape
+    # np.broadcast_shapes raises its own ValueError where no shape holds both.
+    if np.broadcast_shapes(own, extent) != extent:
+        raise ValueError(f"profile of shape {shape} does not broadcast to {extent}")
+    return extent
+
+
 @dataclass(frozen=True)
 class Drive:
     """A driven segment's additive drive, a half kick on each side of every step.
@@ -169,7 +226,8 @@ class Drive:
     ``sum_t row[t] * profiles[t]`` to the cavity.
     """
 
-    profiles: tuple  # spatial, one per term, each () or the grid's shape
+    # spatial, one per term, as the user gave it: see profile_extent
+    profiles: tuple
     opening: np.ndarray  # (n_steps, terms) complex: -i (dt / 2) sample
     kicks: np.ndarray  # (n_steps, terms) complex, as the class says
     # Adds one kick row to a field on the host path, and returns it.
@@ -213,13 +271,17 @@ class Segment:
     # Yoshida; called only by a backend that runs, as it may build them.
     linear: Callable[[], tuple]
     transform_axes: int
-    # The response from _nonlocal_response_on_device, without 1/N where the
-    # backend normalizes its inverse transform; None for a local medium.
-    nl_response: Any = None
+    # Returns the response from _nonlocal_response_on_device, without 1/N where the
+    # backend normalizes its inverse transform, built at the first call; None for a
+    # local medium.
+    nl_response: Callable[[], Any] | None = None
+    # Returns (along_y, along_x), float32 on the backend, the response being
+    # 1 / (1 + along_y[ky] + along_x[kx]); or None where it is not of that form.
+    nl_axes: Callable[[], tuple | None] | None = None
     # The solver's integration method.
     method: Method = Method.SPLIT_STEP
     # A coupled solver's: the field is (*batch, 2, *grid), each step's
-    # propagator (2, *grid) and nl_response the pair's (2, *grid). None: one field.
+    # propagator (2, *grid) and the response the pair's (2, *grid). None: one field.
     coupling: Coupling | None = None
     # The additive drive of a driven segment; None for an undriven one.
     drive: Drive | None = None
@@ -231,6 +293,9 @@ class Segment:
     # step s^-1 T (P (T (s A))) with no 1/N, offered where the backend
     # takes_hankel_segments (NLSE_radial._hankel_on_device). None: the FFT's.
     hankel: tuple | None = None
+    # Whether the solver's own step tries kernels.linear_nonlinear_step
+    # (NLSE._fuses_nonlinear_into_transform): what a tuner races against.
+    fuses_nonlinear: bool = False
 
 
 class Stepper(Protocol):
@@ -285,19 +350,21 @@ class Backend(ABC):
 
     # kernels.split_step_fused(A, propagator, V_scaled, dz, alpha, g, Isat,
     #     splitting, plan, unnorm_ifft=False, factors=None): a whole one-component
-    # split step without returning to Python; factors() returns the propagator
-    # as (rows, columns) of one grid, or None.
+    # split step without returning to Python; propagator is what multiplier_of
+    # takes, and factors() returns it as (rows, columns) of one grid, or None.
     has_fused_split_step = False
 
     # kernels.linear_nonlinear_step(A, propagator, plan, V_scaled, dz, alpha, g,
     #     Isat, factors=None) -> bool: both steps in fewer passes (cuFFT store
     # callback on CUPY, blocked passes on CPU). False, A untouched, where it cannot;
-    # factors() returns the propagator as (rows, columns) or None.
+    # propagator is what multiplier_of takes, and factors() returns it as
+    # (rows, columns) or None.
     has_linear_nonlinear_step = False
 
     # kernels.blocked_linear_step(A, propagator, plan, factors) -> bool: the
     # linear step alone, plane by plane of a 2D transform, in fewer passes;
-    # False, A untouched, where it cannot. factors() returns each plane's
+    # False, A untouched, where it cannot. propagator is a StepPropagator, of
+    # which it reads the shape; factors() returns each plane's
     # (rows, columns), plus offsets where the field steps by increment, or None.
     has_blocked_linear_step = False
 
@@ -346,9 +413,20 @@ class Backend(ABC):
     # and raises its peak. Where False a chi run steps on a HostStepper.
     takes_chi_segments = False
 
+    # open_segment reads a 2D coupled segment's propagators as one factor per axis
+    # and component (LinearStep.factors). Where False they are not built.
+    takes_component_factors = False
+
     # open_segment steps a radial line's segment (Segment.hankel set) on its Hankel
     # matrix. Where False NLSE_radial steps on a HostStepper.
     takes_hankel_segments = False
+
+    # Held through a run. A lock where runs share state their steps write, as CUPY's
+    # share a cuFFT plan's buffers: two threads' runs then take turns.
+    run_lock: contextlib.AbstractContextManager = contextlib.nullcontext()
+
+    # Seconds of steps a native call takes, about: how long it holds off Ctrl-C.
+    run_seconds = progress.PROGRESS_SECONDS
 
     def __init__(self) -> None:
         """Start with no FFT plan cached: ``build_fft`` adds them."""
@@ -457,6 +535,15 @@ class Backend(ABC):
 
         """
         pass
+
+    def cast(self, array: Any, dtype: np.dtype) -> Any:
+        """Return a device array at dtype, itself if it has it, without the host.
+
+        Args:
+            array (Any): Array on device.
+            dtype (np.dtype): The dtype, numpy's.
+        """
+        return array if array.dtype == dtype else array.astype(dtype)
 
     @abstractmethod
     def _build_fft(
@@ -742,7 +829,8 @@ class Backend(ABC):
             A (Any): Coupled field, of shape ``(..., 2, *grid)``.
             component (int): Component to add to, 0 or 1.
             grid_rank (int): Number of grid axes.
-            profile (Any): One grid, or one per member, on this backend.
+            profile (Any): Of any shape that broadcasts to ``(*batch, *grid)``,
+                on the device.
             scales (np.ndarray): On the host, at A's dtype: 0-d for one value,
                 else one per member, of shape ``A.shape[:-1 - grid_rank]``.
         """
@@ -778,19 +866,6 @@ class Backend(ABC):
         the segment must be for it.
         """
         return None
-
-    def run_segment(self, segment: Segment) -> Any:
-        """Run a segment of whole steps in one call, or return None.
-
-        ``open_segment``, then one closed run of all the steps.
-        """
-        stepper = self.open_segment(segment)
-        if stepper is None:
-            return None
-        else:
-            return stepper.advance(
-                segment.field, segment.n_steps, opening=True, closing=True
-            )
 
     def execute_loop(self, step_fn: Any, n_iters: int) -> None:
         """Execute step_fn n_iters times, optimally for this backend.

@@ -2,7 +2,7 @@
 
 import numpy as np
 import pytest
-from NLSE import CNLSE, NLSE
+from NLSE import CNLSE, NLSE, Method
 from scipy.constants import c, epsilon_0
 
 N = 32
@@ -186,17 +186,20 @@ def test_a_step_by_hand_scales_the_potential_at_the_field_width(
     assert received == [expected]
 
 
-def test_the_linear_state_is_put_back_when_the_block_raises():
-    """A step that raises inside ``_linear_state_kept`` leaves the run's state."""
+def raising_step(step):
+    """Return a cut step that fails."""
+    raise RuntimeError("inside the step")
+
+
+def test_the_runs_propagator_is_put_back_when_a_cut_step_raises():
+    """A cut step that raises leaves the propagator of the run's step in force."""
     simu = solver("CPU")
     run(simu, np.ones((N, N), dtype=np.complex64))
-    before = simu._linear_state()
-    with pytest.raises(RuntimeError, match="inside the block"):
-        with simu._linear_state_kept():
-            simu.propagator = simu._build_propagator(np.complex64, 2 * DELTA_Z)
-            simu._update_propagator_fft()
-            raise RuntimeError("inside the block")
-    assert all(a is b for a, b in zip(simu._linear_state(), before, strict=True))
+    before = simu._linear
+    dtype = np.dtype(np.complex64)
+    with pytest.raises(RuntimeError, match="inside the step"):
+        simu._take_partial_step(raising_step, 2 * DELTA_Z, Method.SPLIT_STEP, dtype)
+    assert simu._linear is before
 
 
 @pytest.mark.parametrize("cls", [NLSE, CNLSE], ids=["NLSE", "CNLSE"])

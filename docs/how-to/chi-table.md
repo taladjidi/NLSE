@@ -5,9 +5,9 @@ intensity, in place of `n2`, `alpha` and `Isat`:
 
 1. Build a `ChiTable` with `ChiTable.from_arrays(intensity, chi, chi_zero,
    wavelength=None)`, or read a model's `.npz` with `ChiTable.from_npz(path)`.
-2. Build an `NLSE` or `NLSE_1d` with no medium of its own (`n2=0`, `alpha=0`,
-   `Isat` and `nl_length` left at their defaults) at the table's wavelength,
-   and assign `simu.chi = table`.
+2. Build an `NLSE`, `NLSE_1d` or `NLSE_radial` with no medium of its own
+   (`n2=0`, `alpha=0`, `Isat` and `nl_length` left at their defaults) at the
+   table's wavelength, and assign `simu.chi = table`.
 3. Run with split-step, the default, and read `simu.chi_max_intensity` to
    check the run stayed inside the table.
 

@@ -113,7 +113,7 @@ where
 All solvers are imported from the top-level package:
 
 ```python
-from NLSE import NLSE, NLSE_1d, NLSE_3d, CNLSE, CNLSE_1d, GPE, DDGPE
+from NLSE import NLSE, NLSE_1d, NLSE_radial, NLSE_3d, CNLSE, CNLSE_1d, GPE, DDGPE
 ```
 
 ### Constructor arguments
@@ -143,7 +143,8 @@ the attributes no argument sets (the second component's `n21`, `n22`,
 `alpha2`, `power2`, `I_sat2` and `V2`, and `k2` once it was assigned;
 `DDGPE`'s `g2` and `omega_pump`) and `k`, the wavenumber in force.
 `NLSE.from_dict(params)` builds a solver that propagates identically, whose
-`k2` follows `k` exactly when the original's did:
+`k2` follows `k` exactly when the original's did. `chi` and `DDGPE`'s
+`reservoir` are not saved; assign them again:
 
 ```python
 params = simu.to_dict()
@@ -213,9 +214,10 @@ callbacks see the field after the second half, at a whole step.
 With `DDGPE.laser_excitation` as the only callback and one-dimensional time
 profiles, the pump and probe are sampled when each medium segment starts (a run
 with no medium change has one), and the run adds the half kicks from those
-samples, the two that meet between steps as one add: on MLX, in the native
-step. Otherwise `out_field` calls the excitation itself on each half of every
-step, with `simu._current_delta_z` the half step and `t` where that half ends,
+samples, the two that meet between steps as one add, inside the step where
+MLX's native step or CUPY's and OpenCL's passes take the run. Otherwise
+`out_field` calls the excitation itself on each half of every step, with
+`simu._current_delta_z` the half step and `t` where that half ends,
 and `DDGPE.add_noise` with a callback of your own runs after it. Either way
 `DDGPE.laser_excitation`'s spatial profiles go to the device once per run and
 are read-only until it ends, so a callback that writes to one raises; a drive
@@ -223,7 +225,8 @@ that changes in space during a run is a `laser_excitation` of your own, which
 converts what it adds.
 
 A run with the reservoir on (`simu.reservoir` set or a `gamma_in` not 0) steps
-on the host path, not MLX's native Metal step or CUPY's fused-axis passes,
+on the host path, not MLX's native Metal step or CUPY's and OpenCL's
+fused-axis passes,
 whatever its callbacks.
 
 ### Coordinate Grids
@@ -287,9 +290,9 @@ $d\phi/dz = \tfrac{k}{2}\,\mathrm{Re}\,\chi(I)$, stepped by RK4 in $\ln I$
   $\mathrm{Im}\,\chi$ and 0 at zero intensity; `from_npz` reads it when the
   file holds `chi_em`. Only `LossNoise` reads it
   ([Callbacks](callbacks.md)).
-- `simu.chi = table` makes the table the whole medium: `n2`, `alpha` must be
-  0, `Isat` infinite and `nl_length` 0, and a table that records its
-  wavelength must match the solver's. `NLSE` and `NLSE_1d` take one, with
+- `simu.chi = table` makes the table the whole medium: `n2`, `alpha` must be 0,
+  `Isat` infinite and `nl_length` 0, and a table that records its wavelength
+  must match the solver's. `NLSE`, `NLSE_1d` and `NLSE_radial` take one, with
   split-step only.
 - `simu.chi_max_intensity` is the largest intensity the last run's steps read;
   a run that went past the table's last node warns.
@@ -339,9 +342,9 @@ one.
   end but not its middle, and costs that slab its second order.
   `adapt_delta_z` asks for none here: it reads the phase rate n2 sets, and
   n2 is 0. A backward run (`delta_z < 0`) carries the copy backward as well.
-- The solver is `NLSE`, a plane, with no medium of its own: no n2, alpha,
-  Isat, nl_length, V or chi table (each is the whole medium), at the
-  medium's wavelength.
+- The solver is `NLSE` (`NLSE_radial` on a radius), with no medium of its own:
+  no n2, alpha, Isat, nl_length, V or chi table (each is the whole medium), at
+  the medium's wavelength.
 - A two-beam medium (alkalichi's `two_beam_medium`) runs a `CNLSE` the same
   way, its fluid the first component at `wvl` (D2), its defect the second at
   `k2` (D1): each slab sets `V` from $\chi_{D2}$ and `V2` from

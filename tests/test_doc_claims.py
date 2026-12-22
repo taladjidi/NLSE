@@ -23,7 +23,7 @@ from NLSE import (
     Splitting,
 )
 from NLSE.backends import get_backend, list_available_backends
-from NLSE.solvers.nlse import DISPERSION_CACHE_SIZE, PROPAGATOR_CACHE_SIZE
+from NLSE.solvers.propagator import DISPERSION_CACHE_SIZE, PROPAGATOR_CACHE_SIZE
 from NLSE.solvers.step_size import (
     CAPPED_STEP_FRACTION,
     DEFAULT_MIN_STEPS,

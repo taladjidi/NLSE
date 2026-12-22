@@ -4,6 +4,7 @@ import ctypes
 import math
 import warnings
 import weakref
+from collections.abc import Callable
 from types import ModuleType
 from typing import Any
 
@@ -19,6 +20,7 @@ from .backend import (
     Drive,
     Method,
     Segment,
+    profile_extent,
 )
 
 if not __MLX_AVAILABLE__:
@@ -87,6 +89,8 @@ class MLXBackend(Backend):
     has_fused_rk4_step = True
     has_fused_coupled_split_step = True
     has_fused_coupled_rk4_rhs = True
+    # open_segment's stepper reads a pair's two planes of factors (kernels.metal propagator_mul).
+    takes_component_factors = True
 
     def __init__(self) -> None:
         """Start with no plan cached and the kernels module not yet imported."""
@@ -152,6 +156,10 @@ class MLXBackend(Backend):
         elif array.dtype == np.float64:
             array = array.astype(np.float32)
         return mx.array(array)
+
+    def cast(self, array: Any, dtype: np.dtype) -> Any:
+        """Return an array at MLX's dtype for a numpy one, itself if it has it."""
+        return super().cast(array, _mlx_dtype(dtype, mx.complex64))
 
     def _build_fft(
         self,
@@ -228,8 +236,8 @@ class MLXBackend(Backend):
         pair's coupled terms also per grid point), a propagator in factors
         (2D) or of the grid's shape, split steps or RK4's (on the dispersion
         operator, the field as wide as the batch, local or not), a coupled
-        pair's too (on the two components' grid propagators, each potential
-        shared or one per pair): anything else returns None and steps on MLX.
+        pair's too (on the two components' propagators, each potential shared
+        or one per pair): anything else returns None and steps on MLX.
         So does a native failure, after a warning, once a process. A driven
         segment's kicks between steps are added in the step when
         ``_native_drive_ok`` takes it (a split run, local or not, its profiles
@@ -533,20 +541,25 @@ def _bindings(linear: tuple, params: Any, coupled: bool, shape: tuple) -> list:
 
     bindings = []
     for j, sub in enumerate(linear):
-        if coupled:  # the pair's two, (2, *grid)
-            both = mx.array(sub.propagator)
-            bindings.append((metal_step.LINEAR_GRID, j, both[0].reshape(shape)))
-            bindings.append((metal_step.LINEAR_GRID2, j, both[1].reshape(shape)))
-        elif params.propagator == metal_step.PROPAGATOR_GRID:
-            # a line's (nx,) is the 1 x nx context's (1, nx)
-            grid = mx.array(sub.propagator).reshape(shape)
-            bindings.append((metal_step.LINEAR_GRID, j, grid))
-        else:  # factors of P - 1: a plane or a volume
-            rows, columns, offsets = (mx.array(f) for f in sub.factors)
+        if params.propagator == metal_step.PROPAGATOR_SEPARABLE:
+            # factors of P - 1, a plane's or a volume's: a pair's two one after the other
+            planes = sub.factors if coupled else (sub.factors,)
+            rows, columns, offsets = (
+                mx.concatenate([mx.array(f) for f in both])
+                for both in zip(*planes, strict=True)
+            )
             scale = 1.0 if sub.unnorm_ifft else 1 / math.prod(shape)
             bindings.append((metal_step.LINEAR_ROWS, j, rows * scale))
             bindings.append((metal_step.LINEAR_COLUMNS, j, columns))
             bindings.append((metal_step.LINEAR_OFFSETS, j, offsets * scale))
+        elif coupled:  # the pair's two, (2, *grid)
+            both = mx.array(sub.propagator)
+            bindings.append((metal_step.LINEAR_GRID, j, both[0].reshape(shape)))
+            bindings.append((metal_step.LINEAR_GRID2, j, both[1].reshape(shape)))
+        else:
+            # a line's (nx,) is the 1 x nx context's (1, nx)
+            grid = mx.array(sub.propagator).reshape(shape)
+            bindings.append((metal_step.LINEAR_GRID, j, grid))
     return [(kind, j, array.astype(mx.complex64)) for kind, j, array in bindings]
 
 
@@ -595,15 +608,15 @@ def _native_params(segment: Segment) -> tuple | None:
         return None
     values, medium = named
     grid = tuple(A.shape[-axes:])
-    if not _native_drive_ok(segment.drive, coupled, (*batch_shape, *grid), rk4):
+    if not _native_drive_ok(segment.drive, coupled, grid, batch_shape, rk4):
         return None
     potential = _potential_kind(V, grid)
     if potential is None or (
         coupled is not None and _potential_kind(coupled.V_scaled, grid) != potential
     ):
         return None
-    response = segment.nl_response if _reads_intensity(values, medium) else None
-    if response is not None and (
+    reads = segment.nl_response is not None and _reads_intensity(values, medium)
+    if reads and (
         grid[-1] < SMOOTHED_MIN_POINTS
         or (len(grid) == VOLUME_AXES and grid[-1] % VOLUME_T_PAIR != 0)
     ):
@@ -612,13 +625,11 @@ def _native_params(segment: Segment) -> tuple | None:
     if not metal_step.available():
         return None
     linear = segment.linear()
-    propagator = _propagator_kind(linear, (PAIR,) * pair + grid)
+    propagator = _propagator_kind(linear, pair, grid)
     # the Hankel pair T T = 1 carries no 1/N
     grid_scale = 1.0 if hankel or linear[0].unnorm_ifft else 1 / math.prod(grid)
-    nonlocal_response = int(response is not None)
-    if propagator is None or (
-        (rk4 or pair) and propagator != metal_step.PROPAGATOR_GRID
-    ):
+    nonlocal_response = int(reads)
+    if propagator is None or (rk4 and propagator != metal_step.PROPAGATOR_GRID):
         return None
     else:
         members = _pair_rows(values)
@@ -898,17 +909,30 @@ def _potential_kind(V: Any, shape: tuple) -> int | None:
     return None
 
 
-def _propagator_kind(linear: tuple, shape: tuple) -> int | None:
+def _has_factors(factors: tuple | None, pair: int) -> bool:
+    """Whether the kernels read a sub-step's propagator from its factors.
+
+    A coupled pair's are one tuple per component: a batch's members may each have
+    their own, and DDGPE's say its exciton is flat, its cavity None.
+    """
+    if factors is None:
+        return False
+    return not pair or (len(factors) == PAIR and None not in factors)
+
+
+def _propagator_kind(linear: tuple, pair: int, grid: tuple) -> int | None:
     """Return how the native step reads a segment's propagators, or None.
 
-    Factors where every sub-step has them, else the full propagators, each
-    ``P - 1``, where each is a complex64 array of ``shape`` carrying 1/N as the
-    first does (one ``grid_scale`` serves them all): a coupled pair's is ``(2, *grid)``.
+    Factors where every sub-step has them (``_has_factors``), else the full
+    propagators, each ``P - 1``, where each is a complex64
+    array of ``grid``, a pair's of ``(2, *grid)``, carrying 1/N as the first does
+    (one ``grid_scale`` serves them all).
     """
     from ..kernels import metal_step
 
-    if all(sub.factors is not None for sub in linear):
+    if all(_has_factors(sub.factors, pair) for sub in linear):
         return metal_step.PROPAGATOR_SEPARABLE
+    shape = (PAIR,) * pair + grid
     grids = all(
         isinstance(sub.propagator, mx.array)
         and sub.propagator.shape == shape
@@ -921,7 +945,7 @@ def _propagator_kind(linear: tuple, shape: tuple) -> int | None:
 
 def _fill(
     step: Any,
-    nl_response: Any,
+    nl_response: Callable[[], Any] | None,
     nonlocal_response: int,
     members: np.ndarray,
     coupling: np.ndarray | None,
@@ -930,7 +954,7 @@ def _fill(
 
     Args:
         step (metal_step.MetalStep): The grid's context, its lock held.
-        nl_response (Any): The segment's non-local response.
+        nl_response (Callable or None): The segment's non-local response.
         nonlocal_response (int): From ``_native_params``, non-zero where the run
             reads the response.
         members (np.ndarray): From ``_native_params``, one row a member.
@@ -939,8 +963,8 @@ def _fill(
     step.members()[...] = members
     if coupling is not None:
         step.coupling()[...] = coupling
-    if nonlocal_response:
-        _fill_response(step, nl_response, coupling is not None)
+    if nonlocal_response and nl_response is not None:
+        _fill_response(step, nl_response(), coupling is not None)
 
 
 def _maps(segment: Segment, batch_shape: tuple, medium: dict) -> list:
@@ -1011,23 +1035,23 @@ def _drive_map(profiles: tuple, grid: tuple, batch_shape: tuple) -> mx.array:
             hold one value, else ``(*batch_shape, terms, *grid)``.
     """
     arrays = [np.asarray(p) for p in profiles]
-    shape = (*batch_shape, *grid)
-    if all(math.prod(p.shape[: -len(grid)]) == 1 for p in arrays):
-        shape, arrays = grid, [p.reshape(p.shape[-len(grid) :]) for p in arrays]
-    stacked = [np.broadcast_to(p, shape) for p in arrays]
+    shape = max((profile_extent(p.shape, batch_shape, grid) for p in arrays), key=len)
+    stacked = [
+        np.broadcast_to(p.reshape(p.shape[-len(shape) :]), shape) for p in arrays
+    ]
     return mx.array(np.stack(stacked, axis=len(shape) - len(grid), dtype=np.complex64))
 
 
 def _native_drive_ok(
-    drive: Drive | None, coupling: Any, shape: tuple, rk4: bool
+    drive: Drive | None, coupling: Any, grid: tuple, batch_shape: tuple, rk4: bool
 ) -> bool:
     """Return whether the native step can add this segment's drive, or there is none.
 
     Args:
         drive (Drive or None): The segment's drive.
         coupling (Any): The segment's coupling, None for a single field.
-        shape (tuple): ``(*batch_shape, *grid)``, a pair a member: what each
-            profile must broadcast to.
+        grid (tuple): The grid's shape.
+        batch_shape (tuple): From ``_native_params``, a pair a member.
         rk4 (bool): Whether the segment is an RK4 run.
 
     Returns:
@@ -1040,11 +1064,11 @@ def _native_drive_ok(
     if coupling is None or rk4 or len(drive.profiles) != metal_step.DRIVE_TERMS:
         return False
     try:
-        return all(
-            np.broadcast_shapes(np.shape(p), shape) == shape for p in drive.profiles
-        )
+        for profile in drive.profiles:
+            profile_extent(np.shape(profile), batch_shape, grid)
     except ValueError:  # a profile that does not broadcast to the batch
         return False
+    return True
 
 
 def _fill_response(step: Any, response: Any, coupled: bool = False) -> None:
@@ -1055,7 +1079,7 @@ def _fill_response(step: Any, response: Any, coupled: bool = False) -> None:
 
     Args:
         step (metal_step.MetalStep): The grid's context, its lock held.
-        response (mx.array): ``Segment.nl_response``, of the grid's shape.
+        response (mx.array): What ``Segment.nl_response`` returns, of the grid's shape.
         coupled (bool): A coupled pair's ``(2, *grid)``, its two the same.
 
     Raises:

@@ -13,7 +13,7 @@ figure per configuration is the median of the repetitions, its spread their
 max/min. One repetition of a configuration is the cost of a step, as the slope
 between two run lengths, as in ``profile_backends.step_slope``: what a run pays
 once (planning, the propagator, transfers) cancels. The two lengths are
-measured before the repetitions, so that they differ by SLOPE_SECONDS at least.
+measured before the repetitions, so that they differ by slope_seconds at least.
 
 The baseline is this same script run against another tree: put that tree's
 ``NLSE`` first on the import path (``PYTHONPATH`` or its own venv) and name it
@@ -79,20 +79,17 @@ GPU_CRITERIA_BACKENDS = ("MLX", "CUPY")
 STEPS_LOW = 10
 SLOPE_STEP_POINTS = 200 * 2**20  # steps x points
 MIN_SLOPE_STEPS = 25
-# Seconds the longer run lasts over the shorter one, at least. A run without
-# callback waits for the device once per chunk of steps sized to last
-# PROGRESS_SECONDS (NLSE/progress.py:7, Pacer.next at :21-30), so a chunk's
-# cost reaches the slope only as the chunks its two runs differ by:
-# SLOPE_CHUNKS of them hold the error of a chunk at either end to a fifth of a
-# chunk's cost.
-PROGRESS_SECONDS = 0.1  # s, NLSE/progress.py:7 at 7c5d02f
+# A run without callback waits for the device once a call of this length, and
+# SLOPE_CHUNKS of them hold the error of a call at either end to a fifth of a
+# call's cost.
+RUN_SECONDS = {"CPU": 0.5}  # s, CPUBackend.run_seconds, NLSE/backends/cpu.py
+GPU_RUN_SECONDS = 0.1  # s, NLSE/progress.py:7
 SLOPE_CHUNKS = 5
-SLOPE_SECONDS = SLOPE_CHUNKS * PROGRESS_SECONDS
 # The first criterion compare still judges: criterion 1 is retired.
 FIRST_JUDGED_CRITERION = 2
 # Finding the lengths: the longer run's extra steps grow by LEAST_GROWTH to
-# MOST_GROWTH times per try, aiming at SPAN_MARGIN x SLOPE_SECONDS so that a
-# repetition's noise leaves it over SLOPE_SECONDS, for CALIBRATION_TRIES tries.
+# MOST_GROWTH times per try, aiming at SPAN_MARGIN x slope_seconds so that a
+# repetition's noise leaves it over slope_seconds, for CALIBRATION_TRIES tries.
 LEAST_GROWTH = 2
 MOST_GROWTH = 100
 SPAN_MARGIN = 1.2
@@ -105,7 +102,7 @@ DDGPE_FIELDS = 2  # exciton and cavity, as coupled_batch.runs stacks them
 # The medium's length (m; ps for DDGPE) every solver is given: 0 is no end
 # (``0 < self.L < z`` in _medium_ends, nlse.py:3671 at 8d57727, :3139 at
 # 7e96335). The builders' L (1e-2 m; DDGPE's T, 1 ps) ends the medium inside
-# runs lengthened to SLOPE_SECONDS, and past it _leave_medium zeroes n2, alpha
+# runs lengthened to slope_seconds, and past it _leave_medium zeroes n2, alpha
 # and V and adapt_delta_z returns None, so those steps would time no medium.
 NO_MEDIUM_END = 0.0
 MS_PER_S = 1e3
@@ -348,16 +345,25 @@ def load():
     return done.stdout.strip() or f"uptime failed: {done.stderr.strip()}"
 
 
-def growth_needed(rep):
+def slope_seconds(backend):
+    """Return the seconds the longer run lasts over the shorter one, at least.
+
+    Args:
+        backend: The backend's name, as ``--backend`` takes it.
+    """
+    return SLOPE_CHUNKS * RUN_SECONDS.get(backend, GPU_RUN_SECONDS)
+
+
+def growth_needed(rep, seconds):
     """Return how many times the longer run's extra steps must grow, None if not.
 
-    They must last SLOPE_SECONDS and be MIN_SLOPE_STEPS taken, at least.
+    They must last ``seconds`` and be MIN_SLOPE_STEPS taken, at least.
     """
     span = rep["high_s"] - rep["low_s"]
     extra = rep["high_steps"] - rep["low_steps"]
-    if span >= SLOPE_SECONDS and extra >= MIN_SLOPE_STEPS:
+    if span >= seconds and extra >= MIN_SLOPE_STEPS:
         return None
-    for_time = SLOPE_SECONDS * SPAN_MARGIN / span if span > 0 else MOST_GROWTH
+    for_time = seconds * SPAN_MARGIN / span if span > 0 else MOST_GROWTH
     wanted = max(for_time, MIN_SLOPE_STEPS / extra)
     return min(max(wanted, LEAST_GROWTH), MOST_GROWTH)
 
@@ -372,18 +378,19 @@ def calibrated(nlse_module, backend, config, sink):
         RuntimeError: CALIBRATION_TRIES tries fell short.
     """
     low, high = run_lengths(config)
+    seconds = slope_seconds(backend)
     for _ in range(CALIBRATION_TRIES):
         try:
             rep = measure_once(nlse_module, backend, config, (low, high), sink)
         except NoSlope:  # adapt_delta_z may take as few steps in both runs
             factor = MOST_GROWTH
         else:
-            factor = growth_needed(rep)
+            factor = growth_needed(rep, seconds)
         if factor is None:
             return low, high
         high = low + math.ceil((high - low) * factor)
     raise RuntimeError(
-        f"{config.key}: no slope of {SLOPE_SECONDS} s and {MIN_SLOPE_STEPS} steps "
+        f"{config.key}: no slope of {seconds} s and {MIN_SLOPE_STEPS} steps "
         f"in {CALIBRATION_TRIES} tries, up to {high} steps"
     )
 

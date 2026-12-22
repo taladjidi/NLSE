@@ -1,6 +1,6 @@
 # libnlse_cpu: the CPU kernels and the thread pool they run on. The kernels
-# are compiled once per instruction set (kernels_isa.cpp) and the best one
-# the CPU has is chosen at load: no -march=native.
+# are compiled once per instruction set (the *_isa.cpp files) and
+# the best one the CPU has is chosen at load: no -march=native.
 set(NLSE_CPU_ISA_FLAGS_scalar "")
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
   set(NLSE_CPU_ISAS scalar sse41 avx2)
@@ -18,14 +18,14 @@ endif()
 set(NLSE_CPU_FP_FLAGS -ffp-contract=off -fno-math-errno)
 set(NLSE_CPU_WARNINGS -Wall -Wextra -Wpedantic)
 
-add_library(nlse_cpu SHARED abi.cpp blocked.cpp kernels.cpp noise.cpp pool.cpp
-  radial.cpp)
+add_library(nlse_cpu SHARED abi.cpp blocked.cpp kernels.cpp line.cpp noise.cpp pool.cpp
+  radial.cpp spectral.cpp)
 # GCC keeps a float ?: that may trap as a branch, which leaves the noise's
 # loops scalar (clang assumes no traps already); no operation rounds otherwise.
 set_source_files_properties(noise.cpp PROPERTIES COMPILE_OPTIONS -fno-trapping-math)
 foreach(isa IN LISTS NLSE_CPU_ISAS)
   string(TOUPPER "${isa}" ISA)
-  add_library(nlse_cpu_${isa} OBJECT kernels_isa.cpp)
+  add_library(nlse_cpu_${isa} OBJECT kernels_isa.cpp line_isa.cpp spectral_isa.cpp)
   target_include_directories(nlse_cpu_${isa} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
   target_compile_definitions(nlse_cpu_${isa} PRIVATE NLSE_ISA=${isa} NLSE_ISA_${ISA}=1)
   target_compile_options(nlse_cpu_${isa} PRIVATE

@@ -1,6 +1,5 @@
 """The fused-axis passes on OpenCL: built, launched and cached per context."""
 
-import threading
 from typing import Any
 
 import numpy as np
@@ -8,7 +7,8 @@ import pyopencl as cl
 from pyopencl import array as cla
 
 from . import templating
-from .fused_axis import FusedAxisPasses, PassShape
+from .cl import LAUNCH_LOCK
+from .fused_axis import FusedAxisPasses, PassShape, turns
 
 # As kernels.cl's: a * b + c in one rounding. No fast math: Isat may be inf.
 BUILD_OPTIONS = ("-cl-mad-enable",)
@@ -23,11 +23,9 @@ class OpenCLPasses(FusedAxisPasses):
     """
 
     def __init__(self, queue: cl.CommandQueue, shape: PassShape) -> None:
-        tw = np.exp(-2j * np.pi * np.arange(shape.n) / shape.n)
-        super().__init__(shape, cla.to_device(queue, tw.astype(np.complex64)))
+        super().__init__(shape, cla.to_device(queue, turns(shape.n)))
         self._queue = queue
         self._typed: set = set()
-        self._launching = threading.Lock()
 
     def _build(self, name: str, defines: dict) -> cl.Kernel:
         """Compile kernel ``name``.
@@ -45,7 +43,7 @@ class OpenCLPasses(FusedAxisPasses):
     def _launch(self, name: str, kernel: cl.Kernel, groups: tuple, args: tuple) -> None:
         """Launch groups of ``_shapes[name]``; a None argument is a null buffer."""
         # Two threads' arguments must not mix on one cl.Kernel.
-        with self._launching:
+        with LAUNCH_LOCK:
             if kernel not in self._typed:
                 # Untyped scalars cost a launch 130-150 us on Apple.
                 kernel.set_scalar_arg_dtypes([_scalar_dtype(a) for a in args])

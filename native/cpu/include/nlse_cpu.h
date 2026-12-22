@@ -8,7 +8,7 @@
 /* Raised with any change to the exports, a function added included;
    NLSE/_native.py's ABI_VERSIONS["cpu"] holds the same number and refuses
    any other. */
-#define NLSE_CPU_ABI_VERSION 20
+#define NLSE_CPU_ABI_VERSION 26
 
 #if defined(__GNUC__)
 #define NLSE_CPU_API __attribute__((visibility("default")))
@@ -21,6 +21,8 @@
 #define NLSE_CPU_NO_THREADS (-1) /* the pool could not start: nothing ran */
 #define NLSE_CPU_BAD_ARGUMENT (-2) /* a null array or a bad size: no rows, say */
 #define NLSE_CPU_TRANSFORM_FAILED (-3) /* a transform of the blocked or increment step */
+#define NLSE_CPU_NO_MEMORY (-4) /* a buffer could not be allocated: nothing ran */
+#define NLSE_CPU_HALF_RUN (-5) /* a pass could not run after others: the field is lost */
 
 #ifdef __cplusplus
 extern "C" {
@@ -38,9 +40,8 @@ NLSE_CPU_API int nlse_cpu_set_threads(int threads);
 NLSE_CPU_API size_t nlse_cpu_span(void);
 
 /* The lossy step's model: the largest |2 alpha dz| it is solved at, frozen
-   above, and the passes of its fixed point. */
+   above. */
 NLSE_CPU_API double nlse_cpu_loss_solved_limit(void);
-NLSE_CPU_API int nlse_cpu_loss_passes(void);
 
 /* Elements per task of each streaming kernel, SPAN until set; the best
    depends on the machine, so the caller measures it. Setting 0 elements or an
@@ -120,32 +121,37 @@ NLSE_CPU_API int nlse_cpu_nl_prop_c128(double *field, const double *sq,
 /* One component of two: field *= exp(dz (-alpha s + i ((g11 sq1 + g12 sq2)
    s + V))), s = 1 / (1 + sq1 / isat1 + sq2 / isat2), sq1 and sq2 the
    components' |A|^2 (or their non-local responses); potential null for
-   none. */
+   none. With a loss, alpha or the other component's alpha2, and both |2 alpha
+   dz| <= nlse_cpu_loss_solved_limit, sq1, sq2 and s follow their decay along
+   dz (pair_loss, kernels_math.h). */
 NLSE_CPU_API int nlse_cpu_nl_prop_c_c64(float *field, const float *sq1,
                                         const float *sq2, const float *potential,
                                         int complex_potential, size_t count,
                                         double dz, double alpha, double g11,
-                                        double g12, double isat1, double isat2);
+                                        double g12, double isat1, double isat2,
+                                        double alpha2);
 NLSE_CPU_API int nlse_cpu_nl_prop_c_c128(double *field, const double *sq1,
                                          const double *sq2,
                                          const double *potential,
                                          int complex_potential, size_t count,
                                          double dz, double alpha, double g11,
-                                         double g12, double isat1, double isat2);
+                                         double g12, double isat1, double isat2,
+                                         double alpha2);
 
-/* nl_prop_c (sq2 non-null) or nl_prop (sq2, g12 and isat2 null) over a grid
-   medium: alpha, g11, g12, isat1 and isat2 one real of the field's width per
-   element, each element stepped at its own values in the branch they call
-   for. */
+/* nl_prop_c (sq2 non-null) or nl_prop (sq2, g12, isat2 and alpha2 null)
+   over a grid medium: alpha, g11, g12, isat1, isat2 and alpha2 one real of the
+   field's width per element, each element stepped at its own values in the
+   branch they call for. */
 NLSE_CPU_API int nlse_cpu_grid_nl_prop_c64(
     float *field, const float *sq1, const float *sq2, const float *potential,
     int complex_potential, size_t count, double dz, const float *alpha,
-    const float *g11, const float *g12, const float *isat1, const float *isat2);
+    const float *g11, const float *g12, const float *isat1, const float *isat2,
+    const float *alpha2);
 NLSE_CPU_API int nlse_cpu_grid_nl_prop_c128(
     double *field, const double *sq1, const double *sq2, const double *potential,
     int complex_potential, size_t count, double dz, const double *alpha,
     const double *g11, const double *g12, const double *isat1,
-    const double *isat2);
+    const double *isat2, const double *alpha2);
 
 /* sq = |field|^2, one real of the field's width per element. */
 NLSE_CPU_API int nlse_cpu_square_mod_c64(const float *field, float *sq,
@@ -178,6 +184,24 @@ NLSE_CPU_API int nlse_cpu_intensity_moments_c128(const double *field,
                                                  const double *second,
                                                  const double *isat, size_t members,
                                                  size_t size, double *moments);
+
+/* The doubles of pair_peak's terms at a point: g11, g12, g21 and g22, then
+   1 / sqrt(Isat) of each component (NLSE/kernels/pair_peak.py holds the same;
+   tests/test_native.py checks it). */
+#define NLSE_CPU_PAIR_TERMS 6
+
+/* Each member's largest max(g11 I1 + g12 I2, g21 I1 + g22 I2) /
+   (1 + I1 / Isat1 + I2 / Isat2) over its `size` points, I = |a|^2 of a component,
+   into peaks[m], in double. Member m's components are the `size` elements from
+   2 m size and those after them; its terms are set m of `sets` (1, shared, or
+   members), each of `points` (1, or size: one per point) times
+   NLSE_CPU_PAIR_TERMS doubles. A NaN rate is its member's peak. */
+NLSE_CPU_API int nlse_cpu_pair_peak_c64(const float *field, const double *terms,
+                                        size_t sets, size_t points, size_t members,
+                                        size_t size, double *peaks);
+NLSE_CPU_API int nlse_cpu_pair_peak_c128(const double *field, const double *terms,
+                                         size_t sets, size_t points, size_t members,
+                                         size_t size, double *peaks);
 
 /* With c = cos(omega dz) and s = sin(omega dz) in double: a1 = c a1 - i s a2
    and a2 = c a2 - i s a1, both with the old values, in double at either

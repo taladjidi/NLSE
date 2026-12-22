@@ -77,6 +77,9 @@ POTENTIAL_GRIDS = ("V_re", "V_im")
 COMPONENT_POTENTIALS = "V_re_by_component"
 # Name of the coupled solvers' grid of each component's |Im V|, dropped with them.
 COMPONENT_ABSORPTIONS = "V_im_by_component"
+# Name of the coupled solvers' couplings and saturations as pair_peak reads them:
+# a run's constants, dropped with the grids where _precompute_step_constants sets them.
+PAIR_MEDIUM = "pair_medium"
 # Names under which _dispersion_cache keeps whether each component's potential
 # has gain, dropped with them.
 AMPLIFYING_POTENTIALS = ("V_amplifies", "V2_amplifies")
@@ -258,8 +261,10 @@ class StepSize:
             dict: ``potential``, ``interaction``, ``loss`` and ``peak``, in
                 radians per metre.
         """
-        trailing = self._field_ndim
-        blocks = self._field_moments(A, trailing)
+        return self._rates_of(self._field_moments(A, self._field_ndim))
+
+    def _rates_of(self, blocks: np.ndarray) -> dict[str, float]:
+        """Return ``_real_space_rates`` from the field's moments, one row per simulation."""
         rows = blocks.reshape(-1, moments.MOMENTS).sum(axis=0)
         total = rows[moments.SUM]
         if total == 0:
@@ -445,11 +450,12 @@ class StepSize:
         return np.reshape(values, (*lead, *(1,) * axes, *grid))
 
     def _forget_potential_grids(self) -> None:
-        """Drop the potential's grids, which another potential would reuse."""
+        """Drop what is kept of a medium that another medium would reuse."""
         names = (
             *POTENTIAL_GRIDS,
             COMPONENT_POTENTIALS,
             COMPONENT_ABSORPTIONS,
+            PAIR_MEDIUM,
             *AMPLIFYING_POTENTIALS,
         )
         stale = [key for key in self._dispersion_cache if key[-1] in names]
@@ -614,7 +620,7 @@ class StepSize:
         Returns:
             Any: One rate per simulation, over the batch axes.
         """
-        peak = peaks.reshape(*peaks.shape, *(1,) * self._field_ndim)
+        peak = peaks.reshape(*peaks.shape, *(1,) * len(self._last_axes))
         g = np.abs(self._as_host_array(self._constant("_g")))
         Isat = self._as_host_array(self._constant("_Isat_conv"))
         return self._member_max(g * peak / (1 + peak / Isat))
@@ -654,6 +660,16 @@ class StepSize:
             float: The largest of ``_interaction_peaks``.
         """
         return float(np.max(self._interaction_peaks(A)))
+
+    def _peak_and_rates(self, A: np.ndarray) -> tuple[float, dict[str, float]]:
+        """Return ``_max_interaction_rate`` and ``_real_space_rates`` of A, reduced once.
+
+        The first leaves out the chi(I) table's phase, which the second's ``peak``
+        holds. ``NLSE_radial`` reduces on the host: its peak differs by round-off.
+        """
+        blocks = self._field_moments(A, self._field_ndim)
+        peaks = self._peak_interaction_rates(blocks[..., moments.PEAK])
+        return float(np.max(peaks)), self._rates_of(blocks)
 
     def _loss_peaks(self, A: np.ndarray) -> Any:
         """Return each simulation's loss rate: its peak ``alpha / 2`` and absorption.
@@ -790,21 +806,19 @@ class StepSize:
     def _loss_max_dz(self) -> float:
         """Return the largest step the lossy real-space step is solved at.
 
-        The scalar kernels solve the lossy step by an iteration
-        (``loss_factor`` in native/cpu/kernels_math.h) while its ``u``, ``alpha*dz`` in
-        the medium's ``alpha``, is under their ``_LOSS_SOLVED_LIMIT``; past it
+        The kernels solve the lossy step by a series in ``u`` (``loss_factor`` and
+        ``pair_loss`` in native/cpu/kernels_math.h) while its ``u``, ``alpha*dz``
+        in the medium's ``alpha``, is under their ``_LOSS_SOLVED_LIMIT``; past it
         they fall back to the frozen step, which is first order.
-        ``LOSS_PER_STEP_LIMIT`` holds ``u`` to a quarter of that. The coupled
-        kernels always freeze the step, so there the limit is an accuracy
-        ceiling.
+        ``LOSS_PER_STEP_LIMIT`` holds ``u`` to a quarter of that.
 
         Written against the largest component's ``alpha``
-        (``_loss_constants``), not the loss energy rate: the iteration has to
-        converge where the saturation is 1 and the rate is ``alpha`` itself.
+        (``_loss_constants``), not the loss energy rate: the series has to
+        be accurate where the saturation is 1 and the rate is ``alpha`` itself.
 
         Returns:
             float: Largest step keeping the intensity lost per step inside the
-                iteration's region, or infinity for a lossless medium.
+                series' range, or infinity for a lossless medium.
 
         """
         peak = 2 * self._peak_loss_half()

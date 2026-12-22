@@ -144,21 +144,21 @@ int nl_prop(T *field, const T *sq, const T *potential, int complex_potential,
 template <class T>
 int nl_prop_c(T *field, const T *sq1, const T *sq2, const T *potential,
               int complex_potential, std::size_t count, double dz, double alpha,
-              double g11, double g12, double isat1, double isat2) {
+              double g11, double g12, double isat1, double isat2, double alpha2) {
     if ((field == nullptr || sq1 == nullptr || sq2 == nullptr) && count != 0) {
         return NLSE_CPU_BAD_ARGUMENT;
     } else {
         Job<T *, const T *, const T *, const T *, bool, Scalars<T>> job{
             table<T>().step_coupled,
             {field, sq1, sq2, potential, complex_potential != 0,
-             at_width<T>(dz, alpha, g11, isat1, g12, isat2)},
+             at_width<T>(dz, alpha, g11, isat1, g12, isat2, alpha2)},
             count, SPAN};
         return run(job);
     }
 }
 
 // A grid medium's terms are all there: alpha, g and isat, and the other
-// component's g12 and isat2 exactly where sq2 is.
+// component's g12 and isat2 exactly where sq2 is (a step's alpha2 too).
 template <class T>
 bool medium_complete(const Medium<T> &m, const T *sq2) {
     bool coupled = sq2 != nullptr;
@@ -169,7 +169,8 @@ bool medium_complete(const Medium<T> &m, const T *sq2) {
 template <class T>
 int grid_nl_prop(T *field, const T *sq1, const T *sq2, const T *potential,
                  int complex_potential, std::size_t count, double dz, Medium<T> medium) {
-    if ((field == nullptr || sq1 == nullptr || !medium_complete(medium, sq2)) &&
+    if ((field == nullptr || sq1 == nullptr || !medium_complete(medium, sq2) ||
+         (medium.alpha2 != nullptr) != (sq2 != nullptr)) &&
         count != 0) {
         return NLSE_CPU_BAD_ARGUMENT;
     } else {
@@ -373,14 +374,15 @@ int linear_increment(T *field, T *scratch, const T *multiplier, std::size_t coun
 // NLSE_CPU_MOMENTS * index, in double.
 template <class T>
 struct MomentsJob {
+    static constexpr std::size_t COLUMNS = NLSE_CPU_MOMENTS, PEAK = NLSE_CPU_MOMENT_PEAK;
     const T *field;
     const T *first;
     const T *second;
     const double *isat;
-    std::size_t size;    // elements per member
-    std::size_t blocks;  // tasks per member
-    std::size_t offset;  // the round's first task
-    double *partials;
+    std::size_t size;        // elements per member
+    std::size_t blocks = 1;  // tasks per member
+    std::size_t offset = 0;  // the round's first task
+    double *partials = nullptr;
 };
 
 template <class T>
@@ -411,32 +413,38 @@ void moments_block(void *context, std::size_t index) {
     out[NLSE_CPU_MOMENT_SATURATED] = saturated;
 }
 
-// A round's `count` blocks, tasks offset on, folded in order into their
-// members' moments: the sum of the block sums, the peak of their peaks.
-void fold_moments(const double *partials, std::size_t offset, std::size_t count,
-                  std::size_t blocks, double *moments) {
+// The larger of two peaks; NaN wins, as numpy's max lets it.
+double larger(double peak, double seen) {
+    return (seen > peak || seen != seen) ? seen : peak;
+}
+
+// A round's `count` partials of Job::COLUMNS doubles, tasks offset on, folded in
+// order into their members' rows: the peak of column Job::PEAK, the others' sum.
+template <class Job>
+void fold_round(const Job &job, std::size_t count, double *rows) {
     for (std::size_t index = 0; index < count; ++index) {
-        const double *part = partials + NLSE_CPU_MOMENTS * index;
-        double *out = moments + NLSE_CPU_MOMENTS * ((offset + index) / blocks);
-        for (std::size_t k = 0; k < NLSE_CPU_MOMENTS; ++k) {
-            out[k] = k == NLSE_CPU_MOMENT_PEAK
-                         ? ((part[k] > out[k] || part[k] != part[k]) ? part[k] : out[k])
-                         : out[k] + part[k];
+        const double *part = job.partials + Job::COLUMNS * index;
+        double *out = rows + Job::COLUMNS * ((job.offset + index) / job.blocks);
+        for (std::size_t k = 0; k < Job::COLUMNS; ++k) {
+            out[k] = k == Job::PEAK ? larger(out[k], part[k]) : out[k] + part[k];
         }
     }
 }
 
-// The call's tasks, MOMENTS_ROUND at a time, folded into moments (zeroed).
-template <class T>
-int moments_rounds(MomentsJob<T> &job, std::size_t tasks, double *moments) {
-    double partials[NLSE_CPU_MOMENTS * MOMENTS_ROUND];
+// The tasks of `members` members, MOMENTS_ROUND at a time, folded into a row each.
+template <class Job>
+int reduce_members(Job &job, pool::Task block, std::size_t members, double *rows) {
+    double partials[Job::COLUMNS * MOMENTS_ROUND];
     job.partials = partials;
-    for (job.offset = 0; job.offset < tasks; job.offset += MOMENTS_ROUND) {
-        std::size_t count = std::min(MOMENTS_ROUND, tasks - job.offset);
-        if (pool::parallel_for(count, moments_block<T>, &job) != 0) {
+    job.blocks = std::max<std::size_t>(tasks(job.size, MOMENTS_GRAIN), 1);
+    std::fill(rows, rows + Job::COLUMNS * members, 0.0);
+    std::size_t total = job.size == 0 ? 0 : members * job.blocks;
+    for (job.offset = 0; job.offset < total; job.offset += MOMENTS_ROUND) {
+        std::size_t count = std::min(MOMENTS_ROUND, total - job.offset);
+        if (pool::parallel_for(count, block, &job) != 0) {
             return NLSE_CPU_NO_THREADS;
         } else {
-            fold_moments(partials, job.offset, count, job.blocks, moments);
+            fold_round(job, count, rows);
         }
     }
     return NLSE_CPU_OK;
@@ -459,10 +467,63 @@ int intensity_moments(const T *field, const T *first, const T *second,
         (moments == nullptr && members != 0) || !moments_fit<T>(members, size)) {
         return NLSE_CPU_BAD_ARGUMENT;
     } else {
-        std::size_t blocks = std::max<std::size_t>(tasks(size, MOMENTS_GRAIN), 1);
-        std::fill(moments, moments + NLSE_CPU_MOMENTS * members, 0.0);
-        MomentsJob<T> job{field, first, second, isat, size, blocks, 0, nullptr};
-        return size == 0 ? NLSE_CPU_OK : moments_rounds(job, members * blocks, moments);
+        MomentsJob<T> job{field, first, second, isat, size};
+        return reduce_members(job, moments_block<T>, members, moments);
+    }
+}
+
+// One task of pair_peak: a block of one member's points, as MomentsJob's.
+template <class T>
+struct PairJob {
+    static constexpr std::size_t COLUMNS = 1, PEAK = 0;
+    const T *field;
+    const double *terms;
+    std::size_t set_step;    // points of terms from a member's to the next's
+    std::size_t point_step;  // and from a point's to the next's: 0 or 1
+    std::size_t size;        // points per member
+    std::size_t blocks = 1;
+    std::size_t offset = 0;
+    double *partials = nullptr;
+};
+
+// |A|^2 of an element, in double.
+template <class T>
+double intensity(const T *element) {
+    return static_cast<double>(element[0]) * element[0] +
+           static_cast<double>(element[1]) * element[1];
+}
+
+template <class T>
+void pair_peak_block(void *context, std::size_t index) {
+    const PairJob<T> &job = *static_cast<const PairJob<T> *>(context);
+    std::size_t task = job.offset + index;
+    std::size_t member = task / job.blocks;
+    std::size_t start = (task % job.blocks) * MOMENTS_GRAIN;
+    std::size_t stop = std::min(start + MOMENTS_GRAIN, job.size);
+    const T *first = job.field + 4 * member * job.size;
+    const T *second = first + 2 * job.size;
+    const double *set = job.terms + NLSE_CPU_PAIR_TERMS * member * job.set_step;
+    double peak = 0.0;
+    for (std::size_t i = start; i < stop; ++i) {
+        const double *t = set + NLSE_CPU_PAIR_TERMS * i * job.point_step;
+        double i1 = intensity(first + 2 * i), i2 = intensity(second + 2 * i);
+        double rate = larger(t[0] * i1 + t[1] * i2, t[2] * i1 + t[3] * i2);
+        peak = larger(peak, rate / (1.0 + t[4] * t[4] * i1 + t[5] * t[5] * i2));
+    }
+    job.partials[index] = peak;
+}
+
+template <class T>
+int pair_peak(const T *field, const double *terms, std::size_t sets, std::size_t points,
+              std::size_t members, std::size_t size, double *peaks) {
+    if ((field == nullptr && members * size != 0) ||
+        ((terms == nullptr || peaks == nullptr) && members != 0) ||
+        (sets != 1 && sets != members) || (points != 1 && points != size) ||
+        !moments_fit<T>(members, size)) {
+        return NLSE_CPU_BAD_ARGUMENT;
+    } else {
+        PairJob<T> job{field, terms, sets == 1 ? 0 : points, points == 1 ? 0u : 1u, size};
+        return reduce_members(job, pair_peak_block<T>, members, peaks);
     }
 }
 
@@ -557,7 +618,6 @@ int nlse_cpu_threads(void) { return nlse::pool::threads(); }
 int nlse_cpu_set_threads(int threads) { return nlse::pool::set_threads(threads); }
 size_t nlse_cpu_span(void) { return SPAN; }
 double nlse_cpu_loss_solved_limit(void) { return LOSS_SOLVED_LIMIT; }
-int nlse_cpu_loss_passes(void) { return LOSS_PASSES; }
 
 size_t nlse_cpu_grain(int kernel) {
     if (kernel >= 0 && kernel < NLSE_CPU_GRAINS) {
@@ -640,32 +700,35 @@ int nlse_cpu_nl_prop_c128(double *field, const double *sq, const double *potenti
 int nlse_cpu_nl_prop_c_c64(float *field, const float *sq1, const float *sq2,
                            const float *potential, int complex_potential,
                            size_t count, double dz, double alpha, double g11,
-                           double g12, double isat1, double isat2) {
+                           double g12, double isat1, double isat2,
+                           double alpha2) {
     return nl_prop_c(field, sq1, sq2, potential, complex_potential, count, dz, alpha,
-                     g11, g12, isat1, isat2);
+                     g11, g12, isat1, isat2, alpha2);
 }
 int nlse_cpu_nl_prop_c_c128(double *field, const double *sq1, const double *sq2,
                             const double *potential, int complex_potential,
                             size_t count, double dz, double alpha, double g11,
-                            double g12, double isat1, double isat2) {
+                            double g12, double isat1, double isat2,
+                            double alpha2) {
     return nl_prop_c(field, sq1, sq2, potential, complex_potential, count, dz, alpha,
-                     g11, g12, isat1, isat2);
+                     g11, g12, isat1, isat2, alpha2);
 }
 int nlse_cpu_grid_nl_prop_c64(float *field, const float *sq1, const float *sq2,
                               const float *potential, int complex_potential,
                               size_t count, double dz, const float *alpha,
                               const float *g11, const float *g12, const float *isat1,
-                              const float *isat2) {
+                              const float *isat2, const float *alpha2) {
     return grid_nl_prop(field, sq1, sq2, potential, complex_potential, count, dz,
-                        Medium<float>{alpha, g11, isat1, g12, isat2});
+                        Medium<float>{alpha, g11, isat1, g12, isat2, alpha2});
 }
 int nlse_cpu_grid_nl_prop_c128(double *field, const double *sq1, const double *sq2,
                                const double *potential, int complex_potential,
                                size_t count, double dz, const double *alpha,
                                const double *g11, const double *g12,
-                               const double *isat1, const double *isat2) {
+                               const double *isat1, const double *isat2,
+                               const double *alpha2) {
     return grid_nl_prop(field, sq1, sq2, potential, complex_potential, count, dz,
-                        Medium<double>{alpha, g11, isat1, g12, isat2});
+                        Medium<double>{alpha, g11, isat1, g12, isat2, alpha2});
 }
 int nlse_cpu_grid_rk4_nl_rhs_c64(float *k, const float *field, const float *sq1,
                                  const float *sq2, const float *potential,
@@ -674,7 +737,7 @@ int nlse_cpu_grid_rk4_nl_rhs_c64(float *k, const float *field, const float *sq1,
                                  const float *g12, const float *isat1,
                                  const float *isat2) {
     return grid_rk4_nl_rhs(k, field, sq1, sq2, potential, complex_potential, count,
-                           Medium<float>{alpha, g11, isat1, g12, isat2});
+                           Medium<float>{alpha, g11, isat1, g12, isat2, nullptr});
 }
 int nlse_cpu_grid_rk4_nl_rhs_c128(double *k, const double *field, const double *sq1,
                                   const double *sq2, const double *potential,
@@ -683,7 +746,7 @@ int nlse_cpu_grid_rk4_nl_rhs_c128(double *k, const double *field, const double *
                                   const double *g12, const double *isat1,
                                   const double *isat2) {
     return grid_rk4_nl_rhs(k, field, sq1, sq2, potential, complex_potential, count,
-                           Medium<double>{alpha, g11, isat1, g12, isat2});
+                           Medium<double>{alpha, g11, isat1, g12, isat2, nullptr});
 }
 int nlse_cpu_square_mod_c64(const float *field, float *sq, size_t count) {
     return square_mod(field, sq, count);
@@ -763,6 +826,15 @@ int nlse_cpu_intensity_moments_c128(const double *field, const double *first,
                                     const double *second, const double *isat,
                                     size_t members, size_t size, double *moments) {
     return intensity_moments(field, first, second, isat, members, size, moments);
+}
+
+int nlse_cpu_pair_peak_c64(const float *field, const double *terms, size_t sets,
+                           size_t points, size_t members, size_t size, double *peaks) {
+    return pair_peak(field, terms, sets, points, members, size, peaks);
+}
+int nlse_cpu_pair_peak_c128(const double *field, const double *terms, size_t sets,
+                            size_t points, size_t members, size_t size, double *peaks) {
+    return pair_peak(field, terms, sets, points, members, size, peaks);
 }
 
 int nlse_cpu_fma_probe(float *chains, size_t count, size_t reps) {

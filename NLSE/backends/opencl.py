@@ -1,14 +1,18 @@
 """OpenCL backend implementation."""
 
+import functools
 import math
+import time
+from collections.abc import Callable
 from typing import Any
 
 import numpy as np
 import numpy.typing as npt
 
-from ..utils import __PYOPENCL_AVAILABLE__
-from .backend import Backend, Segment
+from ..utils import __PYOPENCL_AVAILABLE__, get_cl_tuning_cache_path
+from .backend import Backend, Segment, Splitting
 from .fused_axis import FusedAxisDevice, FusedAxisStepper, open_segment
+from .steady_step import TUNE_DZ, TUNE_MEDIUM
 
 if not __PYOPENCL_AVAILABLE__:
     raise ImportError("PyOpenCL is not available - cannot import OpenCLBackend")
@@ -17,8 +21,10 @@ import pyopencl as cl
 import pyopencl.clmath as clmath
 from pyopencl import array as cla
 from pyvkfft.opencl import VkFFTApp
+from pyvkfft.version import __version__ as PYVKFFT_VERSION, vkfft_version
 
-from ..kernels.cl_fused_axis import OpenCLPasses
+from ..kernels.cl import LAUNCH_LOCK, OpenCLKernels, upload
+from ..kernels.cl_fused_axis import OpenCLPasses, fits
 from ..kernels.fused_axis import PassShape
 
 
@@ -66,23 +72,28 @@ class _VkFFTPlan:
 
     def fft(self, a, out):
         """Forward FFT (in-place when a is out)."""
-        return self.app.fft(a, out)
+        # A VkFFT app keeps its launch's parameters and sets its kernels' args.
+        with LAUNCH_LOCK:
+            return self.app.fft(a, out)
 
     def fft_oop(self, src, dest):
         """Out-of-place forward FFT (src is not modified)."""
-        if self._app_oop is None:
-            self._app_oop = self._make(inplace=False)
-        return self._app_oop.fft(src, dest)
+        with LAUNCH_LOCK:
+            if self._app_oop is None:
+                self._app_oop = self._make(inplace=False)
+            return self._app_oop.fft(src, dest)
 
     def ifft(self, a, out):
         """Inverse FFT (normalized by 1/N)."""
-        return self.app.ifft(a, out)
+        with LAUNCH_LOCK:
+            return self.app.ifft(a, out)
 
     def ifft_unnorm(self, a, out):
         """Inverse FFT without 1/N normalization."""
-        if self._app_unnorm is None:
-            self._app_unnorm = self._make(norm=0)
-        return self._app_unnorm.ifft(a, out)
+        with LAUNCH_LOCK:
+            if self._app_unnorm is None:
+                self._app_unnorm = self._make(norm=0)
+            return self._app_unnorm.ifft(a, out)
 
 
 class OpenCLFusedAxis(FusedAxisDevice):
@@ -92,6 +103,11 @@ class OpenCLFusedAxis(FusedAxisDevice):
     # RuntimeError: a build refused or that failed before; OSError: the tuner's
     # cache failed; cl.Error: the driver did, out of memory included.
     errors = (cl.Error, RuntimeError, OSError)
+    out_of_memory = (cl.MemoryError,)
+    label = "OpenCL"
+    tuning_path = staticmethod(get_cl_tuning_cache_path)
+    tiles = (8, 4, 2, 1)
+    layouts = ((2, 0), (2, 4), (1, 0), (1, 4))
 
     def __init__(self, backend: "OpenCLBackend") -> None:
         """Take the backend whose queue the passes are launched on."""
@@ -109,7 +125,7 @@ class OpenCLFusedAxis(FusedAxisDevice):
 
     def upload(self, host: np.ndarray) -> Any:
         """Return a host array on the device."""
-        return cla.to_device(self._queue, host)
+        return upload(self._queue, host)
 
     def copy(self, field: Any, out: Any) -> None:
         """Copy a field into ``out``, of its shape."""
@@ -139,24 +155,50 @@ class OpenCLFusedAxis(FusedAxisDevice):
             self._passes[shape] = OpenCLPasses(self._queue, shape)
         return self._passes[shape]
 
-    def passes(self, shape: tuple, axes: int, *, potential: bool) -> tuple | None:
-        """Return a shape's ``(line passes, column passes or None)``, or None.
+    def concatenate(self, arrays: tuple) -> Any:
+        """Return one-dimensional arrays end to end."""
+        return cla.concatenate(arrays, queue=self._queue)
 
-        None where VkFFT's path stepped it faster, or the tuner has no choice.
+    def identity(self) -> str:
+        """Return the platform, the device, and its driver's and VkFFT's versions."""
+        device = self._queue.device
+        return (
+            f"{device.platform.name} {device.name} driver {device.driver_version} "
+            f"VkFFT {vkfft_version()} pyvkfft {PYVKFFT_VERSION}"
+        )
 
-        Args:
-            shape (tuple): The field's.
-            axes (int): Transformed axes, 1 or 2.
-            potential (bool): Whether the run applies a potential.
-        """
-        # Loaded here: through cpu_tuning, it loads libnlse_cpu.
-        from . import cl_tuning
+    def fits(self, shape: PassShape) -> bool:
+        """Whether a group of the shape is within the device's limits."""
+        return fits(self._queue.device, shape)
 
-        choice = cl_tuning.choice(shape, axes, self, potential=potential)
-        if choice is None or choice.line is None:
-            return None
-        else:
-            return self.built(choice.line), choice.column and self.built(choice.column)
+    def seconds_of(
+        self, step: Callable[[], Any], calls: int, *, warmup: int, looped: bool = True
+    ) -> float:
+        """Return the seconds the queue takes to run a step, its launches included."""
+        for _ in range(warmup):
+            step()
+        self._queue.finish()
+        start = time.perf_counter()
+        for _ in range(calls):
+            step()
+        self._queue.finish()
+        return time.perf_counter() - start
+
+    def library_step(
+        self, field: Any, V: Any, P: Any, plan: Any, *, fused: bool
+    ) -> Callable:
+        """Return a field's Lie step on VkFFT's path."""
+        return functools.partial(
+            self.backend.kernels.split_step_fused,
+            field,
+            P,
+            V,
+            TUNE_DZ,
+            *TUNE_MEDIUM,
+            Splitting.LIE,
+            plan,
+            unnorm_ifft=True,
+        )
 
 
 class OpenCLBackend(Backend):
@@ -173,6 +215,7 @@ class OpenCLBackend(Backend):
     has_fused_rk4_stage_update = True
     has_fused_coupled_split_step = True
     takes_chi_segments = True
+    takes_component_factors = True
 
     def __init__(self):
         super().__init__()
@@ -245,7 +288,7 @@ class OpenCLBackend(Backend):
             if array.flags.f_contiguous and not array.flags.c_contiguous:
                 return cla.to_device(self._queue, np.ascontiguousarray(array.get()))
             return array
-        return cla.to_device(self._queue, array)
+        return upload(self._queue, array)
 
     def broadcast_field(self, array: Any, batch: tuple, grid_rank: int) -> Any:
         """Return the field copied up to ``(*batch, *grid)``, one grid per member.
@@ -358,7 +401,8 @@ class OpenCLBackend(Backend):
             A (Any): Contiguous coupled field, of shape (..., 2, *grid).
             component (int): Component to add to, 0 or 1.
             grid_rank (int): Number of grid axes.
-            profile (Any): One grid, or one per member, on the device.
+            profile (Any): Of any shape that broadcasts to ``(*batch, *grid)``,
+                on the device.
             scales (np.ndarray): On the host: 0-d for one value, else one per
                 member, of shape ``A.shape[:-1 - grid_rank]``.
         """
@@ -438,7 +482,9 @@ class OpenCLBackend(Backend):
         """
         try:
             flat = array.reshape(-1)
-            return float(np.sqrt(cla.vdot(flat, flat).get().real))
+            # A reduction's launches do not go through PyOpenCL's array hook.
+            with LAUNCH_LOCK:
+                return float(np.sqrt(cla.vdot(flat, flat).get().real))
         except ModuleNotFoundError:
             return super().norm(array)
 
@@ -464,8 +510,6 @@ class OpenCLBackend(Backend):
     def kernels(self) -> Any:
         """Return OpenCL kernels."""
         if self._kernels is None:
-            from ..kernels.cl import OpenCLKernels
-
             self._kernels = OpenCLKernels(self._context, self._queue)
         return self._kernels
 

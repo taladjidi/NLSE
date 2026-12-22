@@ -236,10 +236,10 @@ def kernel_calls(kernels, arrays, plan, pair_plan, dz=1e-4):
             A, delta, None, dz, alpha, g, Isat
         ),
         "nl_prop_c": lambda: kernels.nl_prop_c(
-            A, A_sq, A_sq2, dz, alpha, V, g, g12, Isat, Isat2
+            A, A_sq, A_sq2, dz, alpha, V, g, g12, Isat, Isat2, alpha
         ),
         "nl_prop_without_V_c": lambda: kernels.nl_prop_without_V_c(
-            A, A_sq, A_sq2, dz, alpha, g, g12, Isat, Isat2
+            A, A_sq, A_sq2, dz, alpha, g, g12, Isat, Isat2, alpha
         ),
         "rabi_coupling": lambda: kernels.rabi_coupling(A, A2, dz, omega),
         "rk4_axpy": lambda: kernels.rk4_axpy(out, A, f(0.5), k),

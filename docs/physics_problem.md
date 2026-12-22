@@ -67,9 +67,10 @@ The `CNLSE_1d` class is the 1D specialization.
 
 ## A tabulated susceptibility
 
-`NLSE` and `NLSE_1d` also take the medium's whole susceptibility as a function
-of the local intensity, a [`ChiTable`](solvers_overview.md#chitable-a-tabulated-susceptibility),
-in place of $n_2$, $\alpha$ and $I_\text{sat}$:
+`NLSE`, `NLSE_1d` and `NLSE_radial` also take the medium's whole susceptibility
+as a function of the local intensity, a
+[`ChiTable`](solvers_overview.md#chitable-a-tabulated-susceptibility), in place
+of $n_2$, $\alpha$ and $I_\text{sat}$:
 
 $$
 i\frac{\partial\psi}{\partial z} = -\frac{1}{2k}\nabla^2\psi

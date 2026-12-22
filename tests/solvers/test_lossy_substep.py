@@ -1,8 +1,10 @@
 """A lossy real-space step must be solved, not frozen, or nothing keeps order."""
 
+import itertools
+
 import numpy as np
 import pytest
-from helpers import AVAILABLE_BACKENDS, make
+from helpers import AVAILABLE_BACKENDS, make, skip_without_double
 from NLSE import CNLSE, DDGPE, NLSE, Splitting
 from NLSE.backends import get_backend
 from NLSE.kernels.cpu import _LOSS_SOLVED_LIMIT
@@ -14,6 +16,9 @@ N = 32
 WAIST = 2.23e-3
 WINDOW = 4 * WAIST
 ALPHA = 20.0
+# The second component's loss over the first's: unequal, so that a component
+# solved at the other's rate shows.
+LOSS_RATIO = 0.35
 PHYSICS = {
     "power": 4.0,
     "window": WINDOW,
@@ -26,6 +31,9 @@ PHYSICS = {
 # fine enough that it is well below saturation. Halved twice: a first-order
 # method quarters its drift over the pair, a second-order one divides it by 16.
 PHASES = (0.8, 0.4, 0.2)
+# Relative L2 distance between two backends' runs, by dtype. In complex64 the CPU
+# is 3.8e-6 from its complex128; freezing the coupled step moved the run by 1.7e-3.
+AGREEMENT = {np.complex128: 1e-6, np.complex64: 1e-4}
 # A step past the solved range, in kernel units: u = 2 * alpha * dz = 0.6,
 # six times _LOSS_SOLVED_LIMIT. No input is 1 or equals another, so a kernel
 # that drops or inverts one lands elsewhere: |A|^2 = 2.5, sat = 4/9, the
@@ -48,37 +56,65 @@ LOSSLESS = 0.0
 NO_POTENTIAL = 0.0
 # A CNLSE lossy on its second component only, 1/m, on a uniform field at the
 # saturation intensity. The step asked takes u = 2 * alpha2 * dz = 1 a step,
-# twenty times LOSS_PER_STEP_LIMIT; the coupled kernels freeze the step.
+# twenty times LOSS_PER_STEP_LIMIT and past the solved range.
 SECOND_ALPHA = 5e3
 SECOND_N = 16
 SECOND_L = 1e-3  # m
 SECOND_DZ = 1e-4  # m
-# Relative error of the cavity density against the closed form. Measured
-# 1.8e-3 at the capped step and 4.1e-2 uncapped (CPU, complex128).
-SECOND_RTOL = 1e-2
+# Relative error of the cavity density against the closed form. Measured on the
+# CPU at the capped step: 1e-6 in complex64, 1.4e-10 in complex128 (1.8e-3 when
+# the coupled step was frozen).
+SECOND_RTOL = 1e-4
 # Smallest intensity the closed form is searched down to, relative to y0.
 DECAY_FLOOR = 1e-30
+# Steps of the lossless coupled run whose two forms of no loss are compared.
+LOSSLESS_STEPS = 4
+# The undriven DDGPE order case on ORDER_N^2 points: losses (1/ps),
+# interaction (rad um^2/ps) and Rabi coupling (rad/ps), without which nothing
+# fails to commute, window and Gaussian waist (um), time (ps) and step counts.
+ORDER_N = 32
+ORDER_GAMMA = 0.1
+ORDER_GAMMA2 = 0.2
+ORDER_G = 1.0
+ORDER_OMEGA = 2.0
+ORDER_WINDOW = 32.0
+ORDER_WAIST = 6.0
+ORDER_T = 1.0
+ORDER_STEPS = (32, 64, 128)
 
 
-def solver(alpha, backend="CPU"):
-    """Return a solver with this much loss."""
-    return make(NLSE, backend, n=N, alpha=alpha, **PHYSICS)
+def solver(alpha, backend="CPU", cls=NLSE):
+    """Return a solver with this much loss, the second component's at its ratio."""
+    simu = make(cls, backend, n=N, alpha=alpha, **PHYSICS)
+    if cls is CNLSE:
+        simu.alpha2 = LOSS_RATIO * alpha
+    return simu
 
 
-def beam():
-    """Return a smooth Gaussian, in double precision to see past round-off."""
+def beam(cls=NLSE):
+    """Return a smooth Gaussian per component, in double precision.
+
+    Complex128 sees past round-off. The second component is offset, so the
+    cross coupling is not the self term scaled.
+    """
     x = np.linspace(-WINDOW / 2, WINDOW / 2, N)
     X, Y = np.meshgrid(x, x)
-    return np.exp(-(X**2 + Y**2) / WAIST**2).astype(np.complex128)
+    first = np.exp(-(X**2 + Y**2) / WAIST**2).astype(np.complex128)
+    if cls is CNLSE:
+        second = np.exp(-((X - WAIST / 2) ** 2 + Y**2) / WAIST**2)
+        return np.stack([first, second.astype(np.complex128)])
+    else:
+        return first
 
 
-def propagate(simu, phase, splitting):
+def propagate(simu, phase, splitting, dtype=np.complex128):
     """Propagate at a step imprinting this phase, and return the field."""
-    A = beam()
+    A = beam(type(simu)).astype(dtype)
     prepared, _ = simu._prepare_output_array(A.copy(), normalize=True)
-    simu._precompute_step_constants(simu.V, np.complex128)
+    simu._precompute_step_constants(simu.V, dtype)
     rates = simu._energy_rates(prepared)
-    delta_z = phase / (rates["potential"] + rates["interaction"])
+    # A pair's rates, one a component: the largest sets the step, as in a run.
+    delta_z = phase / float(np.max(rates["potential"] + rates["interaction"]))
     out = simu.out_field(
         A.copy(),
         PHYSICS["L"],
@@ -90,12 +126,13 @@ def propagate(simu, phase, splitting):
     return np.asarray(simu._backend.to_numpy(out)).astype(np.complex128)
 
 
-def drift_ratio(alpha, splitting, backend="CPU"):
+def drift_ratio(alpha, splitting, backend="CPU", cls=NLSE):
     """Return how much halving the step divides the change in the answer by.
 
     Two for a first-order method, four for second, sixteen for fourth.
     """
-    fields = [propagate(solver(alpha, backend), phase, splitting) for phase in PHASES]
+    simu = solver(alpha, backend, cls)
+    fields = [propagate(simu, phase, splitting) for phase in PHASES]
 
     def distance(a, b):
         return float(np.linalg.norm(a - b) / np.linalg.norm(b))
@@ -106,17 +143,71 @@ def drift_ratio(alpha, splitting, backend="CPU"):
     return coarse / fine
 
 
+@pytest.mark.parametrize("cls", [NLSE, CNLSE])
 @pytest.mark.parametrize(
     "splitting,expected",
     [(Splitting.LIE, 2.0), (Splitting.STRANG, 4.0), (Splitting.YOSHIDA, 16.0)],
 )
-def test_loss_does_not_cost_the_splitting_its_order(splitting, expected):
+def test_loss_does_not_cost_the_splitting_its_order(splitting, expected, cls):
     """Each composition must converge at its own order, loss or no loss."""
-    ratio = drift_ratio(ALPHA, splitting)
+    ratio = drift_ratio(ALPHA, splitting, cls=cls)
     assert ratio == pytest.approx(expected, rel=0.25), (
-        f"{splitting} with loss converges at a ratio of {ratio:.2f} where "
+        f"{cls.__name__} in {splitting} with loss converges at a ratio of {ratio:.2f} where "
         f"{expected:.0f} is its order; a ratio of 2 means the real-space step "
         f"is being frozen again"
+    )
+
+
+def undriven(simu, A, t, i):
+    """Pump and probe nothing."""
+
+
+def cavity_run(steps):
+    """Return an undriven lossy DDGPE Yoshida run of this many steps."""
+    simu = DDGPE(
+        gamma=ORDER_GAMMA,
+        power=1.0,
+        window=ORDER_WINDOW,
+        g=ORDER_G,
+        omega=ORDER_OMEGA,
+        T=ORDER_T,
+        omega_exc=1.0,
+        omega_cav=1.0,
+        detuning=0.0,
+        k_z=1.0,
+        NX=ORDER_N,
+        NY=ORDER_N,
+        backend="CPU",
+    )
+    simu.gamma2 = ORDER_GAMMA2
+    x = np.linspace(-ORDER_WINDOW / 2, ORDER_WINDOW / 2, ORDER_N)
+    X, Y = np.meshgrid(x, x)
+    spot = np.exp(-(X**2 + Y**2) / ORDER_WAIST**2)
+    field = np.stack([spot, 0.5 * spot]).astype(np.complex128)
+    out = simu.out_field(
+        field,
+        ORDER_T,
+        undriven,
+        delta_z=ORDER_T / steps,
+        splitting=Splitting.YOSHIDA,
+        verbose=False,
+    )
+    assert simu._current_delta_z == ORDER_T / steps, "the solver lowered the step"
+    return np.asarray(simu._backend.to_numpy(out))
+
+
+@pytest.mark.filterwarnings("ignore:splitting=Splitting.YOSHIDA with loss")
+def test_a_lossy_ddgpe_run_keeps_yoshidas_order():
+    """``DDGPE`` solves its lossy step too: halving the step divides by 16."""
+    fields = [cavity_run(steps) for steps in ORDER_STEPS]
+    coarse, fine = (
+        float(np.linalg.norm(a - b) / np.linalg.norm(b))
+        for a, b in itertools.pairwise(fields)
+    )
+    # Measured on the CPU: ratio 15.99, coarse 2.2e-8, fine 1.4e-9.
+    assert coarse > 1e-9, f"{coarse:.3e} is at the round-off floor"
+    assert coarse / fine == pytest.approx(16.0, rel=0.25), (
+        f"a lossy DDGPE run converges at a ratio of {coarse / fine:.2f}"
     )
 
 
@@ -131,21 +222,23 @@ def test_loss_converges_like_no_loss(splitting):
     )
 
 
+@pytest.mark.parametrize("cls", [NLSE, CNLSE])
+@pytest.mark.parametrize("dtype", list(AGREEMENT), ids=["complex128", "complex64"])
 @pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
-def test_every_backend_solves_the_step_the_same_way(backend_name):
-    """The five implementations of the lossy step's iteration agree."""
-    if not solver(ALPHA, backend_name)._backend.supports_double_precision():
-        pytest.skip(f"{backend_name} has no double precision to agree in")
-    reference = propagate(solver(ALPHA, "CPU"), PHASES[-1], Splitting.STRANG)
-    got = propagate(solver(ALPHA, backend_name), PHASES[-1], Splitting.STRANG)
+def test_every_backend_solves_the_step_the_same_way(backend_name, dtype, cls):
+    """Every implementation of the lossy step agrees with the CPU's complex128."""
+    simu = solver(ALPHA, backend_name, cls)
+    skip_without_double(backend_name, dtype)
+    reference = propagate(solver(ALPHA, "CPU", cls), PHASES[-1], Splitting.STRANG)
+    got = propagate(simu, PHASES[-1], Splitting.STRANG, dtype)
     difference = float(np.linalg.norm(got - reference) / np.linalg.norm(reference))
-    assert difference < 1e-6, (
+    assert difference < AGREEMENT[dtype], (
         f"{backend_name} disagrees with CPU on a lossy step by {difference:.3e}"
     )
 
 
 def test_a_step_too_lossy_to_solve_still_decays():
-    """A step too lossy for the iteration's range still decays, not frozen, not grown."""
+    """A step too lossy for the series' range still decays, not frozen, not grown."""
     from NLSE.kernels import cpu as cpu_kernels
 
     field = np.ones((8, 8), dtype=np.complex64)
@@ -164,7 +257,7 @@ def test_a_step_too_lossy_to_solve_still_decays():
         # The last case, u = 1e4, underflows float32 to exactly 0.0.
         assert amplitude < 1.0, (
             f"a lossy step with u = {2 * alpha * dz:.3g} returned an amplitude "
-            f"of {amplitude}, so the iteration is being used outside its range"
+            f"of {amplitude}, so the series are being used outside their range"
         )
 
 
@@ -387,3 +480,29 @@ def test_the_cavity_loss_caps_the_step():
     assert simu._loss_max_dz() == pytest.approx(
         LOSS_PER_STEP_LIMIT / (2 * SECOND_ALPHA)
     )
+
+
+def lossless_run(backend, no_loss):
+    """Return a coupled complex64 Strang run with ``no_loss`` as both losses."""
+    simu = make(CNLSE, backend, n=N, alpha=no_loss, **PHYSICS)
+    simu.alpha2 = no_loss
+    out = simu.out_field(
+        beam(CNLSE)[None].astype(np.complex64),
+        PHYSICS["L"],
+        delta_z=PHYSICS["L"] / LOSSLESS_STEPS,
+        verbose=False,
+        plot=False,
+        splitting=Splitting.STRANG,
+    )
+    return np.asarray(simu._backend.to_numpy(out))
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+def test_a_lossless_coupled_run_keeps_its_bits(backend_name):
+    """Zero losses as arrays take the frozen step, as the numbers 0 do."""
+    numbers = lossless_run(backend_name, 0)
+    arrays = lossless_run(backend_name, np.zeros((1, 1, 1)))
+    difference = np.linalg.norm(arrays - numbers) / np.linalg.norm(numbers)
+    assert difference < AGREEMENT[np.complex64]
+    if backend_name in ("MLX", "CL"):
+        assert np.array_equal(arrays, numbers), f"{backend_name}: {difference:.3e}"

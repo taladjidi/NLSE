@@ -86,6 +86,7 @@ TRANSFERRED = {
 # 0.5 rad, cross-Kerr 0.24 rad, Rabi 1.11 rad: each term is far past the tolerance.
 KERNEL_N = 256  # points per side
 KERNEL_DZ, KERNEL_ALPHA = 1e-2, 2.0  # m, 1/m
+KERNEL_ALPHA2 = 3.0  # 1/m, the other component's loss: 2 alpha2 dz = 0.06
 KERNEL_G, KERNEL_G12 = 50.0, -20.0  # 1/m per unit of |A|^2
 KERNEL_ISAT, KERNEL_ISAT2 = 2.0, 3.0  # units of |A|^2
 KERNEL_V_PEAK = 50.0  # 1/m
@@ -100,7 +101,7 @@ KERNEL_SQ2 = (np.abs(KERNEL_A2) ** 2).astype(np.float32)
 KERNEL_SQ = (KERNEL_SQ1, KERNEL_SQ2)
 KERNEL_STEP = (KERNEL_DZ, KERNEL_ALPHA)
 KERNEL_ONE = (KERNEL_G, KERNEL_ISAT)
-KERNEL_TWO = (KERNEL_G, KERNEL_G12, KERNEL_ISAT, KERNEL_ISAT2)
+KERNEL_TWO = (KERNEL_G, KERNEL_G12, KERNEL_ISAT, KERNEL_ISAT2, KERNEL_ALPHA2)
 KERNEL_CASES = {
     "square_mod": (KERNEL_A1, np.zeros_like(KERNEL_SQ1)),
     "nl_prop": (KERNEL_A1, KERNEL_SQ1, *KERNEL_STEP, KERNEL_V, *KERNEL_ONE),
@@ -118,6 +119,8 @@ KERNEL_TERMS = (KERNEL_G, KERNEL_G12, KERNEL_ISAT, KERNEL_ISAT2)
 KERNEL_TWO_GRID = tuple(
     np.resize([v, 2 * v], KERNEL_SQ1.shape).astype(np.float32) for v in KERNEL_TERMS
 )
+# The other component's: lossy where the first is lossless, and never frozen itself.
+KERNEL_ALPHA2_GRID = np.full_like(KERNEL_SQ1, KERNEL_ALPHA2)
 KERNEL_ONE_GRID = KERNEL_TWO_GRID[0], KERNEL_TWO_GRID[2]
 KERNEL_STEP_GRID = (KERNEL_DZ, KERNEL_ALPHA_GRID.astype(np.float32))
 KERNEL_SLOPE = (KERNEL_A2, KERNEL_A1)
@@ -142,12 +145,14 @@ GRID_KERNEL_CASES = {
         *KERNEL_STEP_GRID,
         KERNEL_V,
         *KERNEL_TWO_GRID,
+        KERNEL_ALPHA2_GRID,
     ),
     "grid_nl_prop_without_V_c": (
         KERNEL_A1,
         *KERNEL_SQ,
         *KERNEL_STEP_GRID,
         *KERNEL_TWO_GRID,
+        KERNEL_ALPHA2_GRID,
     ),
     "grid_rk4_nl_rhs": (
         *KERNEL_SLOPE,
@@ -585,10 +590,13 @@ def plain_argument(arg):
         arg (Any): An argument of GRID_KERNEL_CASES.
 
     Returns:
-        Any: KERNEL_ALPHA or KERNEL_TERMS' number for a grid term, the complex
+        Any: KERNEL_ALPHA, KERNEL_ALPHA2 or KERNEL_TERMS' number for a grid term, the complex
             potential for KERNEL_V, anything else as it is.
     """
-    numbers = [(KERNEL_STEP_GRID[1], KERNEL_ALPHA)]
+    numbers = [
+        (KERNEL_STEP_GRID[1], KERNEL_ALPHA),
+        (KERNEL_ALPHA2_GRID, KERNEL_ALPHA2),
+    ]
     numbers += list(zip(KERNEL_TWO_GRID, KERNEL_TERMS, strict=True))
     found = [number for grid, number in numbers if arg is grid]
     if found:
@@ -808,6 +816,7 @@ CNLSE_RUNS = {
     ),
     "nonlocal_with_V": ({"nl_length": 1e-3}, True, {}),
     "strang": ({}, False, {"splitting": Splitting.STRANG}),
+    "strang_with_V": ({}, True, {"splitting": Splitting.STRANG}),
     "cnlse_rk4_with_potential": ({}, True, {"method": Method.RK4}),
 }
 

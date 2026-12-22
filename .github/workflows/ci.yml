@@ -92,9 +92,9 @@ jobs:
             - name: Install dependencies and build the package
               run: uv sync --locked --extra opencl --group alkalichi
 
-            - name: Run tests with coverage
-              run: |
-                  uv run --no-sync pytest tests/ -v --cov=NLSE --cov-report=xml --cov-report=term
+            # Coverage only where it is uploaded: tracing slows the other jobs for nothing.
+            - name: Run tests
+              run: uv run --no-sync pytest tests/ -v ${{ matrix.python-version == '3.11' && '--cov=NLSE --cov-report=xml --cov-report=term' || '' }}
 
             - name: Upload coverage to Codecov
               uses: codecov/codecov-action@v7

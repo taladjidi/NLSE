@@ -214,7 +214,8 @@ changes only its columns and a new one adds an entry.
 
 ## Where the time goes
 
-`out_field` runs the main loop; each step goes through the private
+`out_field` runs the main loop. Where it can, a backend takes many steps in one
+native call (`open_segment`); otherwise each step goes through the private
 `_split_step`, which advances the field by one $\delta z$. Most of
 `out_field` itself handles its arguments: scaling the field to its SI units,
 sending the arrays to the device, and so on.
@@ -225,9 +226,9 @@ optimized:
 - The transforms are planned once and the plans cached, by each backend's
   `_build_fft` method.
 - The elementwise multiplications and exponentials are kernels, in
-  `NLSE/kernels/`, one module per backend: `cpu.py` binds the C++ kernels of
-  `libnlse_cpu`, `cupy_kernels.py` the CUDA C that CuPy compiles the first
-  time it runs, `cl.py` the OpenCL C, and `mlx_kernels.py` and
+  `NLSE/kernels/`, by backend: `cpu*.py` bind the C++ kernels of
+  `libnlse_cpu`, `cupy*.py` the CUDA C that CuPy compiles the first
+  time it runs, `cl*.py` the OpenCL C, and `mlx_kernels.py` and
   `metal_step.py` the Metal ones. The CPU kernels are compiled when the
   package is built.
 

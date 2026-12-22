@@ -2,30 +2,83 @@
 
 ## Unreleased
 
+Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11
+(10 in 6.0.1), `cuda_tuning.json` version 7 (3), `metal_tuning.json` version 6
+(5), `cl_tuning.json` version 7, new; `libnlse_cpu` ABI 26 (19) and
+`libnlse_metal` ABI 24 (20). Each grid is measured once more, at its first run.
+
 ### Added
 
-- **A callback may skip steps.** An optional `steps_ahead(simu, z)` says how
-  many steps pass before it acts next, and the run may take them in one launch
-  ([Callbacks](docs/callbacks.md#skipping-steps-steps_ahead)).
+- **A callback may skip steps.** An optional `steps_ahead(simu, z, i, *args)`
+  says how many steps pass before it acts next, and the run may take them in one
+  launch ([Callbacks](docs/callbacks.md#skipping-steps-steps_ahead)). `sample`
+  and `norm` have it: a run that saves every 100 steps calls back once in 100.
+- **`DDGPE.laser_excitation` takes a pump and a probe of any shape that
+  broadcasts** to the grid, or to one grid per member: one row, one value.
+  Another shape raises a `ValueError` naming both.
 
 ### Changed
 
+- **The CPU's blocked step frees its increment when a run ends**, as the step of a
+  power-of-two grid does: one `complex64` field (128 MiB at 4000²) no longer stays
+  held after it.
+- **A lossy coupled run converges at its splitting's order.** `CNLSE`,
+  `CNLSE_1d` and `DDGPE` solve their real-space step instead of freezing both
+  intensities through it, which made Strang and Yoshida first order: 64 steps
+  over 1 cm at alpha = 20 and 7 1/m go from 4.1e-3 to 1.0e-5 under Strang and
+  from 2.7e-2 to 2.2e-8 under Yoshida. **Results of lossy coupled runs change**,
+  towards the exact ones ([Loss and the order of a
+  splitting](docs/numerical_methods.md#loss-and-the-order-of-a-splitting)).
+  A subclass of `CNLSE` whose real-space step does not compose (two half steps
+  are not one step) sets `_lie_step_is_strang_body = False`, as `DDGPE` does;
+  `CNLSE` no longer sets it.
+- **A local coupled Strang run without a callback, a Rabi coupling or a complex
+  potential merges its touching half steps**, as the scalar solvers do: same
+  results to round-off, 22 and 24 % less a step on the CPU at 1024² and 2048²
+  (M3 Max, `complex64`).
+- **A lossy step takes less time and is nearer the exact one.** Its decay comes
+  from a series, not an iteration, on every backend: at 1024², `complex64`,
+  0.710 to 0.639 ms an `NLSE` step on the CPU and 0.113 to 0.105 on OpenCL (M3
+  Max), 0.168 to 0.152 on CUPY (RTX 3050). The error of one field's decay at the
+  largest step the solvers take falls 40 times; lossy results move by as much
+  ([Solving the lossy real-space
+  step](docs/optimization-log.md#solving-the-lossy-real-space-step)).
+- **MLX steps a plane of powers of two (32 to 4096 points a side) in two passes
+  in place** where that is 5% faster: a Kerr Lie step, `complex64`, 0.137 to
+  0.107 ms at 1024², 0.84 to 0.40 at 2048² and 4.4 to 2.2 at 4096² (M3 Max); a
+  coupled pair 0.36 to 0.24, 2.5 to 1.3 and 11.5 to 5.9 ([A split step in two
+  fused passes on
+  Metal](docs/optimization-log.md#a-split-step-in-two-fused-passes-on-metal-2026-12-22)).
+  Its tuner times each setting over 8 passes, not 2.
 - **`NLSE_radial` on MLX steps in libnlse_metal** where that is faster (2048
-  nodes, one row: 0.120 to 0.070 ms a Lie step, M3 Max). libnlse_metal ABI 22.
+  nodes, one row: 0.120 to 0.070 ms a Lie step, M3 Max).
+- **CUPY and OpenCL choose their steps with one tuner**: CUPY now races the
+  fused-axis passes against cuFFT's step on grids and coupled pairs too.
 - **A new step size costs a fraction of what it did.** The propagator is
   multiplied out on the device from one factor per axis, not exponentiated
   over the whole grid on the host: at 2048², `complex64`, 56.7 to 0.32 ms on
   MLX and 59.5 to 9.2 on the CPU (M3 Max), 166 to 1.04 ms on CUPY and 163 to
   18.9 on OpenCL (RTX 3050). An `adapt_delta_z` run gains it at every change.
-  A new solver takes 21 ms less at 2048². libnlse_cpu ABI 20.
-- **A split step on a fine grid may be up to 2.5 times longer.** The stability
-  limit comes from its closed form: 2.5 rad a step for the linear phase at the
-  grid's shortest wave plus the interaction's at the field's peak, instead of
-  1 rad for the first alone; runs with gain or a drive keep 1. A run whose step
-  that limit sets takes fewer steps, and its result moves by its step error (on
-  vortices after 40 nonlinear lengths 1e-4 becomes 3.6e-4 under Lie, 7.8e-6
-  becomes 4.1e-5 under Strang); pass `delta_z` to keep the old step. The
-  threshold of 1.3 to 1.6 rad that 4.1.0 quotes does not reproduce.
+  A new solver takes 21 ms less at 2048².
+- **`adapt_delta_z` reads the field once a call, on the device** (`NLSE_radial`:
+  on the host). The peak rate and the energy rates come from one reduction, the
+  coupled peak's from another; the RK4 step limit reads the same. A `CNLSE` step
+  adapted every step at 1024², `complex64`, takes 1.4 ms instead of 7.3 on MLX,
+  1.8 instead of 9.8 on OpenCL and 2.7 instead of 7.7 on the CPU; an `NLSE` one
+  0.69 instead of 0.89, 0.76 instead of 1.48 and 1.04 instead of 1.16 (M3 Max).
+  Its steps are also longer (next entry): over the same distance `NLSE` is 1.5 to
+  2.6 times faster on an RTX 3050 and its Ryzen 3 4100, and `CNLSE` 7.8 to 33
+  ([An adapted step reads the field once, on the
+  device](docs/optimization-log.md#an-adapted-step-reads-the-field-once-on-the-device-2026-12-22)).
+- **A split step on a fine grid may be up to 2.5 times longer** (shorter past
+  0.93 rad of peak nonlinear phase a step). The stability limit comes from its
+  closed form: 2.5 rad a step for the linear phase at the grid's shortest wave
+  plus the interaction's at the field's peak, instead of 1 rad for the first
+  alone; runs with gain or a drive keep 1. A run whose step that limit sets
+  takes fewer steps, and its result moves by its step error (on vortices after
+  40 nonlinear lengths 1e-4 becomes 3.6e-4 under Lie, 7.8e-6 becomes 4.1e-5
+  under Strang); pass `delta_z` to keep the old step. The threshold of 1.3 to
+  1.6 rad that 4.1.0 quotes does not reproduce.
 - **A short `out_field` call costs less around its steps**: one step at 2048²,
   `complex64`, 16.5 to 3.3 ms on MLX, 25.2 to 7.7 on OpenCL, 22 to 8.6 on the
   CPU (M3 Max). The field is normalized on the backend in one pass, so a
@@ -37,19 +90,75 @@
   import `matplotlib.pyplot` or `matplotlib.style` has to import them itself.
 - **OpenCL steps in fused-axis passes on a GPU**, as CUPY does: a complex64
   Lie, Strang or Yoshida step of a line or a grid of 256 to 4096 points per
-  axis runs in one or two passes from real space to real space instead of
-  VkFFT's separate transforms (2.5, 3.3 and 3.4 times faster at 1024², 2048²
-  and 4096² on an RTX 3050, 1.5, 2.2 and 2.3 on an M3 Max). One source serves
+  axis runs in passes that transform and step at once instead of VkFFT's separate
+  transforms: a Lie step goes from 0.632 to 0.146, 3.57 to 0.70 and 19.4 to 3.8 ms
+  at 1024², 2048² and 4096² on an RTX 3050, and from 0.216 to 0.100, 1.27 to 0.40
+  and 6.57 to 2.15 on an M3 Max. One source serves
   both (`kernels/shared_source/fused_axis.h`, in place of
   `cuda_source/fused_axis.cu`); CUPY's step takes the time it did. The first
   run on a grid measures the passes against VkFFT's step and keeps the faster
   in `cl_tuning.json` (`docs/optimization-log.md`, "Fused-axis passes on
   OpenCL").
-- **The phase-front page's scan runs its points side by side on Metal**
-  (`SCAN_THREADS = 4`; serial on CPU, where four attempts oversubscribe
-  FFTW's and alkalichi's thread pools, and on CuPy, whose workers have no
-  stream). Under a GPU hog the stress run took 85-90 s a round of 30
-  points against 571 s serial, with no point differing.
+- **The CPU split step of a grid of powers of two, 64 points or more a side,
+  moves 32 bytes a point instead of 56**, where it beats the unblocked step by
+  10 %. `libnlse_cpu` holds the field transformed along x between the steps of a
+  run and transforms it with its own kernels; FFTW and the three blocked passes
+  keep the other lengths. A Lie step of `complex64` takes 1.85, 9.50 and 43.3 ms
+  at 1024², 2048² and 4096² where 6.0.1 takes 4.20, 21.3 and 70.4 (Ryzen 3 4100)
+  (`docs/optimization-log.md`, "The CPU split step held in the mixed domain"). A
+  run holds one more field, freed at its end.
+- **The CPU runs without a callback in calls of about 0.5 s**, 0.1 before, so
+  Ctrl-C waits up to that long: a Lie step takes 36.3 ms instead of 44.8 at
+  4096² and 8.06 instead of 8.53 at 2048² (Ryzen 3 4100, 8 threads).
+- **RK4 on the CPU runs whole in the native library on the same grids**, 232
+  bytes a point instead of 624 and no copy a slope, where each parameter has one
+  value a field. A step takes 11.2, 49.2 and 270 ms at 1024², 2048² and 4096²
+  where 6.0.1 takes 39.7, 193 and 814 (Ryzen 3 4100), and 2.5 and 12.2 ms at
+  1024² and 2048² where it takes 6.2 and 32.5 (M3 Max), all `complex64`
+  (`docs/optimization-log.md`, "RK4 in the mixed domain on the CPU"). Such a run
+  holds four more fields.
+- **A run on a grid takes one pass an axis on CUPY and OpenCL**, n + 1 for n
+  steps, where that is faster: 0.253 to 0.149 and 1.09 to 0.65 ms
+  a step at 1024² and 2048² (CUPY, RTX 3050, `complex64`; OpenCL's times are
+  above). Non-local and RK4 runs step so too.
+  Passes are built without the tests for a potential, a loss or a saturation the
+  medium lacks: a lossless step with no saturation takes 11 to 12 % less
+  (OpenCL, M3 Max) (`docs/optimization-log.md`, "A pass an axis, and no
+  potential to test for").
+- **`CNLSE` and `DDGPE` step in the fused-axis passes on CUPY and OpenCL**, Rabi
+  coupling and drive included, where those are faster. A step of a grid pair takes
+  1.8, 1.6 and 1.2 times less than with cuFFT at 1024², 2048² and 4096², 2.5, 2.7
+  and 2.3 times less than with VkFFT (RTX 3050, `complex64`), and 1.7 and 2.2 times
+  less at 1024² and 2048² on an M3 Max, which keeps VkFFT at 4096².
+- **OpenCL steps a batch in one launch a kernel, not one a member**, where its
+  members share the parameters and the grids.
+- **The propagator's grid is built only when something reads it**: three step
+  sizes at 4096², `complex64`, on MLX hold 0.4 MiB instead of 512.
+  `simu.propagator` reads as before.
+- **`NLSE_3d` steps in passes of one axis on CUPY and OpenCL** where the tuner
+  finds them faster: `complex64`, a local medium, 64 to 4096 points an axis, in
+  powers of two ([Fused-axis passes](docs/backends.md#fused-axis-passes)). Each
+  volume is measured once. OpenCL on an M3 Max, Lie: 0.451 → 0.173 ms a step at
+  128³, 6.48 → 1.70 at 256³; with a callback 0.503 → 0.263 and 8.61 → 4.72.
+  On an RTX 3050: 1.30 → 0.38 and 10.7 → 2.7 on CUPY, 1.49 → 0.37 and 13.2 → 2.6
+  on OpenCL.
+- **A 1D run takes many steps in one launch on CUPY and OpenCL**, up to 64
+  linear sub-steps (`NLSE_1d`, `CNLSE_1d` and batches of them, complex64, 256
+  to 4096 points): the lines stay in the GPU's local memory between steps. A
+  Strang step of one field goes
+  from 3.49 to 2.18 us for one line of 256 points, 11.1 to 7.5 for 64 of 1024
+  and 295 to 262 for 512 of 4096; one line of 4096 gains nothing (CUPY, RTX
+  3050); pairs are not timed. The field is the same bit for bit.
+- **`NLSE_1d` and `CNLSE_1d` on the CPU take each line through a whole run on one
+  thread**, on a power of two points from 64, split step.
+  Fewer lines than threads are raced against the usual step, once, at their first
+  run. A step of 1024 points takes 2.6 µs instead of 25 for one line and 18 instead
+  of 149 for 64 (M3 Max, `complex64`; `docs/optimization-log.md`, "A line stays in
+  its core").
+- **The phase-front example's scan runs its points side by side on Metal**
+  (`examples/nonlinear_phase_front.py`, `SCAN_THREADS = 4`; serial on CPU,
+  where four attempts oversubscribe FFTW's and alkalichi's thread pools, and on
+  CuPy, whose workers have no stream).
 - **`NonlocalChi` takes `n_threads`** for alkalichi's `chi_map` and `chi_maps`
   solves (one beam and two), defaulting to alkalichi's own.
 - **`NonlocalChi` no longer solves chi under a beam that is gone.** A slab
@@ -63,6 +172,11 @@
 
 ### Fixed
 
+- **`nl_length` set by a callback applies from the next step on every backend**:
+  MLX and the fused passes of CUPY and OpenCL kept the run's first one.
+- **A propagator or an `omega` assigned in a callback is stepped with from the
+  next step on**: every backend kept the run's first propagator until a callback
+  returned a new step, MLX and OpenCL its first `omega`.
 - **The step limit counts the Rabi coupling.** With `omega` three times the
   grid's fastest dispersion rate `CNLSE` was unstable at its own default step.
   `DDGPE` counts it too: its default step goes from 0.176 to 0.070 ps at a
@@ -91,8 +205,8 @@
   callback that does not read the field, 20000 steps at 256² peaked 811 MiB
   above the warm-up; the field's evaluation now starts every 16 runs (88 MiB).
 - **`NonlocalChi` no longer takes an unsolved slab for a converged one where
-  the beam is absorbed.** `uv.lock` pins alkalichi `ff84cfc` (three commits
-  past `4bae9fd`, `8e939f0` before that): on a slab whose drive is tiny
+  the beam is absorbed.** `uv.lock` pins alkalichi `64051531` (`8e939f0` in
+  6.0.1): on a slab whose drive is tiny
   (down to 1e-19 in a dark march) the float32 residual of its Metal plane
   and CUDA solves underflowed to 0 and was accepted, returning the thermal
   populations' chi. A table at a new shape also compiles 2 kernels instead
@@ -102,6 +216,11 @@
   `TypeError` on a window-sized CuPy intensity in 6.0.0 and 6.0.1: alkalichi
   `5844853` reads a device intensity through `ak_cuda_copy` instead of
   `np.asarray`, one host copy of the window per slab.
+- **Two threads may run solvers on the OpenCL or the CUPY backend at once.**
+  They shared kernel objects and FFT plans whose arguments and buffers one run
+  writes and the other reads: a split step could return a wrong field, RK4
+  could crash Python. Every OpenCL launch now holds one lock; CUPY takes one
+  run at a time.
 
 ## 6.0.1 — 2026-12-18
 

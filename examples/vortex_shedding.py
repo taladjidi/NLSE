@@ -99,8 +99,9 @@ SPIN_EXCHANGE_SCALE = 2.0265
 VELOCITY_CHANGING_SCALE = 0.93959
 RANGE = 0.59017  # of the atoms' transport speed in alkalichi (fitted)
 FLUID_TOP = 3e6  # W/m^2, top of the table's fluid intensities
-# W/m^2, top of the table's impurity intensities: it self-traps to 6e7.
-DEFECT_TOP = 3e8
+# W/m^2, top of the table's impurity intensities: it self-traps to 6e7, where
+# chi on alkalichi's default 15 velocity classes is within 1 % of 385 classes'.
+DEFECT_TOP = 1e8
 POINTS_PER_DECADE = 32  # table nodes per decade of intensity
 # The beams' static intensity noise, read on the reference-arm frames of the
 # scan's runs (ref_arm_fluid.npy, ref_arm_defect.npy) with their parasitic
@@ -170,7 +171,7 @@ N_PTS = 2048  # 5 um a point
 ATOMS_FACTOR = 4
 RESTRICTION = "averaged"
 SLAB = 0.5e-3  # m of cell per solve of the vapour
-# m, Strang steps inside a slab: under the 20 um the split step allows here
+# m, Strang steps inside a slab: half as long moves the field by 4e-5 (L2) in 6 mm
 SUBSTEP = SLAB / 28
 # The fluid's walk-off at the largest measured tilt, against which the
 # impurity's displacement is read.

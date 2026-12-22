@@ -12,9 +12,15 @@ CLOCK_RESOLUTION = time.get_clock_info("perf_counter").resolution
 
 
 class Pacer:
-    """Sizes each run to about PROGRESS_SECONDS from the last one's time."""
+    """Sizes each run to about ``seconds`` from the last one's time."""
 
-    def __init__(self) -> None:
+    def __init__(self, seconds: float = PROGRESS_SECONDS) -> None:
+        """Start a pacer with no run timed.
+
+        Args:
+            seconds (float): How long a run lasts, about.
+        """
+        self._seconds_a_run = seconds
         self._steps = 0
         self._seconds = 0.0
 
@@ -26,7 +32,7 @@ class Pacer:
             return min(FIRST_RUN_STEPS, left)
         else:
             return min(
-                left, max(1, int(self._steps * PROGRESS_SECONDS / self._seconds))
+                left, max(1, int(self._steps * self._seconds_a_run / self._seconds))
             )
 
     def record(self, steps: int, seconds: float) -> None:

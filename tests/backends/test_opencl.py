@@ -2,12 +2,15 @@
 
 import functools
 import gc
+import threading
+import types
 import weakref
 
 import numpy as np
 import pytest
-from NLSE import NLSE, NLSE_radial, Splitting
-from NLSE.backends import list_available_backends
+from helpers import stub_tuner
+from NLSE import NLSE, Method, NLSE_radial, Splitting
+from NLSE.backends import get_backend, list_available_backends
 from NLSE.kernels import templating
 
 pytestmark = pytest.mark.skipif(
@@ -18,6 +21,9 @@ OpenCLBackend = pytest.importorskip("NLSE.backends.opencl").OpenCLBackend
 cl = pytest.importorskip("pyopencl")
 cla = pytest.importorskip("pyopencl.array")
 cl_kernels = pytest.importorskip("NLSE.kernels.cl")
+cl_fused_axis = pytest.importorskip("NLSE.kernels.cl_fused_axis")
+cl_backend = pytest.importorskip("NLSE.backends.opencl")
+VkFFTApp = pytest.importorskip("pyvkfft.opencl").VkFFTApp
 
 # Relative error of add_to_component against numpy: float32 rounding of one
 # complex product and one add, which the device may fuse.
@@ -43,7 +49,7 @@ class TestSharedGridBroadcast:
     ]
 
     def test_shared_grid_reads_use_the_launch_offset(self):
-        """Every kernel reading a shared grid must subtract the offset."""
+        """Every kernel reading a shared grid must read it at GRID_ID."""
         import re
 
         from NLSE.kernels.cl import COMPLEX_V_SUFFIX, REAL_V_SUFFIX, _get_kernel_source
@@ -58,9 +64,13 @@ class TestSharedGridBroadcast:
             for suffix in (REAL_V_SUFFIX, COMPLEX_V_SUFFIX)
         ]
         for name in names:
-            assert "get_global_offset(0)" in bodies[name], (
+            assert "GRID_ID" in bodies[name], (
                 f"{name} indexes its shared grid without the launch offset, so "
                 f"a batched run reads the wrong slice"
+            )
+        for name, body in bodies.items():
+            assert "get_global_offset" not in body, (
+                f"{name} reads the launch offset itself: a grid is read at GRID_ID"
             )
 
     def test_a_potentials_start_is_the_only_offset_a_kernel_takes(self):
@@ -88,7 +98,7 @@ class TestSharedGridBroadcast:
             for name in re.findall(r"\bint (\w+)", signatures)
             if re.search("offset|start", name) and name[: -len("_start")] not in terms
         ]
-        assert terms == {"alpha", "g", "g11", "g12", "Isat", "Isat1", "Isat2"}
+        assert terms == {"alpha", "alpha2", "g", "g11", "g12", "Isat", "Isat1", "Isat2"}
         assert not offsets, (
             f"kernels take {offsets} as arguments; a launch's offset comes from "
             f"get_global_offset(0), which keeps the index provably contiguous"
@@ -241,6 +251,46 @@ def test_a_component_round_trips_through_the_device(shape, grid_rank, component)
     np.testing.assert_array_equal(field.get(), expected)
 
 
+@pytest.mark.parametrize("kind", ["contiguous", "read only", "one element"])
+def test_an_uploaded_array_keeps_its_values(kind):
+    """The device array is a copy: overwriting the host's does not reach it."""
+    backend = OpenCLBackend()
+    host = np.arange(1 if kind == "one element" else 12, dtype=np.complex64) + 1j
+    host.flags.writeable = kind != "read only"
+    expected = host.copy()
+    sent = backend.from_numpy(host)
+    host.flags.writeable = True
+    host[:] = 0
+    np.testing.assert_array_equal(sent.get(), expected)
+
+
+def test_an_array_over_the_limit_round_trips(monkeypatch):
+    """One past CREATED_UPLOAD_LIMIT goes by to_device."""
+    monkeypatch.setattr(cl_kernels, "CREATED_UPLOAD_LIMIT", 8)
+    host = np.arange(12, dtype=np.float32).reshape(3, 4)
+    np.testing.assert_array_equal(OpenCLBackend().from_numpy(host).get(), host)
+
+
+def test_a_device_not_sharing_memory_uploads_by_to_device(monkeypatch):
+    """Where the GPU has its own memory, a small array goes by to_device."""
+    device = types.SimpleNamespace(host_unified_memory=0)
+    queue = types.SimpleNamespace(device=device)
+    calls = []
+    monkeypatch.setattr(cla, "to_device", lambda *args: calls.append(args))
+    host = np.zeros(4, np.float32)
+    cl_kernels.upload(queue, host)
+    assert len(calls) == 1
+    assert calls[0][0] is queue
+    assert calls[0][1] is host
+
+
+def test_an_empty_array_round_trips():
+    """A buffer cannot be created from no bytes."""
+    host = np.empty((0, 3), np.complex64)
+    sent = OpenCLBackend().from_numpy(host)
+    assert sent.get().shape == host.shape
+
+
 # One field and a shared grid, a batch and a shared grid, a batch and a grid
 # per member, a batch of rank 2 and a shared grid.
 @pytest.mark.parametrize(
@@ -250,6 +300,16 @@ def test_a_component_round_trips_through_the_device(shape, grid_rank, component)
         ((3, 2, 8, 4), (8, 4)),
         ((3, 2, 8, 4), (3, 8, 4)),
         ((2, 3, 2, 8, 4), (8, 4)),
+        ((2, 8, 4), (4,)),
+        ((2, 8, 4), (8, 1)),
+        ((2, 8, 4), (1, 1)),
+        ((3, 2, 8, 4), (1, 4)),
+        ((3, 2, 8, 4), (3, 1, 4)),
+        ((3, 2, 8, 4), (3, 8, 1)),
+        ((2, 3, 2, 8, 4), (3, 8, 4)),
+        ((2, 3, 2, 8, 4), (2, 1, 1, 4)),
+        # As many points as one grid, its members' rows.
+        ((8, 2, 8, 4), (8, 1, 4)),
     ],
 )
 @pytest.mark.parametrize("per_member", [False, True], ids=["one_scale", "per_member"])
@@ -276,6 +336,15 @@ def test_add_to_component_adds_what_numpy_adds(
     expected = host.copy()
     expected[..., component, :, :] += scales[..., None, None] * profile
     np.testing.assert_allclose(field.get(), expected, rtol=ADD_RTOL)
+
+
+def test_add_to_component_refuses_a_profile_that_does_not_broadcast():
+    """Two grids for three members raise."""
+    backend = OpenCLBackend()
+    field = backend.from_numpy(np.zeros((3, 2, 8, 4), np.complex64))
+    profile = backend.from_numpy(np.ones((2, 8, 4), np.complex64))
+    with pytest.raises(ValueError, match="does not broadcast"):
+        backend.add_to_component(field, 1, 2, profile, np.asarray(1j, np.complex64))
 
 
 def test_add_to_component_uploads_nothing_for_one_scale(monkeypatch):
@@ -350,7 +419,8 @@ def test_a_dropped_backend_frees_its_context():
     backend = OpenCLBackend()
     kernels = backend.kernels
     kernels._get_kernels(np.complex64)
-    kernels._moments_kernel(np.complex64)
+    for name in cl_kernels.REDUCTIONS:
+        kernels._reduction_kernel(name, np.complex64)
     kernels._chi_kernel(np.complex64)
     kernels.add_noise(
         backend.from_numpy(np.zeros((2, 8, 8), np.complex64)), 2, np.ones(2), 1, 0
@@ -442,9 +512,9 @@ class TestIncrementKernels:
         step = (V1, V2, INCREMENT_PHYSICS[0], COUPLED_PHYSICS, placement, 2)
         fused = cla.to_device(self.queue, A)
         increment = cla.to_device(self.queue, B)
-        self.kernels._coupled_nonlinear(fused, *step, increment)
+        self.kernels._launch_coupled_nonlinear(fused, *step, increment)
         plain = cla.to_device(self.queue, A + B)
-        self.kernels._coupled_nonlinear(plain, *step)
+        self.kernels.coupled_nonlinear_step(plain, *step)
         np.testing.assert_array_equal(fused.get(), plain.get())
 
     @pytest.mark.parametrize("shape", INCREMENT_GRIDS)
@@ -582,15 +652,14 @@ def radial_run(simu, multiplier, fields):
 
 
 class HeldAtScratch:
-    """_field_scratch of a kernels object, noting if _increment_lock is held."""
+    """_field_scratch of a kernels object, noting if the launch lock is held."""
 
     def __init__(self, kernels):
-        self.kernels = kernels
         self.scratch = kernels._field_scratch
         self.held = []
 
     def __call__(self, A):
-        self.held.append(self.kernels._increment_lock.locked())
+        self.held.append(cl_kernels.LAUNCH_LOCK._is_owned())
         return self.scratch(A)
 
 
@@ -620,8 +689,8 @@ def test_the_radial_spectrum_is_one_of_the_recent_buffers():
         )
 
 
-def test_the_radial_spectrum_is_taken_under_the_increment_lock(monkeypatch):
-    """Every field's spectrum buffer is chosen with _increment_lock held."""
+def test_the_radial_spectrum_is_taken_under_the_lock(monkeypatch):
+    """Every field's spectrum buffer is chosen with the lock held."""
     multiplier, fields = radial_fields()
     simu = radial_solver("CL")
     kernels = simu._backend.kernels
@@ -629,3 +698,363 @@ def test_the_radial_spectrum_is_taken_under_the_increment_lock(monkeypatch):
     monkeypatch.setattr(kernels, "_field_scratch", spy)
     radial_run(simu, multiplier, fields)
     assert spy.held == [True] * len(fields)
+
+
+LOCK_GRID = 32
+LOCK_STEP = 1e-4  # m
+LOCK_NL_LENGTH = 1e-4  # m
+PASSES_GRID = 256  # the shortest the fused passes take
+
+
+def _record_launch(kernel, seen, original, *args, **kwargs):
+    """cl.Kernel.__call__ that also notes whether the launch lock is held."""
+    seen.append((kernel.function_name, cl_kernels.LAUNCH_LOCK._is_owned()))
+    return original(kernel, *args, **kwargs)
+
+
+def _record_transform(app, seen, name, original, *args):
+    """A VkFFTApp transform that also notes whether the launch lock is held."""
+    seen.append((name, cl_kernels.LAUNCH_LOCK._is_owned()))
+    return original(app, *args)
+
+
+def _record_upload(seen, original, values, device):
+    """_upload_scales that also notes whether the launch lock is held."""
+    seen.append(("upload", cl_kernels.LAUNCH_LOCK._is_owned()))
+    return original(values, device)
+
+
+def _split_step(size, **changes):
+    """Run one complex64 split step of an NLSE on a size x size grid."""
+    simu = NLSE(
+        alpha=20.0,
+        power=1.0,
+        window=4e-3,
+        n2=-1.6e-9,
+        V=None,
+        L=LOCK_STEP,
+        NX=size,
+        NY=size,
+        backend="CL",
+        **changes,
+    )
+    field = np.ones((size, size), np.complex64)
+    simu.out_field(field, LOCK_STEP, LOCK_STEP, verbose=False)
+
+
+def _record_launches(monkeypatch, backend):
+    """Return the list every launch, transform and upload is noted in from now on."""
+    seen = []
+    # The backend is shared: kernels and passes built before are dropped.
+    monkeypatch.setattr(backend, "_kernels", None)
+    launch = functools.partialmethod(_record_launch, seen, cl.Kernel.__call__)
+    monkeypatch.setattr(cl.Kernel, "__call__", launch)
+    for name in ("fft", "ifft"):
+        transform = functools.partialmethod(
+            _record_transform, seen, name, getattr(VkFFTApp, name)
+        )
+        monkeypatch.setattr(VkFFTApp, name, transform)
+    upload = functools.partial(_record_upload, seen, backend.kernels._upload_scales)
+    monkeypatch.setattr(backend.kernels, "_upload_scales", upload)
+    return seen
+
+
+def test_every_launch_holds_the_lock(monkeypatch):
+    """Kernels, array kernels, transforms and uploads all run with the lock held."""
+    backend = get_backend("CL")
+    seen = _record_launches(monkeypatch, backend)
+
+    simu = NLSE(
+        alpha=20.0,
+        power=1.0,
+        window=4e-3,
+        n2=-1.6e-9,
+        V=None,
+        L=LOCK_STEP,
+        NX=LOCK_GRID,
+        NY=LOCK_GRID,
+        backend="CL",
+    )
+    field = np.ones((LOCK_GRID, LOCK_GRID), np.complex64)
+    for method in (Method.SPLIT_STEP, Method.RK4):
+        simu.out_field(field, LOCK_STEP, LOCK_STEP, method=method, verbose=False)
+    _split_step(LOCK_GRID, nl_length=LOCK_NL_LENGTH)
+    if backend._fused_axis is not None:
+        stub_tuner(monkeypatch)
+        _split_step(PASSES_GRID)
+        assert any("pass" in name for name, _ in seen), "the passes did not serve"
+    plan = backend.build_fft(field.shape, (-2, -1), np.complex64)[0]
+    source, dest = backend.from_numpy(field), backend.from_numpy(field.copy())
+    plan.fft(source, source)
+    plan.ifft(source, source)
+    plan.ifft_unnorm(source, source)
+    plan.fft_oop(source, dest)
+    (source * source.conj()).real
+    backend.norm(source)
+    pair = backend.from_numpy(np.stack([field, field]))
+    backend.kernels.add_noise(pair, 2, np.ones(2, np.float32), 0, 0)
+    backend.add_to_component(pair, 1, 2, source, np.asarray(1j, np.complex64))
+    batch = backend.from_numpy(np.zeros((3, 2, *field.shape), np.complex64))
+    backend.add_to_component(batch, 1, 2, source, np.ones(3, np.complex64))
+
+    names = {name for name, _ in seen}
+    assert {"fft", "ifft", "upload", "add_noise", "add_to_component"} <= names
+    assert [name for name, held in seen if not held] == []
+    assert not cl_kernels.LAUNCH_LOCK._is_owned()
+
+
+def _record_hook(held, kernel, queue, global_size, local_size, *args, wait_for=None):
+    """A user's array-kernel hook that notes whether the launch lock is held."""
+    held.append(cl_kernels.LAUNCH_LOCK._is_owned())
+    return kernel(queue, global_size, local_size, *args, wait_for=wait_for)
+
+
+def test_a_hook_set_before_ours_runs_under_the_lock(monkeypatch):
+    """The array-kernel hook NLSE found at import is still called, lock held."""
+    held = []
+    hook = functools.partial(_record_hook, held)
+    monkeypatch.setattr(cl_kernels, "_ARRAY_KERNEL_HOOK", hook)
+    field = get_backend("CL").from_numpy(np.ones(4, np.complex64))
+    field * field
+    assert held == [True]
+
+
+class HoldCounter:
+    """A re-entrant lock counting the times it is taken from free; one thread only."""
+
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.depth = 0
+        self.holds = 0
+
+    def __enter__(self):
+        """Take the lock, counting a new hold where it was free."""
+        self.lock.acquire()
+        self.holds += self.depth == 0
+        self.depth += 1
+
+    def __exit__(self, *exc):
+        """Release one level."""
+        self.depth -= 1
+        self.lock.release()
+
+
+def _record_hold(counter, transfers, original, *args, **kwargs):
+    """A transfer that also notes the hold it runs in, 0 where in none."""
+    transfers.append(counter.holds if counter.depth else 0)
+    return original(*args, **kwargs)
+
+
+def _scratch_call(method, backend, value):
+    """Return a kernels method, bound to arguments that make it launch.
+
+    Args:
+        method (str): Name of the OpenCLKernels method.
+        backend (OpenCLBackend): The backend.
+        value (float): The held scales' value: a new one is uploaded again.
+
+    Returns:
+        functools.partial: The call.
+    """
+    kernels = backend.kernels
+    grid = (LOCK_GRID, LOCK_GRID)
+    pair = backend.from_numpy(np.ones((2, *grid), np.complex64))
+    field = backend.from_numpy(np.ones(grid, np.complex64))
+    zeros = backend.from_numpy(np.zeros(grid, np.complex64))
+    plan = backend.build_fft(grid, (-2, -1), np.complex64)[0]
+    pair_plan = backend.build_fft((2, *grid), (-2, -1), np.complex64)[0]
+    match method:
+        case "linear_increment_step":
+            args = (field, zeros, plan)
+        case "intensity_moments":
+            args = (pair, 2)
+        case "split_step_fused":
+            args = (field, zeros, None, *INCREMENT_PHYSICS, Splitting.LIE, plan)
+        case "split_step_coupled_fused":
+            physics = COUPLED_PHYSICS[:-1]
+            args = (pair, zeros, None, None, LOCK_STEP, *physics, Splitting.LIE)
+            args = (*args, pair_plan)
+        case "radial_multiply":
+            real = np.ones(grid, np.float32)
+            matrix, scale = backend.from_numpy(real), backend.from_numpy(real[0].copy())
+            multiplier = backend.from_numpy(np.ones(LOCK_GRID, np.complex64))
+            args = (field, multiplier, matrix, scale, False)
+        case "add_to_component":
+            batch = backend.from_numpy(np.zeros((3, 2, *grid), np.complex64))
+            scales = np.full(3, value, np.complex64)
+            args = (batch, 1, 2, field, scales)
+        case "add_noise":
+            args = (pair, 2, np.full(2, value, np.float32), 0, 0)
+    return functools.partial(getattr(kernels, method), *args)
+
+
+@pytest.mark.parametrize(
+    "method",
+    [
+        "linear_increment_step",
+        "intensity_moments",
+        "split_step_fused",
+        "split_step_coupled_fused",
+        "radial_multiply",
+        "add_to_component",
+        "add_noise",
+    ],
+)
+def test_a_scratch_buffer_is_filled_and_read_in_one_hold(monkeypatch, method):
+    """No other thread gets in between the launches that share a held buffer."""
+    backend = get_backend("CL")
+    # Built before counting: only the launches' holds are left.
+    _scratch_call(method, backend, 1.0)()
+    call = _scratch_call(method, backend, 2.0)
+    counter, transfers = HoldCounter(), []
+    for module in (cl_kernels, cl_fused_axis, cl_backend):
+        monkeypatch.setattr(module, "LAUNCH_LOCK", counter)
+    # The host transfers take no lock of their own, so the count alone misses
+    # them where there is one launch: the scales' upload, and the moments'
+    # partials read back, after their saturation's copy to a memory of its own.
+    match method:
+        case "add_to_component" | "add_noise":
+            owner, name, expected = backend.kernels, "_upload_scales", [1]
+        case "intensity_moments":
+            shared = backend.queue.device.host_unified_memory
+            owner, name = cl_kernels.cl, "enqueue_copy"
+            expected = [1] if shared else [1, 1]
+        case _:
+            owner, name, expected = backend.kernels, "_upload_scales", []
+    transfer = functools.partial(_record_hold, counter, transfers, getattr(owner, name))
+    monkeypatch.setattr(owner, name, transfer)
+    call()
+    assert counter.holds == 1
+    assert transfers == expected
+
+
+BATCH, ROWS, COLUMNS = 3, 8, 64  # members, and a member's grid
+GRID_RANK = 2  # axes of a grid
+NL_NUMBERS = (1e-2, 3.0, 2.0, 5.0)  # dz, alpha, g, Isat: each acts on the field
+# id: (field shape, propagator or V shape, alpha shape or None, launches).
+BATCH_CASES = {
+    "shared propagator": ((BATCH, ROWS, COLUMNS), (ROWS, COLUMNS), None, 1),
+    "shared V": ((BATCH, ROWS, COLUMNS), (ROWS, COLUMNS), (), 1),
+    "V per member": ((BATCH, ROWS, COLUMNS), (BATCH, ROWS, COLUMNS), (), 1),
+    "V on the first of two batch axes": (
+        (BATCH, 2, ROWS, COLUMNS),
+        (BATCH, 1, ROWS, COLUMNS),
+        (),
+        BATCH,
+    ),
+    "V on the second of two batch axes": (
+        (BATCH, 2, ROWS, COLUMNS),
+        (1, 2, ROWS, COLUMNS),
+        (),
+        1,
+    ),
+    "alpha per member": ((BATCH, ROWS, COLUMNS), (ROWS, COLUMNS), (BATCH, 1, 1), BATCH),
+    "alpha on the first of two batch axes": (
+        (BATCH, 2, ROWS, COLUMNS),
+        (ROWS, COLUMNS),
+        (BATCH, 1, 1, 1),
+        BATCH,
+    ),
+    "64 lines of 1000": ((64, 1000), (1000,), None, 1),
+    "a shared grid padded with ones": (
+        (BATCH, ROWS, COLUMNS),
+        (1, ROWS, COLUMNS),
+        None,
+        1,
+    ),
+}
+
+
+def _complex64(rng, shape):
+    """Return a complex64 host array of entries with parts in [0, 1)."""
+    return (rng.random(shape) + 1j * rng.random(shape)).astype(np.complex64)
+
+
+def _nl_step(kernels, queue, field, V, alpha):
+    """Return ``field`` after one nonlinear step with the potential ``V``."""
+    A = cla.to_device(queue, field.copy())
+    dz, _, g, Isat = NL_NUMBERS
+    kernels.square_mod_nl_prop_v(A, cla.to_device(queue, V), dz, alpha, g, Isat)
+    return A.get()
+
+
+def _propagated(kernels, queue, field, propagator):
+    """Return ``field`` times ``propagator``."""
+    A = cla.to_device(queue, field.copy())
+    kernels.apply_propagator(A, cla.to_device(queue, propagator))
+    return A.get()
+
+
+@pytest.mark.parametrize("case", list(BATCH_CASES))
+def test_a_batch_takes_one_launch_where_its_members_share(case, monkeypatch):
+    """Launches are counted, and each member equals the member stepped alone."""
+    shape, grid_shape, alpha_shape, expected = BATCH_CASES[case]
+    backend = get_backend("CL")
+    seen = _record_launches(monkeypatch, backend)
+    kernels, queue = backend.kernels, backend.queue
+    rng = np.random.default_rng(0)
+    field, grid = _complex64(rng, shape), _complex64(rng, grid_shape)
+    batch = shape[:-GRID_RANK] if len(shape) > GRID_RANK else shape[:1]
+    member_grids = np.broadcast_to(grid, shape)
+
+    if alpha_shape is None:
+        result = _propagated(kernels, queue, field, grid)
+        alone = [
+            _propagated(kernels, queue, field[i], member_grids[i].copy())
+            for i in np.ndindex(batch)
+        ]
+    else:
+        V = grid.real.copy()
+        member_grids = np.broadcast_to(V, shape)
+        alpha = NL_NUMBERS[1]
+        if alpha_shape:
+            count = alpha_shape[0]
+            alpha = alpha * np.arange(1, count + 1).reshape(alpha_shape)
+        alphas = np.broadcast_to(alpha, shape)
+        result = _nl_step(kernels, queue, field, V, alpha)
+        alone = [
+            _nl_step(
+                kernels,
+                queue,
+                field[i],
+                member_grids[i].copy(),
+                float(alphas[i].flat[0]),
+            )
+            for i in np.ndindex(batch)
+        ]
+
+    name = "apply_propagator" if alpha_shape is None else "square_mod_nl_prop_v"
+    launches = [kernel for kernel, _ in seen if kernel == name]
+    assert len(launches) - len(alone) == expected
+    np.testing.assert_array_equal(result, np.reshape(alone, shape))
+
+
+def test_a_coupled_batch_sharing_its_grids_takes_one_launch(monkeypatch):
+    """Its pairs are strided by two components in the one launch."""
+    backend = get_backend("CL")
+    seen = _record_launches(monkeypatch, backend)
+    queue = backend.queue
+    rng = np.random.default_rng(0)
+    field = _complex64(rng, (BATCH, 2, ROWS, COLUMNS))
+    potentials = [rng.random((ROWS, COLUMNS)).astype(np.float32) for _ in range(2)]
+    V1, V2 = (cla.to_device(queue, V) for V in potentials)
+    # alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2, half the Rabi coupling
+    physics = (3.0, 2.0, 2.0, 1.0, 1.0, 1.5, 5.0, 4.0, 7.0)
+    after = templating.RabiPlacement.AFTER
+
+    results = []
+    for members in (field, *field[:, np.newaxis]):
+        A = cla.to_device(queue, members.copy())
+        backend.kernels.coupled_nonlinear_step(A, V1, V2, 1e-2, physics, after, 2)
+        results.append(A.get())
+
+    names = [kernel for kernel, _ in seen]
+    assert names == ["coupled_nl_prop_c_v"] * (1 + BATCH)
+    np.testing.assert_array_equal(results[0], np.concatenate(results[1:]))
+
+
+def test_an_empty_batch_launches_nothing():
+    """A batch of no members has no launch, whatever it shares."""
+    backend = get_backend("CL")
+    grid = cla.to_device(backend.queue, np.ones((ROWS, COLUMNS), np.complex64))
+    assert backend.kernels._member_launches((0, ROWS, COLUMNS), (), (grid,)) == []

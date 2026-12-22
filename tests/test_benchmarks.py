@@ -69,10 +69,17 @@ SEPARATE_BYTES = 112  # 2 transforms of 4c, propagator 3c, nonlinear 2c, + c: 14
 ACCUMULATED_BYTES = 128  # 2 transforms of 4c, increment 3c, add 3c, nonlinear 2c: 16c
 CALLBACK_BYTES = 72  # the 2 transforms, + c: 9c
 BLOCKED_BYTES = 56  # 3 passes, each reading and writing the field, + c: 7c
+# 29c: u to s, u s to s y; y to k, y k u s to s y, twice; y s to s, y s u to u.
+MIXED_RK4_BYTES = 232
+MIXED_BYTES = 32  # a column and a row pass, each reading and writing: 4c
 FUSED_BYTES = 40  # CUPY's column and line passes, each reading and writing, + c: 5c
 # Metal: the nonlinear pass, 4 transforms of one axis and the propagator, + c:
 # 13c; convolved, the y transforms and the propagator are one pass and its
 # kernel: 10c.
+ONE_AXIS_BYTES = 16  # one pass, reading and writing the field: 2c
+IN_PLACE_BYTES = 32  # Metal's two passes, each reading and writing: 4c
+# 22c: u p to s p; u s p to s y p; y p u s to u y p; y p u to u p.
+ONE_AXIS_RK4_BYTES = 176
 NATIVE_BYTES = 104
 CONVOLUTION_BYTES = 80
 # The store callbacks a cuFFT plan builds (NLSE/kernels/templating.py).
@@ -191,12 +198,24 @@ def test_a_table_that_is_not_there_is_not_invented():
         # cub name is shortened, and line_pass_chi follows line_pass (not in those runs).
         ("void line_pass<(bool)1>(const float2 *, float2 *)", "fused-axis line pass"),
         ("void line_pass_chi<(bool)0>(const float2 *)", "fused-axis line pass"),
+        ("void pair_pass<(bool)1>(const float2 *)", "fused-axis line pass"),
+        ("void polariton_pass<(bool)0>(const float2 *)", "fused-axis line pass"),
         ("col_pass", "fused-axis column pass"),
+        ("axis_line", "fused-axis line pass"),
+        ("axis_col", "fused-axis column pass"),
+        ("polariton_col", "fused-axis column pass"),
+        ("intensity_line", "fused-axis line pass"),
+        ("nonlocal_line", "fused-axis line pass"),
+        ("rk4_line", "fused-axis line pass"),
+        ("smooth_col", "fused-axis column pass"),
+        ("nonlocal_col", "fused-axis column pass"),
+        ("rk4_col", "fused-axis column pass"),
         (
             "entrypoint_nx2048_ny1_prec0_trp14_lyt0_twd0_eptx16_1_1_bpb1_mincta5",
             "transform",
         ),
         ("intensity_moments", "moments"),
+        ("pair_peak", "moments"),
         (
             "void cub::CUB_300102_SM_750::detail::reduce::DeviceFixedSizeSegmentedReduceKernel<int>()",
             "cupy reduction",
@@ -240,13 +259,13 @@ def test_no_ratio_is_given_without_a_kernel_table(monkeypatch, capsys):
 
 
 @pytest.mark.parametrize("method", [Method.SPLIT_STEP, Method.RK4])
-def test_the_tracer_follows_a_cpu_run_step_by_step(method):
-    """The CPU transforms take ``normalize``, and a step asked is a step taken."""
-    _, _, recorder = trace_solvers.trace("NLSE", "CPU", TRACED_N, method, False)
-    assert recorder.calls[trace_solvers.STEP_KEY] == trace_solvers.STEPS
-    # complex64's split step transforms inside its linear increment.
-    inverse = recorder.calls["ifft"] + recorder.calls["linear_increment_step"]
-    assert recorder.calls["fft"] > 0 and inverse > 0
+@pytest.mark.parametrize("backend", list_available_backends())
+def test_the_tracer_follows_a_run_step_by_step(backend, method):
+    """A step asked is a step taken, and the tracer sees what each one calls."""
+    _, _, recorder = trace_solvers.trace("NLSE", backend, TRACED_N, method, False)
+    steps = recorder.calls[trace_solvers.STEP_KEY]
+    assert steps == trace_solvers.STEPS
+    assert recorder.calls.total() - steps >= trace_solvers.STEPS
 
 
 def test_the_tracer_refuses_a_run_whose_step_was_lowered(monkeypatch):
@@ -306,9 +325,12 @@ def test_a_case_that_fails_is_a_failed_run(monkeypatch, capsys):
         ("callbacks", CALLBACK_BYTES),
         ("accumulated", ACCUMULATED_BYTES),
         ("blocked", BLOCKED_BYTES),
+        ("mixed", MIXED_BYTES),
         ("fused", FUSED_BYTES),
         ("native", NATIVE_BYTES),
         ("convolution", CONVOLUTION_BYTES),
+        ("one-axis", ONE_AXIS_BYTES),
+        ("in place", IN_PLACE_BYTES),
     ],
 )
 @pytest.mark.parametrize("splitting", [Splitting.LIE, Splitting.STRANG])
@@ -318,12 +340,18 @@ def test_a_split_step_is_charged_what_its_path_moves(path, expected, splitting):
     assert cost == (expected, SPLIT_STEP_FLOPS_1024, 1.0)
 
 
-def test_rk4_is_charged_its_separate_passes():
-    """Four slopes and the stage updates, as before the paths were told apart."""
-    cost = roofline.step_cost(
-        Method.RK4, Splitting.LIE, 1024, COMPLEX64, path="separate"
-    )
-    assert cost == (RK4_BYTES, RK4_FLOPS_1024, 4.0)
+@pytest.mark.parametrize(
+    "path,expected",
+    [
+        ("separate", RK4_BYTES),
+        ("mixed", MIXED_RK4_BYTES),
+        ("one-axis", ONE_AXIS_RK4_BYTES),
+    ],
+)
+def test_rk4_is_charged_its_passes(path, expected):
+    """Four slopes and the stage updates; in the mixed domain, two passes a stage."""
+    cost = roofline.step_cost(Method.RK4, Splitting.LIE, 1024, COMPLEX64, path=path)
+    assert cost == (expected, RK4_FLOPS_1024, 4.0)
 
 
 @pytest.mark.parametrize(
@@ -337,6 +365,40 @@ def test_a_step_with_no_charge_is_refused(splitting, path, message):
     """A charge for another step would be a floor for the wrong one."""
     with pytest.raises(ValueError, match=message):
         roofline.step_cost(Method.SPLIT_STEP, splitting, 1024, COMPLEX64, path=path)
+
+
+def test_an_rk4_path_with_no_charge_is_refused():
+    """RK4 has no "fused" passes: they must not be charged as separate ones."""
+    with pytest.raises(ValueError, match="path must be one of"):
+        roofline.step_cost(Method.RK4, Splitting.LIE, 1024, COMPLEX64, path="fused")
+
+
+@pytest.mark.parametrize(
+    "backend,stepper,method,path",
+    [
+        ("CUPY", "OneAxisStepper", Method.SPLIT_STEP, "one-axis"),
+        ("CL", "Rk4Stepper", Method.RK4, "one-axis"),
+        ("CL", "FusedAxisStepper", Method.SPLIT_STEP, "fused"),
+    ],
+)
+def test_the_path_is_named_after_the_stepper(backend, stepper, method, path):
+    """The stepper that ran the last run says which passes to charge."""
+    simu = types.SimpleNamespace(
+        _backend=types.SimpleNamespace(name=backend),
+        _stepper=types.SimpleNamespace(last=stepper),
+    )
+    assert roofline.step_path(simu, method) == path
+
+
+def test_the_metal_path_follows_the_grid_setting(monkeypatch):
+    """Fused columns take the step in place; without them, VkFFT's convolution."""
+    pytest.importorskip("mlx.core")
+    from NLSE.backends import metal_tuning
+
+    for columns, path in ((4, "in place"), (0, "convolution")):
+        chosen = metal_tuning.Setting(8, columns)
+        monkeypatch.setattr(metal_tuning, "setting", lambda grid, c=chosen: c)
+        assert roofline.metal_path(1024) == path
 
 
 class StubRuns:
@@ -459,6 +521,7 @@ def test_the_cpu_path_is_blocked_when_the_tuner_gives_a_step(monkeypatch):
 @pytest.mark.parametrize(
     "backend,opened,ny,path",
     [
+        ("CPU", "SpectralStepper", 64, "mixed"),
         ("CUPY", "FusedAxisStepper", 64, "fused"),
         ("MLX", "MetalStepper", 64, "convolution"),
         ("MLX", "MetalStepper", 48, "native"),
@@ -589,7 +652,7 @@ def test_the_acceptance_matrix_is_t9s(backend):
 def test_an_acceptance_run_writes_every_repetition(monkeypatch, tmp_path):
     """Each configuration gets a slope per repetition, from the steps counted."""
     monkeypatch.setattr(perf_acceptance, "SLOPE_STEP_POINTS", 0)
-    monkeypatch.setattr(perf_acceptance, "SLOPE_SECONDS", 0.0)
+    monkeypatch.setattr(perf_acceptance, "SLOPE_CHUNKS", 0)
     out = tmp_path / "report.json"
     perf_acceptance.main(
         [
@@ -652,14 +715,21 @@ def test_a_slope_is_timed_on_one_solver_after_an_untimed_run(monkeypatch):
     ],
 )
 def test_the_slope_grows_to_half_a_second_and_25_steps(span, extra, growth):
-    """The runs are lengthened until they differ by SLOPE_SECONDS and 25 steps."""
+    """The runs are lengthened until they differ by slope_seconds and 25 steps."""
     rep = {
         "low_s": 1.0,
         "high_s": 1.0 + span,
         "low_steps": 10,
         "high_steps": 10 + extra,
     }
-    assert perf_acceptance.growth_needed(rep) == pytest.approx(growth)
+    seconds = perf_acceptance.slope_seconds("MLX")
+    assert perf_acceptance.growth_needed(rep, seconds) == pytest.approx(growth)
+
+
+@pytest.mark.parametrize("backend,seconds", [("CPU", 2.5), ("CUPY", 0.5)])
+def test_the_slope_lasts_five_calls_of_the_backend(backend, seconds):
+    """The CPU's call is 0.5 s, a GPU's 0.1 s."""
+    assert perf_acceptance.slope_seconds(backend) == pytest.approx(seconds)
 
 
 def test_criterion_1_is_said_retired_and_the_others_judged(tmp_path, capsys):

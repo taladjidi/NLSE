@@ -1,9 +1,11 @@
 import contextlib
 import math
+import numbers
 import operator
 import secrets
 from collections import OrderedDict
 from collections.abc import Callable, Generator
+from functools import partial
 from typing import Any, ClassVar
 
 import numpy as np
@@ -12,12 +14,20 @@ import numpy as np
 # in a second thread deadlock.
 from scipy.linalg import expm
 
-from ..backends.backend import HALF_KICK, Drive, Method, Splitting
+from ..backends.backend import (
+    HALF_KICK,
+    Drive,
+    LinearStep,
+    Method,
+    Splitting,
+    profile_extent,
+)
 from ..kernels.metal_step import DRIVE_TERMS
 from ..utils import __BACKEND__
 from .cnlse import CNLSE
 from .nlse import refuse_sequence
 from .parameter import Parameter
+from .propagator import StepPropagator
 from .units import Unit, in_units
 
 # Scale from DDGPE's potential to the phase rate the kernels apply, unitless.
@@ -39,14 +49,18 @@ NOISE_AREA_FACTOR = 4
 # Bits of the noise generator's key: Philox4x32's two 32-bit key words
 # (native/cpu/noise.cpp).
 SEED_BITS = 64
-# The two components of a DDGPE field, exciton then cavity, each its own noise.
-NOISE_COMPONENTS = 2
+# The two components of a DDGPE field, exciton then cavity.
+FIELD_COMPONENTS = 2
 # Share of a Strang step the reservoir takes on each side of it: R(h/2) S(h) R(h/2).
 RESERVOIR_HALF = 0.5
 # The reservoir sub-step's coefficients: amplitude, decay, gain, phase_n, phase_i.
 RESERVOIR_COEFFICIENTS = 5
 # An amplitude decays at half its density's rate, unitless: |psi|^2 loses gamma_in.
 AMPLITUDE_PER_DENSITY = 0.5
+
+# The profile of a drive given as one number, which scales its rate.
+UNIT_PROFILE = np.ones((1, 1))
+UNIT_PROFILE.flags.writeable = False
 
 
 def checked_seed(seed: int) -> int:
@@ -483,7 +497,7 @@ class DDGPE(CNLSE):
         # A Wiener increment's variance, not its deviation, grows with dt.
         increment = np.sqrt(abs(dt))
         area = NOISE_AREA_FACTOR * (simu.delta_X * simu.delta_Y)
-        scales = np.empty((*lead, NOISE_COMPONENTS))
+        scales = np.empty((*lead, FIELD_COMPONENTS))
         for component, gamma in ((0, simu.gamma), (1, simu.gamma2)):
             # np.asarray: MLX holds a per-member gamma on the device during a run.
             # The conversion into the reservoir is each component's loss too.
@@ -524,7 +538,9 @@ class DDGPE(CNLSE):
             t (float): The time the half step ends at.
             i (int): The current solver step.
             F_pump_r (np.ndarray):
-                The spatial profile of the pump field. `out_field` sends it to
+                The spatial profile of the pump field, of any shape that
+                broadcasts to the grid or to one grid per member, or a number.
+                `out_field` sends it to
                 the device once and holds it read-only until the run ends: a
                 drive that changes in space during a run is a
                 `laser_excitation` of your own.
@@ -569,40 +585,46 @@ class DDGPE(CNLSE):
         dtype = self._field_dtype(A)
         grid_rank = len(self._last_axes)
         batch = tuple(A.shape[: A.ndim - 1 - grid_rank])
+        grid = tuple(A.shape[-grid_rank:])
         for profile, rate in terms:
+            if isinstance(profile, numbers.Number):  # numpy's scalars too
+                profile, rate = UNIT_PROFILE, rate * profile
             if not np.any(rate):
                 continue
+            extent = profile_extent(profile.shape, batch, grid)
             if isinstance(profile, np.ndarray):
-                profile = self._device_profile(profile, dtype)
+                profile = self._device_profile(profile, dtype, extent)
+            else:
+                profile = profile.reshape(profile.shape[-len(extent) :])
             scales = _member_scales(rate, batch, grid_rank, dtype)
             self._backend.add_to_component(A, 1, grid_rank, profile, scales)
         return A
 
-    def _device_profile(self, profile: np.ndarray, dtype: Any) -> Any:
+    def _device_profile(self, profile: np.ndarray, dtype: Any, extent: tuple) -> Any:
         """Return a spatial profile on the backend, from its copy where one is kept.
 
         Args:
             profile (np.ndarray): The profile, on the host.
             dtype (Any): The field's complex dtype.
+            extent (tuple): From ``profile_extent``, whose rank a copy takes.
 
         Returns:
             Any: The profile as dtype, on the backend.
         """
         kept = self._drive_profiles
-        if kept is None or (id(profile) not in kept and len(kept) == DRIVE_TERMS):
+        if kept is not None and id(profile) in kept:
+            return kept[id(profile)][1]
+        own = profile.reshape(profile.shape[-len(extent) :])
+        device = self._backend.from_numpy(own.astype(dtype, order="C"))
+        if kept is None or len(kept) == DRIVE_TERMS:
             # No run keeps it, or it is not the run's pump or probe (a callback's
             # own array): converted as it comes, so the copies stay bounded.
-            return self._backend.from_numpy(profile.astype(dtype))
-        if id(profile) not in kept:
-            # The profile is kept so that its id is not reused within the run,
-            # and read-only so that a callback's change raises: it would not be read.
-            kept[id(profile)] = (
-                profile,
-                self._backend.from_numpy(profile.astype(dtype)),
-                profile.flags.writeable,
-            )
-            profile.flags.writeable = False
-        return kept[id(profile)][1]
+            return device
+        # The profile is kept so that its id is not reused within the run,
+        # and read-only so that a callback's change raises: it would not be read.
+        kept[id(profile)] = (profile, device, profile.flags.writeable)
+        profile.flags.writeable = False
+        return device
 
     def _release_drive_profiles(self) -> None:
         """Drop a run's device copies and give the profiles back as they came."""
@@ -659,13 +681,55 @@ class DDGPE(CNLSE):
             np.ndarray: ``(..., 2, NY, NX)``, the exciton's flat; the leading
                 axes are a batched omega_pump's.
         """
-        cavity = self.omega_cav * np.sqrt(1 + (self.Kxx**2 + self.Kyy**2) / self.k_z**2)
+        K2 = self.Kxx**2 + self.Kyy**2
+        cavity = self.omega_cav * np.sqrt(1 + K2 / self.k_z**2)
         exciton = np.full_like(cavity, self.omega_exc)
         return np.array([exciton, cavity]) - self.omega_pump
 
     def _compute_propagator_rk4(self) -> np.ndarray:
         """Compute the raw DDGPE polariton dispersion operators for RK4."""
         return -1j * self._branches()
+
+    def _flat_exciton(self) -> np.ndarray | None:
+        """Return the exciton's eigenvalue of the dispersion operator, if flat.
+
+        Returns:
+            np.ndarray or None: One per member, the -1j included; None where a
+                member's exciton disperses.
+        """
+        split = self._dispersion_splits()
+        if split is None:
+            return None
+        # The operator is (..., 2, NY, NX): every other plane is an exciton's.
+        planes = split[1][::FIELD_COMPONENTS]
+        if not all(
+            plane is not None
+            and np.all(plane[0] == plane[0][0])
+            and np.all(plane[1] == plane[1].flat[0])
+            for plane in planes
+        ):
+            return None
+        return np.array([first[0] + rest.flat[0] for first, rest in planes])
+
+    def _linear_step(
+        self, step: StepPropagator, delta_z: float, rows: int
+    ) -> LinearStep:
+        """Return the pair's linear sub-step of ``delta_z``, as ``NLSE._linear_step``.
+
+        Its factors say that the exciton's propagator is flat, where the backend
+        takes them and the dispersion operator is.
+        """
+        built = self._built_now(step) is not None
+        if self._backend.takes_component_factors and built:
+            factors = partial(self._exciton_factors, delta_z)
+        else:
+            factors = None
+        return LinearStep(delta_z, step, step.unnorm, factors, built=built)
+
+    def _exciton_factors(self, delta_z: float) -> tuple | None:
+        """Return ``LinearStep.factors`` of a flat exciton, None where it disperses."""
+        exciton = self._flat_exciton()
+        return None if exciton is None else ((np.expm1(exciton * delta_z),), None)
 
     def _dispersion_operator(self) -> np.ndarray:
         """Return the DDGPE polariton dispersion eigenvalues.

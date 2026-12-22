@@ -1,9 +1,10 @@
 # How to make a `DDGPE` noisy run reproducible
 
-Only `DDGPE` adds noise, through its `add_noise` callback, and only `DDGPE`
-has a `seed` method. `add_noise` draws from the solver's own generator: seed
-it with `simu.seed(n)`, an integer in `[0, 2**64)`, before each run you want
-to repeat. A complete run, repeated:
+`DDGPE` adds noise through its `add_noise` callback, seeded by its `seed`
+method; the chi table's [`LossNoise`](../callbacks.md) takes its seed as an
+argument. This page is about `DDGPE`. `add_noise` draws from the solver's own
+generator: seed it with `simu.seed(n)`, an integer in `[0, 2**64)`, before each
+run you want to repeat. A complete run, repeated:
 
 ```python
 import numpy as np

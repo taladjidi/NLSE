@@ -128,7 +128,7 @@ class TestMLXLosslessStep:
         assert not _is_lossless(mx.array(0.0))
 
         # The step length decides the mode as much as alpha does: past the
-        # iteration's range the frozen arm applies and only the graph has it.
+        # series' range the frozen arm applies and only the graph has it.
         assert _loss_mode(0.0, 1e-4, -3.2, 1e5) is LossMode.LOSSLESS
         assert _loss_mode(20.0, 1e-4, -3.2, 1e5) is LossMode.SOLVED
         assert _loss_mode(20.0, 1e-2, -3.2, 1e5) is LossMode.GENERAL
@@ -225,7 +225,7 @@ class TestMLXSolvedStepKernel:
         relative = np.max(np.abs(kernel - graph)) / np.max(np.abs(graph))
         assert relative < 1e-6, (
             f"the Metal kernel and the graph disagree by {relative:.3e}, which "
-            f"is past float32 round-off: they are not the same iteration"
+            f"is past float32 round-off: they are not the same solved step"
         )
 
     def test_a_lossy_run_takes_the_kernel_and_still_decays(self):

@@ -422,6 +422,10 @@ def track_vortices(simu, A, z, i, save_every, found, smoothing, floor):
         )
 
 
+# The run takes the steps between two records in one launch.
+track_vortices.steps_ahead = lambda simu, z, i, every, *_: -i % every + 1
+
+
 def counts_in_view(found, members):
     """Return the vortex number in the view of each member, along z.
 

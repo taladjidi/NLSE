@@ -1,7 +1,8 @@
 """Measure, once per device and grid, the Metal step's fastest settings.
 
 A grid is ``(ny, nx)`` for a plane, ``(1, nx)`` for a line, ``(ny, nx, nz)``
-for a volume: the context's, measured at batch 1.
+for a volume: the context's, measured at batch 1, and again at
+``BATCHED_PLANES`` for a batch of planes the fused passes may step.
 
 VkFFT's ``coalescedMemory`` decides how its Metal kernels read memory, and the
 fastest differs by grid: 32 B at 1024x1024, 16 B at 2048x2048 and 8 B at
@@ -12,6 +13,12 @@ setting lets VkFFT make one, and kept in ``metal_tuning.json`` in the cache
 directory for ``tuning_cache.CACHE_LIFETIME``, under the lock and with the
 helpers of ``tuning_cache``. ``NLSE_FORCE_TUNING=1`` measures again.
 
+Then whether a plane of powers of two steps its split runs on the two fused
+passes (native/metal/fused_axis.metal) rather than VkFFT, and how many columns
+a group of the first takes: 4 at 1024x1024 and 2048x2048, 2 at 4096x4096 on an
+M3 Max, where a Kerr step takes 0.78, 0.48 and 0.50 of VkFFT's time
+(docs/optimization-log.md, "A split step in two fused passes on Metal").
+
 A radial line's run (``Segment.hankel``) has no VkFFT setting: what is measured
 there, per rows, nodes and non-locality and kept alike, is whether libnlse_metal's
 Hankel product (kernels.metal hankel_gemm) steps at least ``NATIVE_MARGIN``
@@ -19,6 +26,7 @@ faster than MLX's own matrix product, which steps it otherwise
 (docs/optimization-log.md, "Which product steps a radial line").
 """
 
+import contextlib
 import ctypes
 import functools
 import math
@@ -27,7 +35,6 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable
-from datetime import datetime
 from enum import Enum
 from pathlib import Path
 from typing import NamedTuple, TypeVar
@@ -40,6 +47,7 @@ from ..kernels.metal_step import (
     PROPAGATOR_SEPARABLE,
     MetalStep,
     device_name,
+    most_fused_columns,
     new_serial,
     raise_failed_runs,
     run_params,
@@ -57,30 +65,35 @@ from . import tuning_cache
 # Bytes of VkFFT's coalescedMemory measured: its own 64 and below, the
 # fastest of each grid among them.
 COALESCED_BYTES = (8, 16, 32, 64)
+# Columns a group of the fused column pass takes, measured where they fit.
+FUSED_COLUMNS = (1, 2, 4, 8, 16)
 # coalescedMemory that leaves VkFFT's own choice; used, uncached, where all fail.
 VKFFT_DEFAULT = 0
-# 3: measured on MLX's command buffer, without the queue depth of 2's own queue;
-# 4: on a lone plane's convolution where the setting lets it run; 5: the step by
-# increment, out of place, its nonlinear pass reading the increment too.
-CACHE_VERSION = "5"
+# Bumped whenever a cached entry stops meaning what it meant; "6" added the
+# fused passes' columns.
+CACHE_VERSION = "6"
 CACHE_NAME = "Metal tuning"
 LOCK_NAME = "metal_tuning.lock"
 LABEL = "Metal"
 # Steps run before and while timing a candidate, and passes over all of them,
-# the second in reverse order so a drifting load favours none.
+# every other one in reverse order so a drifting load favours none.
 WARMUP_STEPS = 2
 TUNE_STEPS = 20
-TUNE_PASSES = 2
+# Planes a batch is measured on: VkFFT steps several by separate transforms and
+# a lone one by a convolution, so the fused passes gain more on a batch.
+BATCHED_PLANES = 2
+# Beside a process stepping 2048² on the GPU, 2 passes picked a coalescedMemory 12 to
+# 50% slower 8 times of 20 at 1024² and at 2048², 8 passes 0 and 2 times (M3 Max).
+TUNE_PASSES = 8
 # Steps a radial product's candidate is timed over: 20 take 1 to 10 ms, near a
 # run's fixed cost, and spread 16 to 80% run to run; 100 spread 1 to 13%
 # (M3 Max, 515 to 2048 nodes, 9 and 16 rows).
 PRODUCT_STEPS = 100
-# A native product's time, as a share of MLX's, at or below which it steps the
-# line: 1 - NATIVE_MARGIN. One measurement's native/MLX ratio strays 1.3 to 4.8%
-# from the median of ten at 1536 to 4096 nodes (one of 70, 17%; M3 Max, MLX
-# 0.32, docs/optimization-log.md "Which product steps a radial line"): a closer
-# call may flip at the next measurement, and the flip is kept CACHE_LIFETIME.
-NATIVE_MARGIN = 0.05  # a fraction of MLX's time
+# Share of the replaced step's time a native product or the fused passes must
+# save to step instead: one measurement's native/MLX ratio strays 1.3 to 4.8%
+# from the median of ten at 1536 to 4096 nodes (M3 Max, MLX 0.32,
+# docs/optimization-log.md "Which product steps a radial line").
+NATIVE_MARGIN = 0.05
 # Share of the device's recommendedMaxWorkingSetSize the contexts not in use
 # may hold, a memory policy: a dropped one costs a rebuild, 3 to 9 ms at 1024²
 # to 4096², and the rest is left to the arrays of the solver, MLX and the user.
@@ -92,6 +105,7 @@ class Setting(NamedTuple):
     """What a grid's context is made with."""
 
     coalesced_bytes: int
+    fused_columns: int = 0  # 0 keeps VkFFT's step
 
 
 class Product(Enum):
@@ -112,9 +126,10 @@ UNTUNED = Setting(VKFFT_DEFAULT)
 _SETTLED: dict[tuple[str | None, str], Setting | Product] = {}
 
 
-# The contexts kept, by thread, batch size, kind (a radial line's or not) and grid, the least recently used
-# first, and their lock. One a thread: a context's last run is an MLX array, which
-# MLX evaluates only in the thread that made it, and the next fill waits for it.
+# The contexts kept, by thread, batch size, kind (a radial line's or not) and grid,
+# the least recently used first, and their lock. One a thread: a context's last run
+# is an MLX array, which MLX evaluates only in the thread that made it, and the next
+# fill waits for it.
 _contexts: OrderedDict = OrderedDict()
 _contexts_lock = threading.Lock()
 
@@ -138,7 +153,7 @@ def tuned_step(grid: tuple, batch: int = 1, *, hankel: bool = False) -> MetalSte
         if step is None and hankel:
             step = MetalStep(grid, batch=batch, hankel=True)
         elif step is None:
-            step = MetalStep(grid, *setting(grid), batch)
+            step = MetalStep(grid, *setting(grid, batch), batch=batch)
         _contexts[key] = step
         _drop_over_budget()
     return step
@@ -178,17 +193,21 @@ def _drop_over_budget() -> None:
         _contexts.popitem(last=False)
 
 
-def setting(grid: tuple) -> Setting:
+def setting(grid: tuple, batch: int = 1) -> Setting:
     """Return the grid's fastest setting, cached or measured.
 
     Args:
         grid (tuple): ``(ny, nx)``, ``(1, nx)`` or ``(ny, nx, nz)``.
+        batch (int, optional): Fields a run propagates together.
 
     Returns:
         Setting: ``UNTUNED`` while another process measures it, or where every
             candidate failed, which is not cached.
     """
-    chosen = _chosen(_cache_key(grid), functools.partial(_measured, grid), _usable)
+    planes = min(batch, BATCHED_PLANES) if _fused_columns(grid) else 1
+    measure = functools.partial(_measured, grid, planes)
+    key = _cache_key(grid, planes)
+    chosen = _chosen(key, measure, functools.partial(_usable, grid))
     return UNTUNED if chosen is None else chosen
 
 
@@ -265,9 +284,12 @@ def _chosen(
     return chosen
 
 
-def _cache_key(grid: tuple) -> str:
-    """Return what an entry is a statement about: device, grid and VkFFT."""
-    return f"{device_name()} {_name(grid)} VkFFT {vkfft_version()}"
+def _cache_key(grid: tuple, planes: int) -> str:
+    """Return what an entry is a statement about: device, shape, VkFFT and libnlse_metal."""
+    return (
+        f"{device_name()} {_name(grid)} x{planes} VkFFT {vkfft_version()}"
+        f" libnlse_metal ABI {_native.ABI_VERSIONS['metal']}"
+    )
 
 
 def _usable_product(entry: object) -> Product | None:
@@ -287,10 +309,11 @@ def _usable_product(entry: object) -> Product | None:
     return Product(product) if tuning_cache.fresh(entry) else None
 
 
-def _usable(entry: object) -> Setting | None:
+def _usable(grid: tuple, entry: object) -> Setting | None:
     """Return a cached entry's setting if ``_entry`` could have made it, fresh.
 
     Args:
+        grid (tuple): The entry's grid.
         entry (object): What the cache holds under a key.
 
     Returns:
@@ -298,10 +321,12 @@ def _usable(entry: object) -> Setting | None:
     """
     if not isinstance(entry, dict):
         return None
-    coalesced = entry.get("coalesced_bytes")
+    coalesced, columns = entry.get("coalesced_bytes"), entry.get("fused_columns")
     if type(coalesced) is not int or coalesced not in COALESCED_BYTES:
         return None
-    return Setting(coalesced) if tuning_cache.fresh(entry) else None
+    if type(columns) is not int or columns not in (0, *_fused_columns(grid)):
+        return None
+    return Setting(coalesced, columns) if tuning_cache.fresh(entry) else None
 
 
 def _entry(value: Setting | Product) -> dict:
@@ -315,7 +340,7 @@ def _entry(value: Setting | Product) -> dict:
             ``timestamp``.
     """
     fields = value._asdict() if isinstance(value, Setting) else {"product": value.value}
-    return {**fields, "timestamp": datetime.now().isoformat(timespec="seconds")}
+    return tuning_cache.stamped(fields)
 
 
 def _measure_and_store(
@@ -350,32 +375,58 @@ def _measure_and_store(
     return best
 
 
-def _measured(grid: tuple) -> Setting | None:
+def _measured(grid: tuple, planes: int) -> Setting | None:
     """Measure a grid, saying so before and after; None if every candidate failed."""
-    say(f"Tuning the Metal step for {_name(grid)}, once for this device...")
-    best = _measure(grid)
+    shape = f"a batch of {_name(grid)}" if planes > 1 else _name(grid)
+    say(f"Tuning the Metal step for {shape}, once for this device...")
+    best = _measure(grid, planes)
     if best is None:
-        say(f"Metal step on {_name(grid)}: every candidate failed, the defaults kept.")
+        say(f"Metal step on {shape}: every candidate failed, the defaults kept.")
     else:
+        fused = best.fused_columns
+        passes = f"fused passes, {fused} columns a group" if fused else "VkFFT's step"
         say(
-            f"Metal step on {_name(grid)}: VkFFT coalescedMemory"
-            f" {best.coalesced_bytes} B."
+            f"Metal step on {shape}: VkFFT coalescedMemory"
+            f" {best.coalesced_bytes} B, {passes}."
         )
     return best
 
 
-def _measure(grid: tuple) -> Setting | None:
-    """Return the fastest of ``COALESCED_BYTES``, best of ``TUNE_PASSES`` each.
+def _fused_columns(grid: tuple) -> list[int]:
+    """Return the ``FUSED_COLUMNS`` the grid's context takes; [] where none."""
+    return [c for c in FUSED_COLUMNS if c <= most_fused_columns(grid)]
+
+
+def _measure(grid: tuple, planes: int) -> Setting | None:
+    """Return the fastest of ``COALESCED_BYTES``, then the fastest fused step beside it.
+
+    Best of ``TUNE_PASSES`` each, the fused step where it takes ``NATIVE_MARGIN``
+    less time. The fused step does not read ``coalescedMemory``,
+    which the grid's other runs (RK4's, those on a full propagator) do.
 
     Args:
         grid (tuple): ``(ny, nx)``, ``(1, nx)`` or ``(ny, nx, nz)``.
+        planes (int): Fields a step takes.
 
     Returns:
         Setting or None:
-            The smaller value on a tie; None if every ``coalescedMemory`` failed.
+            The smaller bytes on a tie; None if every ``coalescedMemory`` failed.
     """
-    candidates = [Setting(c) for c in COALESCED_BYTES]
-    return _fastest(candidates, functools.partial(_time_candidate, grid))
+    time_candidate = functools.partial(_time_candidate, grid, planes)
+    best = _fastest([Setting(c) for c in COALESCED_BYTES], time_candidate)
+    if best is None:
+        return None
+    fused = [best._replace(fused_columns=c) for c in _fused_columns(grid)]
+    if not fused:
+        return best
+    seconds = _best_times([best, *fused], time_candidate)
+    fastest = min(fused, key=seconds.__getitem__)
+    return fastest if _clearly_faster(seconds[fastest], seconds[best]) else best
+
+
+def _clearly_faster(new: float, replaced: float) -> bool:
+    """Return whether ``new`` seconds, inf for a failure, are ``NATIVE_MARGIN`` under ``replaced``."""
+    return math.isfinite(new) and new <= (1 - NATIVE_MARGIN) * replaced
 
 
 def _measured_product(nodes: int, rows: int, non_local: bool) -> Product | None:
@@ -404,7 +455,7 @@ def _faster_product(seconds: dict[Product, float]) -> Product | None:
     native, mlx = seconds[Product.NATIVE], seconds[Product.MLX]
     if math.isinf(native) and math.isinf(mlx):
         return None
-    return Product.NATIVE if native <= (1 - NATIVE_MARGIN) * mlx else Product.MLX
+    return Product.NATIVE if _clearly_faster(native, mlx) else Product.MLX
 
 
 def _fastest(
@@ -441,16 +492,11 @@ def _best_times(
             first, so its failure is never taken for a candidate's.
     """
     raise_failed_runs(_native.load_mlx_extension())
-    best = dict.fromkeys(candidates, math.inf)
-    for p in range(TUNE_PASSES):
-        order = candidates if p % 2 == 0 else candidates[::-1]
-        for candidate in order:
-            best[candidate] = min(best[candidate], time_candidate(candidate))
-    return best
+    return tuning_cache.best_times(candidates, TUNE_PASSES, time_candidate)
 
 
-def _time_candidate(grid: tuple, candidate: Setting) -> float:
-    """Return the seconds ``TUNE_STEPS`` steps take, or inf where they fail.
+def _time_candidate(grid: tuple, planes: int, candidate: Setting) -> float:
+    """Return the seconds ``TUNE_STEPS`` steps of one plane take, or inf where they fail.
 
     A Lie step without nonlinearity or potential, whose cost does not depend
     on the setting, on a zeroed MLX field, run as a segment's: one primitive of
@@ -460,27 +506,22 @@ def _time_candidate(grid: tuple, candidate: Setting) -> float:
 
     Args:
         grid (tuple): ``(ny, nx)``, ``(1, nx)`` or ``(ny, nx, nz)``.
+        planes (int): Fields a step takes; the steps are divided by it.
         candidate (Setting): What the context is made with.
 
     Returns:
         float: Seconds, after ``WARMUP_STEPS``.
     """
     try:
-        step = MetalStep(grid, *candidate)
+        with contextlib.closing(MetalStep(grid, *candidate, batch=planes)) as step:
+            step.rows()[...] = 1
+            step.columns()[...] = 1
+            step.offsets()[...] = 0
+            field = mx.zeros((planes, *grid), mx.complex64)
+            return _time_native(step, field, {}, TUNE_STEPS // planes)
     except RuntimeError as e:
         say(f"Metal step on {_name(grid)}: {candidate} fails ({e}).")
         return math.inf
-    try:
-        step.rows()[...] = 1
-        step.columns()[...] = 1
-        step.offsets()[...] = 0
-        field = mx.zeros((1, *grid), mx.complex64)
-        return _time_native(step, field, {}, TUNE_STEPS)
-    except RuntimeError as e:
-        say(f"Metal step on {_name(grid)}: {candidate} fails ({e}).")
-        return math.inf
-    finally:
-        step.close()
 
 
 def _time_product(nodes: int, rows: int, non_local: bool, candidate: Product) -> float:
@@ -584,26 +625,20 @@ def _time_native_product(nodes: int, rows: int, non_local: bool) -> float:
         float: Seconds, after ``WARMUP_STEPS``.
     """
     try:
-        step = MetalStep((1, nodes), batch=rows, hankel=True)
-    except RuntimeError as e:
-        say(f"Radial product on {rows}x{nodes}: native fails ({e}).")
-        return math.inf
-    try:
-        step.grid()[...] = 1
-        if non_local:
-            step.response()[...] = 1
-        matrix = mx.zeros((nodes, nodes), mx.float32)
-        scale = mx.ones((nodes,), mx.float32)
-        field = mx.zeros((rows, 1, nodes), mx.complex64)
-        bound = {"hankel": [matrix, scale]}
-        return _time_native(
-            step, field, bound, PRODUCT_STEPS, nonlocal_response=int(non_local)
-        )
+        with contextlib.closing(MetalStep((1, nodes), batch=rows, hankel=True)) as step:
+            step.grid()[...] = 1
+            if non_local:
+                step.response()[...] = 1
+            matrix = mx.zeros((nodes, nodes), mx.float32)
+            scale = mx.ones((nodes,), mx.float32)
+            field = mx.zeros((rows, 1, nodes), mx.complex64)
+            bound = {"hankel": [matrix, scale]}
+            return _time_native(
+                step, field, bound, PRODUCT_STEPS, nonlocal_response=int(non_local)
+            )
     except (RuntimeError, ValueError) as e:
         say(f"Radial product on {rows}x{nodes}: native fails ({e}).")
         return math.inf
-    finally:
-        step.close()
 
 
 def _time_native(

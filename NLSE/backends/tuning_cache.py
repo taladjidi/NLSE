@@ -1,7 +1,7 @@
 """The tuning caches' shared parts: reading, writing, freshness and the lock.
 
-Each tuner (``cpu_tuning``, ``metal_tuning``, ``cuda_tuning``, ``cl_tuning``)
-keeps its measurements in a JSON file of its own in the cache directory,
+Each tuner (``cpu_tuning``, ``metal_tuning``, and ``pass_tuning`` for CUDA and
+for OpenCL) keeps its measurements in a JSON file of its own in the cache directory,
 ``{"version": ..., "entries": {key: entry}}``, each entry stamped with the
 local time it was measured at. One process measures at a time, through a
 lock file beside the cache; ``cpu_wisdom`` takes the same lock for FFTW's
@@ -10,6 +10,7 @@ kernels' task sizes, to measure again whatever the cache holds.
 """
 
 import json
+import math
 import os
 import socket
 import threading
@@ -19,6 +20,7 @@ from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 from ..utils import say, write_json_atomically
 
@@ -36,6 +38,8 @@ CACHE_LIFETIME = timedelta(days=30)
 # longest tuning measured (4096x4096 complex128 CPU step from an empty cache:
 # 168 s on a Ryzen 3 4100).
 LOCK_STALE_AFTER = 420.0
+# s between two looks at a lock waited for: a glance costs a file's stat.
+LOCK_POLL = 0.5
 
 
 def forced_tuning() -> bool:
@@ -117,6 +121,29 @@ def fresh(entry: dict) -> bool:
     except (TypeError, ValueError):
         return False
     return timedelta(0) <= age <= CACHE_LIFETIME
+
+
+def stamped(fields: dict) -> dict:
+    """Return a cache entry of ``fields`` with the ``timestamp`` ``fresh`` reads."""
+    return {**fields, "timestamp": datetime.now().isoformat(timespec="seconds")}
+
+
+def best_times(
+    candidates: list, rounds: int, seconds_of: Callable[[Any], float]
+) -> dict:
+    """Return each candidate's least seconds over ``rounds`` of all of them.
+
+    Args:
+        candidates (list): What is timed, hashable, in this order on even rounds
+            and reversed on odd ones, so a drifting load favours none.
+        rounds (int): Timings of each.
+        seconds_of (Callable): Seconds a candidate takes, inf where it fails.
+    """
+    best = dict.fromkeys(candidates, math.inf)
+    for r in range(rounds):
+        for candidate in candidates if r % 2 == 0 else candidates[::-1]:
+            best[candidate] = min(best[candidate], seconds_of(candidate))
+    return best
 
 
 def store(path: Path, added: dict, version: str, name: str, label: str) -> None:
@@ -204,19 +231,29 @@ def _is_stale(lock: Path) -> bool:
 
 
 @contextmanager
-def measuring(lock: Path, label: str, *, warn: bool = True) -> Generator[bool]:
+def measuring(
+    lock: Path, label: str, *, warn: bool = True, wait: float = 0.0
+) -> Generator[bool]:
     """Hold the lock while the block measures, if ``may_measure`` gives it.
 
     Args:
         lock (Path): The lock file, beside the cache.
         label (str): The step tuned, as ``warn_unwritable`` takes it.
         warn (bool): As ``may_measure`` takes it.
+        wait (float): Seconds to wait for another process to release the lock.
 
     Yields:
         bool: Whether this process may measure; the lock, if it made one, is
             released as the block ends. False while another process holds it.
     """
-    if not may_measure(lock, label, warn=warn):
+    held = may_measure(lock, label, warn=warn)
+    if not held and wait > 0:
+        say(f"Another process is tuning the {label} step: waiting up to {wait:g} s.")
+        deadline = time.monotonic() + wait
+        while not held and time.monotonic() < deadline:
+            time.sleep(LOCK_POLL)
+            held = may_measure(lock, label, warn=warn)
+    if not held:
         yield False
     else:
         try:

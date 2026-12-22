@@ -12,7 +12,7 @@
 #endif
 
 // Bumped whenever a declaration here changes; NLSE/_native.py checks it.
-#define NLSE_METAL_ABI_VERSION 22
+#define NLSE_METAL_ABI_VERSION 24
 
 // Linear sub-steps a step may have: 3, Yoshida's.
 #define NLSE_METAL_MAX_LINEAR 3
@@ -98,8 +98,8 @@ typedef struct nlse_metal_run_params {
     int32_t nonlocal_response;
     int32_t method;  // NLSE_METAL_METHOD_*; RK4 takes the GRID propagator
     double rk4_dz;   // RK4's step, signed; not read by SPLIT
-    // 1: a coupled run, on an even batch and the GRID propagator, nlse_metal_grid2
-    // the second component's; 0: every member alone.
+    // 1: a coupled run, on an even batch: nlse_metal_grid2 the second component's GRID propagator,
+    // each SEPARABLE factor the first component's then the second's; 0: every member alone.
     int32_t coupled;
     int32_t drive;             // 1: add the drive after each step's last after[]; 0: none
     const float* drive_rates;  // n_steps x NLSE_METAL_DRIVE_TERMS complex64, step-major, read during the call only
@@ -143,9 +143,14 @@ NLSE_METAL_API int nlse_metal_device_name(char* out, int outlen);
 // A context for batch fields of ny x nx x nz complex64, z contiguous, propagated
 // together; a plane has nz = 1. The transform runs over the axes longer than 1,
 // so 1 x nx x 1 is a line. coalesced_bytes is VkFFT's coalescedMemory, 0 keeps
-// its own. 0 and *out set, or 1 and err filled.
-NLSE_METAL_API int nlse_metal_create(int batch, int ny, int nx, int nz, int coalesced_bytes, nlse_metal_step** out,
-                                     char* err, int errlen);
+// its own. fused_columns > 0 runs the SEPARABLE split steps of a plane as two passes in
+// place of VkFFT's (fused_axis.metal), its columns fused_columns a group: a power of two up to nx,
+// ny and nx powers of two from 32 to 4096, a group's points at most 8192; 0 keeps VkFFT's. 0 and *out set, or 1 and err filled.
+NLSE_METAL_API int nlse_metal_create(int batch, int ny, int nx, int nz, int coalesced_bytes, int fused_columns,
+                                     nlse_metal_step** out, char* err, int errlen);
+
+// The most fused_columns nlse_metal_create takes on the grid, 0 where the fused passes do not take it.
+NLSE_METAL_API int nlse_metal_most_fused_columns(int ny, int nx, int nz);
 
 // A context for batch radial lines of nodes complex64, propagated together on the run's Hankel
 // matrix (nlse_metal_run_params.hankel_matrix) in place of VkFFT: a 1 x nodes x 1 grid whose runs
@@ -162,7 +167,8 @@ NLSE_METAL_API const char* nlse_metal_last_error(const nlse_metal_step* step);
 
 // Shared buffers, valid until destroy, or nullptr with last_error set:
 // sub-step j's propagator factors, ny complex64 carrying 1/(ny * nx * nz), and nx * nz
-// each of columns and offsets, which carries the 1/N as the rows do;
+// each of columns and offsets, which carries the 1/N as the rows do; each buffer holds two of
+// its factor, a coupled run's second component's the second;
 NLSE_METAL_API void* nlse_metal_rows(nlse_metal_step* step, int j);
 NLSE_METAL_API void* nlse_metal_columns(nlse_metal_step* step, int j);
 NLSE_METAL_API void* nlse_metal_offsets(nlse_metal_step* step, int j);
@@ -199,6 +205,8 @@ NLSE_METAL_API long long nlse_metal_context_bytes(const nlse_metal_step* step);
                                       // stage's kernel or its smoothing
 #define NLSE_METAL_PASS_ADD 5          // an owed increment alone (increment_add)
 #define NLSE_METAL_PASS_REST 6         // the rest: a kernel fill, RK4's load, the last encoder
+#define NLSE_METAL_PASS_COLUMNS 7      // a fused step's columns: transform, multiply, inverse, add
+#define NLSE_METAL_PASS_LINES 8        // its lines, the same, with the pending lengths it takes
 // Runs params as nlse_metal_encode does on values (values_bytes, at least the context's field),
 // copied to a buffer and a queue of its own, each pass in its own command buffer, waited on:
 // seconds[k] is pass k's GPUEndTime - GPUStartTime, kinds[k] its NLSE_METAL_PASS_*. Profiling
@@ -226,7 +234,7 @@ NLSE_METAL_API long long nlse_metal_working_set_bytes(void);
 // than batch x ny x nx x nz complex64, a kind, method or count out of range, RK4 on a
 // SEPARABLE propagator, a length or a (member's) parameter not finite, a map the run
 // reads not bound, one it does not read bound, or one of other than 1 grid or one a
-// member (a pair, coupled), a coupled run on an odd batch or a SEPARABLE propagator, and with
+// member (a pair, coupled), a coupled run on an odd batch, and with
 // n_steps > 0 a sub-step's propagator never requested. A drive (drive == 1) also
 // refuses: a run not coupled and SPLIT; null drive_rates with n_steps > 0; a last after[]
 // of 0; a rate not finite.

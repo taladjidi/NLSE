@@ -141,6 +141,10 @@ def watch(sim, A, z, i, sign, modes, signal, zs):
     zs.append(z)
 
 
+# The run takes the steps between two amplitudes in one launch.
+watch.steps_ahead = lambda sim, z, i, *_: -i % WATCH_EVERY + 1
+
+
 def measure(i0, mode, k_xi=1.0, periods=12):
     r"""Imprint one Bogoliubov mode and read its frequency off the propagation.
 
@@ -175,13 +179,6 @@ def measure(i0, mode, k_xi=1.0, periods=12):
     modes = 8
     window = modes * 2 * np.pi / k_p
     k_p = 2 * np.pi * modes / window
-
-    # The same Nyquist stability bound as the soliton example: the linear
-    # phase per step at the grid's highest wavenumber has to stay near a
-    # radian, or the background destabilises and the "measurement" is of the
-    # numerics rather than the fluid.
-    dx = window / N_PTS
-    delta_z = 1.0 * 2 * K0 / (np.pi / dx) ** 2
 
     simu = CNLSE_1d(
         alpha=0,
@@ -218,7 +215,6 @@ def measure(i0, mode, k_xi=1.0, periods=12):
     simu.out_field(
         E,
         length,
-        delta_z=delta_z,
         verbose=False,
         plot=False,
         callback=watch,

@@ -106,7 +106,7 @@ def step_once(simu, V):
     A = beam(simu)
     plans = simu._build_fft_plan(A)
     A_sq = np.empty(A.shape, np.float32)
-    simu._linear_then_nonlinear(A, A_sq, V, simu.propagator, plans, DELTA_Z)
+    simu._linear_then_nonlinear(A, A_sq, V, simu._linear, plans, DELTA_Z)
     return A, plans
 
 
@@ -117,13 +117,12 @@ def test_the_callback_is_handed_the_step_owed(monkeypatch, V):
     """Each argument is the one the solver's own two steps would have used."""
     simu = flagged(monkeypatch, make(NLSE, "CPU", n=N))
     simu.propagator = np.ones((N, N), np.complex64)
-    simu._update_propagator_fft()
     records = asked(monkeypatch, simu, accepts=True)
     A, plans = step_once(simu, V)
     assert len(records.calls) == 1, f"asked {len(records.calls)} times for one step"
     field, propagator, plan, potential, dz, *constants, factors = records.calls[0]
     assert field is A, "handed another field"
-    assert propagator is simu._propagator_fft, "handed the normalizing propagator"
+    np.testing.assert_array_equal(propagator.multiplier, simu.propagator / N**2)
     assert plan is plans[0], "handed another plan"
     assert potential is V, "handed another potential"
     assert dz == DELTA_Z, f"asked for a step of {dz}, not {DELTA_Z}"
@@ -136,8 +135,7 @@ def test_the_callback_is_handed_the_step_owed(monkeypatch, V):
 def test_without_the_unnormalized_propagator_it_is_not_asked(monkeypatch):
     """No propagator carries 1/N, so the callback's transform cannot be used."""
     simu = flagged(monkeypatch, make(NLSE, "CPU", n=N))
-    simu.propagator = np.ones((N, N), np.complex64)
-    monkeypatch.setattr(simu, "_propagator_fft", None)
+    simu._linear = np.ones((N, N), np.complex64)  # an array, taken as it is
     records = asked(monkeypatch, simu, accepts=True)
     step_once(simu, None)
     assert not records.calls, "asked to fold the step into a normalizing transform"
@@ -263,7 +261,7 @@ def test_each_step_is_offered_the_factors_of_its_propagator(
         assert factors is not None, f"no factors for the step of {step}"
         got = product(factors, field.shape)
         bound = tolerance(simu, field.dtype, step)
-        assert np.abs(got - twin).max() <= bound, f"not the twin at {step}"
+        assert np.abs(got - twin.multiplier).max() <= bound, f"not the twin at {step}"
         assert np.abs(got - exact(simu, step, field.dtype)).max() <= bound, (
             f"not the propagator over {step}"
         )
@@ -283,7 +281,7 @@ def partial_step(simu, A, A_sq, plans, step):
         functools.partial: The step, to call with no argument.
     """
     return partial(
-        simu.split_step, A, A_sq, None, simu.propagator, plans, step, Splitting.STRANG
+        simu.split_step, A, A_sq, None, simu._linear, plans, step, Splitting.STRANG
     )
 
 
@@ -330,12 +328,11 @@ def trial_steps(simu, A, plans):
     [yoshida_step, remainder_step, trial_steps],
     ids=["yoshida", "partial step", "trial"],
 )
-def test_a_step_on_its_own_propagator_puts_the_origin_back(monkeypatch, detour):
-    """After a step on its own propagator the run's twin gets its factors again."""
+def test_a_step_on_its_own_propagator_puts_the_runs_back(monkeypatch, detour):
+    """After a step on its own propagator the run's is in force again, factors and all."""
     simu = flagged(monkeypatch, make(NLSE, "CPU", n=N, NY=NY))
-    simu.propagator = simu._build_propagator(np.complex64, DELTA_Z)
-    simu._update_propagator_fft()
-    before = simu._linear_state()
+    build(simu)
+    before = simu._linear
     records = asked(monkeypatch, simu, accepts=False)
     A = beam(simu)
     plans = simu._build_fft_plan(A)
@@ -344,29 +341,27 @@ def test_a_step_on_its_own_propagator_puts_the_origin_back(monkeypatch, detour):
     assert all(call[-1] is not None for call in records.calls), (
         "a step of the detour was offered no factors"
     )
-    after = simu._linear_state()
-    assert all(a is b for a, b in zip(after, before)), "the run's state is not back"
-    assert simu._propagator_factors(simu._propagator_fft, True, NY) is not None
+    assert simu._linear is before, "the run's propagator is not back"
+    assert simu._propagator_factors(simu._linear, NY) is not None
 
 
 def build(simu):
-    """Give the solver the propagator it builds for DELTA_Z.
+    """Put the propagator the solver builds for DELTA_Z in force, as a run does.
 
     Args:
         simu (NLSE): Solver.
     """
-    simu.propagator = simu._build_propagator(np.complex64, DELTA_Z)
-    simu._update_propagator_fft()
+    simu._linear = simu._step_for(np.dtype(np.complex64), DELTA_Z)
 
 
-def replace_twin(simu):
-    """Build, then put an equal twin of another identity in the built one's place.
+def assign_copy(simu):
+    """Build, then assign an equal array of another identity.
 
     Args:
         simu (NLSE): Solver.
     """
     build(simu)
-    simu._propagator_fft = simu._propagator_fft.copy()
+    simu.propagator = simu.propagator.copy()
 
 
 def retune(simu):
@@ -386,7 +381,6 @@ def borrow(simu):
         simu (NLSE): Solver.
     """
     simu.propagator = make(NLSE, "CPU", n=N)._build_propagator(np.complex64, DELTA_Z)
-    simu._update_propagator_fft()
 
 
 class CrossDispersion(NLSE):
@@ -438,13 +432,13 @@ def test_a_cross_term_is_not_split():
 @pytest.mark.parametrize(
     "cls,setup",
     [
-        (NLSE, replace_twin),
+        (NLSE, assign_copy),
         (NLSE, borrow),
         (NLSE, retune),
         (CrossDispersion, build),
         (OwnBuild, build),
     ],
-    ids=["twin replaced", "built elsewhere", "retuned", "cross term", "own build"],
+    ids=["copy assigned", "built elsewhere", "retuned", "cross term", "own build"],
 )
 def test_without_a_known_origin_no_factors_are_offered(monkeypatch, cls, setup):
     """The callback reads the full twin wherever the factors are in doubt."""
@@ -454,15 +448,14 @@ def test_without_a_known_origin_no_factors_are_offered(monkeypatch, cls, setup):
     step_once(simu, None)
     assert len(records.calls) == 1, f"asked {len(records.calls)} times for one step"
     _, twin, *_, factors = records.calls[0]
-    assert twin is simu._propagator_fft, "not handed the full twin"
+    np.testing.assert_array_equal(twin.multiplier, simu.propagator / N**2)
     assert factors is None, "offered factors no build vouches for"
 
 
 def test_the_factors_are_of_the_propagator_not_of_the_step(monkeypatch):
     """A propagator built for one step and used for another keeps its own."""
     simu = flagged(monkeypatch, make(NLSE, "CPU", n=N, NY=NY))
-    simu.propagator = simu._build_propagator(np.complex64, OTHER_STEP)
-    simu._update_propagator_fft()
+    simu._linear = simu._step_for(np.dtype(np.complex64), OTHER_STEP)
     records = asked(monkeypatch, simu, accepts=True)
     step_once(simu, None)
     _, twin, *_, factors = records.calls[0]
@@ -483,14 +476,13 @@ def test_the_factors_are_of_the_propagator_not_of_the_step(monkeypatch):
 def test_the_factors_multiply_to_the_twin(cls, physics, batch, dtype):
     """Rows carry 1/N and repeat over a batch; their product is the twin."""
     simu = make(cls, "CPU", n=N, NY=NY, **physics)
-    simu.propagator = simu._build_propagator(dtype, DELTA_Z)
-    simu._update_propagator_fft()
-    factors = simu._propagator_factors(simu._propagator_fft, True, batch * NY)
+    step = simu._step_for(np.dtype(dtype), DELTA_Z)
+    factors = simu._propagator_factors(step, batch * NY)
     assert factors is not None, "no factors for a dispersion of one term per axis"
     assert all(factor.dtype == dtype for factor in factors), "not the field's width"
     got = product(factors, (batch, NY, N))
     bound = tolerance(simu, dtype, DELTA_Z)
-    assert np.abs(got - simu._propagator_fft).max() <= bound, "not the twin"
+    assert np.abs(got - step.multiplier).max() <= bound, "not the twin"
     assert np.abs(got - exact(simu, DELTA_Z, dtype)).max() <= bound, (
         "not the propagator"
     )
@@ -500,12 +492,13 @@ def test_one_field_then_a_batch_each_get_their_rows():
     """The same twin asked for over one field, then a batch, repeats its rows."""
     simu = make(NLSE, "CPU", n=N, NY=NY)
     build(simu)
-    twin = simu._propagator_fft
-    assert simu._propagator_factors(twin, True, NY) is not None
-    factors = simu._propagator_factors(twin, True, BATCH * NY)
+    step = simu._linear
+    assert simu._propagator_factors(step, NY) is not None
+    factors = simu._propagator_factors(step, BATCH * NY)
     assert factors[0].size == BATCH * NY, "the rows of one field, for a batch"
     got = product(factors, (BATCH, NY, N))
-    assert np.abs(got - twin).max() <= tolerance(simu, np.complex64, DELTA_Z)
+    bound = tolerance(simu, np.complex64, DELTA_Z)
+    assert np.abs(got - step.multiplier).max() <= bound
 
 
 def increment_bound(backend, expected, terms):

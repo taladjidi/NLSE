@@ -2,6 +2,7 @@
 
 import contextlib
 import ctypes
+import functools
 
 import numpy as np
 import pytest
@@ -17,7 +18,9 @@ from NLSE import (
     NLSE_radial,
     Splitting,
 )
-from NLSE.backends import get_backend, list_available_backends
+from NLSE.backends import get_backend, list_available_backends, pass_tuning
+from NLSE.kernels import fused_axis as fa
+from NLSE.kernels.fused_axis import MediumTerms, PassShape
 from NLSE.solvers.parameter import GridAttribute
 from scipy.constants import atomic_mass, c, epsilon_0
 
@@ -31,6 +34,9 @@ AVAILABLE_BACKENDS = list_available_backends()
 # plane, M3 Max), 3e-12 in tests/solvers/test_callbacks.py; 0 on CPU, CL and the
 # radial line's Hankel program. About three times the most.
 METAL_LAUNCH_ATOL = 4e-9
+LINE_STEPS = fa.FusedAxisPasses.line_steps  # before any test notes its launches
+# Of the cavity's dispersion, given to the exciton by the curved DDGPEs, unitless.
+EXCITON_SHARE = 0.5
 
 
 # Convergence order of each splitting and of RK4: the slope
@@ -44,6 +50,71 @@ INJECTED_PASS = "injected by nlse_metal_fail_next_passes"
 # MLX's error for a failed command buffer (its CommandEncoder::commit's completed
 # handler), as the tests' stand-in for it raises it.
 MLX_FAILURE = "[METAL] Command buffer execution failed: injected."
+# Points a thread the stood-for fused-axis tuner runs with: any gives the same field.
+TUNER_SLOTS = 8
+
+
+def fixed_choice(
+    kind, device, *, step=pass_tuning.Step.PASSES, slots=TUNER_SLOTS, tile=1
+):
+    """Stand for the tuner: these passes serve in this shape, wherever they can."""
+    if step not in pass_tuning.families(kind):
+        return pass_tuning.LIBRARY
+    *others, n = kind.shape[-kind.axes :]
+    line = PassShape(n, slots, kind.stepped.lines, pad_shift=0)
+    columns = (PassShape(n, slots, tile, pad_shift=0) for n in reversed(others))
+    return pass_tuning.Choice(step, line, *columns)
+
+
+def stub_tuner(monkeypatch):
+    """Stand for the fused-axis passes' tuner, CUPY's and CL's: nothing is measured."""
+    monkeypatch.setattr(pass_tuning, "choice", fixed_choice)
+
+
+def spy_open_segment(backend, seg, *, serve, taken):
+    """Open the segment in the passes, noting whether they took it."""
+    stepper = serve(backend, seg)
+    taken.append(stepper is not None)
+    return stepper
+
+
+def run_segment(backend, segment):
+    """Return a segment's field after one closed run of its steps, None if declined."""
+    stepper = backend.open_segment(segment)
+    if stepper is None:
+        return None
+    else:
+        return stepper.advance(
+            segment.field, segment.n_steps, opening=True, closing=True
+        )
+
+
+def noted_kernel(passes, name, *, kernel, builds, **defines):
+    """Return the passes' kernel, noting the terms of a medium's build."""
+    if "HAS_LOSS_" in defines:
+        builds.add((defines["HAS_LOSS_"], defines["HAS_SAT_"]))
+    return kernel(passes, name, **defines)
+
+
+def noted_line_steps(passes, src, dst, run, medium, steps, *, launched, **ends):
+    """Launch as line_steps does, noting the launch's steps."""
+    launched.append(steps)
+    LINE_STEPS(passes, src, dst, run, medium, steps, **ends)
+
+
+def note_launches(monkeypatch, **limits):
+    """Return the list each launch of lines adds its steps to, under these limits."""
+    launched = []
+    for name, value in limits.items():
+        monkeypatch.setattr(fa, name, value)
+    spy = functools.partialmethod(noted_line_steps, launched=launched)
+    monkeypatch.setattr(fa.FusedAxisPasses, "line_steps", spy)
+    return launched
+
+
+def full_terms(alpha, Isat):
+    """Stand for medium_terms: both terms, whatever the medium's constants."""
+    return MediumTerms()
 
 
 class Ahead:
@@ -56,7 +127,7 @@ class Ahead:
     def __call__(self, simu, A, z, i):
         self.seen.append((z, i))
 
-    def steps_ahead(self, simu, z):
+    def steps_ahead(self, simu, z, i):
         return self.steps
 
 
@@ -492,3 +563,39 @@ def skip_without_double(backend, dtype):
     """
     if dtype == np.complex128 and not get_backend(backend).supports_double_precision():
         pytest.skip(f"{backend} has no double precision")
+
+
+class CurvedExciton(DDGPE):
+    """A DDGPE whose exciton disperses too: its propagator is not flat."""
+
+    def _branches(self):
+        """Return DDGPE's branches, the exciton's curved."""
+        return curve_exciton(super()._branches())
+
+
+def curve_exciton(operator):
+    """Return the operator with a share of the cavity's added to the exciton's."""
+    curved = operator.copy()
+    curved[..., 0, :, :] += EXCITON_SHARE * curved[..., 1, :, :]
+    return curved
+
+
+class CurvedOnGrid(DDGPE):
+    """A DDGPE whose exciton disperses on the grid's operator alone."""
+
+    def _operator_on_grid(self):
+        """Return DDGPE's operator, the exciton's curved."""
+        return curve_exciton(super()._operator_on_grid())
+
+
+def curved_rk4(own):
+    """Return ``own()``, a _compute_propagator_rk4, the exciton's curved."""
+    return curve_exciton(own())
+
+
+def set_curved_rk4(simu):
+    """Return simu with a curved _compute_propagator_rk4 set on the instance."""
+    simu._compute_propagator_rk4 = functools.partial(
+        curved_rk4, simu._compute_propagator_rk4
+    )
+    return simu

@@ -16,69 +16,69 @@ fastest of three. A share is the time the hardware would need for the step's
 compulsory traffic or work at that ceiling, over the time the step took: 100%
 is running at the ceiling, and a step far below all three is limited by none
 of them. The bytes charged are those of the step's path
-([below](#what-a-step-moves)). `dispatch` is the time of a step on a 64² grid
+([below](#what-a-step-moves)), so a share says how well that path uses the
+machine, not how fast a step can get: a path that moves fewer bytes can be
+faster at a lower share. `dispatch` is the time of a step on a 64² grid
 over the step's.
 
 ## NVIDIA GeForce RTX 3050 + AMD Ryzen 3 4100
 
-2026-12-08, commit [3f8a5db](https://github.com/taladjidi/NLSE/commit/3f8a5db),
-one run of `roofline.py` at 1024², 2048² and 4096²: no median and no range.
-Linux 7.3.7 (Fedora 44, x86_64), Python 3.12.16, driver 620.70.10, 8 CPU
-threads; numpy 2.5.5, scipy 1.18.1, cupy-cuda13x 14.2.0, pyopencl 2026.1.5.
-Ceilings, the same at every grid: memory 208 GB/s (GPU), 31 GB/s (CPU); FP32
-FMA 8.19 TFLOP/s (GPU), 0.52 TFLOP/s (CPU); sin+cos+exp 85.7 G/s (GPU),
-1.6 G/s (CPU). Shares are Lie's. CL's rows are one run of 2026-12-22, on its
-fused-axis passes (memory 208 GB/s, FP32 FMA 8.16 TFLOP/s, sin+cos+exp
-85.1 G/s); its RK4 is of 2026-12-08.
+2026-12-22, commit [0e7458f6](https://github.com/taladjidi/NLSE/commit/0e7458f6),
+median of 3 runs of `roofline.py` after a discarded first, load average 1 to 4.
+Linux 7.3.9 (Fedora 45, x86_64), Python 3.13.13, driver 620.70.10, 8 CPU
+threads; numpy 2.4.6, scipy 1.18.0, cupy-cuda13x 14.2.0, pyopencl 2026.1.2.
+Ceilings: memory 208 GB/s (GPU), 31–32 GB/s (CPU); FP32 FMA 8.16–8.20 TFLOP/s
+(GPU), 0.52 TFLOP/s (CPU); sin+cos+exp 85.4–85.7 G/s (GPU), 1.6 G/s (CPU). Shares
+are Lie's.
 
-| backend | grid | path | B/pt | Lie | Strang | memory | flops | sin+cos+exp | dispatch |
-|---|---|---|---|---|---|---|---|---|---|
-| CUPY | 1024² | fused | 40 | 0.260 ms | 0.259 ms | 78% | 11% | 5% | 5% |
-| CUPY | 2048² | fused | 40 | 1.065 ms | 1.058 ms | 76% | 12% | 5% | 1% |
-| CUPY | 4096² | fused | 40 | 5.492 ms | 5.587 ms | 59% | 10% | 4% | 0% |
-| CL | 1024² | fused | 40 | 0.260 ms | 0.260 ms | 78% | 11% | 5% | 26% |
-| CL | 2048² | fused | 40 | 1.039 ms | 1.039 ms | 78% | 12% | 5% | 6% |
-| CL | 4096² | fused | 40 | 5.351 ms | 5.363 ms | 60% | 10% | 4% | 1% |
-| CPU | 1024² | blocked | 56 | 4.005 ms | 4.039 ms | 48% | 11% | 17% | 1% |
-| CPU | 2048² | blocked | 56 | 16.059 ms | 16.087 ms | 47% | 12% | 17% | 0% |
-| CPU | 4096² | blocked | 56 | 66.830 ms | 73.523 ms | 46% | 13% | 16% | 0% |
+| backend | grid | path | B/pt | Lie | range | Strang | memory | flops | sin+cos+exp | dispatch |
+|---|---|---|---|---|---|---|---|---|---|---|
+| CUPY | 1024² | one-axis | 16 | 0.158 ms | 0.158–0.158 | 0.149 ms | 51% | 18% | 8% | 8% |
+| CUPY | 2048² | one-axis | 16 | 0.656 ms | 0.656–0.658 | 0.659 ms | 49% | 19% | 7% | 2% |
+| CUPY | 4096² | one-axis | 16 | 3.688 ms | 3.293–12.087 | 3.714 ms | 35% | 14% | 5% | 0% |
+| CL | 1024² | one-axis | 16 | 0.146 ms | 0.146–0.146 | 0.146 ms | 55% | 19% | 8% | 49% |
+| CL | 2048² | one-axis | 16 | 0.709 ms | 0.707–0.709 | 0.707 ms | 46% | 17% | 7% | 10% |
+| CL | 4096² | one-axis | 16 | 3.769 ms | 3.765–3.801 | 3.768 ms | 34% | 14% | 5% | 2% |
+| CPU | 1024² | mixed | 32 | 1.711 ms | 1.689–1.711 | 1.683 ms | 62% | 26% | 39% | 1% |
+| CPU | 2048² | mixed | 32 | 8.345 ms | 8.307–8.644 | 8.333 ms | 51% | 23% | 32% | 0% |
+| CPU | 4096² | mixed | 32 | 35.877 ms | 35.655–36.172 | 36.000 ms | 47% | 23% | 30% | 0% |
 
-Strang is within 2% of Lie but on the CPU at 4096², 1.10 of it in this one
-run. Classic RK4 (`method=Method.RK4`), in the same run, separate passes,
-624 B a point:
+Classic RK4 (`method=Method.RK4`) in the same runs; CUPY's at 4096² ranged from
+39.7 to 53.1 ms:
 
-| backend | 1024² | 2048² | 4096² | memory |
-|---|---|---|---|---|
-| CUPY | 2.450 ms | 9.941 ms | 49.192 ms | 129%, 127%, 102% |
-| CL | 2.904 ms | 15.441 ms | 82.681 ms | 108%, 82%, 61% |
-| CPU | 39.867 ms | 170.240 ms | 734.366 ms | 53%, 50%, 46% |
+| backend | path | B/pt | 1024² | 2048² | 4096² | memory |
+|---|---|---|---|---|---|---|
+| CUPY | one-axis | 176 | 1.613 ms | 8.856 ms | 40.987 ms | 55%, 40%, 35% |
+| CL | one-axis | 176 | 1.320 ms | 6.511 ms | 40.512 ms | 67%, 55%, 35% |
+| CPU | mixed | 232 | 11.250 ms | 47.092 ms | 272.096 ms | 69%, 66%, 45% |
 
 ## Apple M3 Max (40 GPU cores)
 
-2026-12-04, commit [3700df4](https://github.com/taladjidi/NLSE/commit/3700df4),
-median of 5 runs after a discarded first, each started with the load average
-under 3; 16 CPU threads, pyopencl 2026.1.2, mlx 0.32.0
-([optimization log](optimization-log.md#what-the-machine-allows)). Not run
-again since, but for CL: the fused-axis passes of 2026-12-22, median of 5
-interleaved rounds under a load of 14 to 19, its memory share against the
-ceilings of 2026-12-04, the others not measured. Ceilings: memory 353–403 GB/s
-(GPU), 231–246 GB/s (CPU); FP32 FMA 8.55–9.54 TFLOP/s (GPU), 1.43–1.52 TFLOP/s
-(CPU); sin+cos+exp 73.9–77.0 G/s (GPU), 6.1–7.0 G/s (CPU).
+2026-12-22, commit [0df1ca1e](https://github.com/taladjidi/NLSE/commit/0df1ca1e),
+median of 5 runs of `roofline.py` after a discarded first, load average 7 to 16;
+16 CPU threads, pyopencl 2026.1.2, mlx 0.32.0. Ceilings: memory 349–356 GB/s
+(GPU), 191–198 GB/s (CPU); FP32 FMA 9.54–9.63 TFLOP/s (GPU), 1.33–1.52 TFLOP/s
+(CPU); sin+cos+exp 75.4–76.7 G/s (GPU), 7.2–7.8 G/s (CPU). Shares are Lie's.
 
-| backend | grid | path | B/pt | step | range | memory | flops | sin+cos+exp | dispatch |
-|---|---|---|---|---|---|---|---|---|---|
-| MLX | 1024² | convolution | 80 | 0.148 ms | 0.131–0.185 | 159% | 16% | 9% | 22% |
-| MLX | 2048² | convolution | 80 | 0.786 ms | 0.716–0.857 | 106% | 14% | 7% | 3% |
-| MLX | 4096² | convolution | 80 | 4.230 ms | 3.754–4.389 | 79% | 11% | 5% | 1% |
-| CL | 1024² | fused | 40 | 0.141 ms | 0.141–0.142 | 83% | 17% | 9% | 24% |
-| CL | 2048² | fused | 40 | 0.593 ms | 0.589–0.594 | 80% | 18% | 9% | 6% |
-| CL | 4096² | fused | 40 | 2.832 ms | 2.830–2.833 | 67% | 16% | 7% | 1% |
-| CPU | 1024² | blocked | 56 | 0.687 ms | 0.616–0.740 | 36% | 22% | 22% | 6% |
-| CPU | 2048² | blocked | 56 | 3.315 ms | 3.252–3.983 | 29% | 20% | 18% | 1% |
-| CPU | 4096² | blocked | 56 | 14.801 ms | 14.160–16.331 | 28% | 21% | 18% | 0% |
+| backend | grid | path | B/pt | Lie | range | Strang | memory | flops | sin+cos+exp | dispatch |
+|---|---|---|---|---|---|---|---|---|---|---|
+| MLX | 1024² | in place | 32 | 0.112 ms | 0.110–0.120 | 0.110 ms | 85% | 21% | 12% | 12% |
+| MLX | 2048² | in place | 32 | 0.385 ms | 0.349–0.393 | 0.391 ms | 99% | 27% | 14% | 4% |
+| MLX | 4096² | in place | 32 | 2.157 ms | 2.137–2.169 | 2.184 ms | 71% | 21% | 10% | 1% |
+| CL | 1024² | one-axis | 16 | 0.100 ms | 0.098–0.107 | 0.101 ms | 48% | 24% | 14% | 43% |
+| CL | 2048² | one-axis | 16 | 0.396 ms | 0.389–0.421 | 0.396 ms | 48% | 27% | 14% | 11% |
+| CL | 4096² | one-axis | 16 | 2.226 ms | 2.193–2.319 | 2.230 ms | 34% | 20% | 10% | 2% |
+| CPU | 1024² | mixed | 32 | 0.558 ms | 0.545–0.573 | 0.554 ms | 31% | 27% | 26% | 1% |
+| CPU | 2048² | mixed | 32 | 2.134 ms | 2.051–2.223 | 2.135 ms | 32% | 32% | 27% | 0% |
+| CPU | 4096² | mixed | 32 | 9.404 ms | 9.155–9.831 | 9.417 ms | 29% | 31% | 24% | 0% |
 
-Strang's medians are within 4% of Lie's, except MLX at 1024² (0.129 against
-0.148 ms) and 2048² (0.751 against 0.786 ms); the ranges overlap.
+Classic RK4 in the same runs:
+
+| backend | path | B/pt | 1024² | 2048² | 4096² | memory |
+|---|---|---|---|---|---|---|
+| MLX | separate | 624 | 0.876 ms | 5.543 ms | 29.218 ms | 212%, 134%, 102% |
+| CL | one-axis | 176 | 0.597 ms | 3.276 ms | 16.657 ms | 88%, 64%, 50% |
+| CPU | mixed | 232 | 2.509 ms | 11.918 ms | 53.747 ms | 50%, 42%, 37% |
 
 ## NLSE_radial
 
@@ -116,48 +116,57 @@ its path, complex64, the increment's read included (`step_cost` in
 | convolution | the Metal step convolving a lone plane | 80 | 2.75–3.25 |
 | accumulated | CUPY's cuFFT step without callbacks | 128 | 1.72–2.03 |
 | callbacks | CUPY's cuFFT step with store callbacks | 72 | 3.06–3.61 |
-| fused | CUPY's and CL's fused-axis passes | 40 | 5.50–6.50 |
+| fused | CUPY's and CL's fused-axis passes, two a step | 40 | 5.50–6.50 |
+| one-axis | their passes of one axis each, n + 1 for n steps between callbacks | 16 | 13.75–16.25 |
+| in place | the Metal step's two passes, planes of powers of two | 32 | 6.88–8.13 |
 | blocked | the CPU's three-pass blocked step | 56 | 3.93–4.64 |
+| mixed | the CPU's step in the mixed domain, powers of two from 64 | 32 | 6.88–8.13 |
 
 Classic RK4 is charged its separate passes, 624 B and 872 to 1032 flops a
-point.
+point; in the CPU's mixed domain it moves 232 B, in CUPY's and CL's passes of one
+axis each 176 B.
 
 ## Why
 
-The GPUs can do 39 (RTX 3050: 8.19 TFLOP/s over 208 GB/s) and 21–27 (M3 Max:
-8.55–9.54 TFLOP/s over 353–403 GB/s) flops a byte they move, more than any of
-these paths asks, so memory bandwidth is the ceiling CUPY, CL and MLX meet
-first. On the RTX 3050, CUPY is at 78%, 76% and 59% of it at 1024², 2048² and
-4096², and CL at 78%, 78% and 60%: at 4096² they move more than the
-compulsory bytes or wait on something else. On the M3 Max, MLX reads above
-100% at 1024² and 2048²: the ceiling is a rate measured on 128 MiB arrays, and
-these steps beat it, so bandwidth as the probe measures it is not what limits
-them. At 4096² it is at 79%, and CL is at 83%, 80% and 67%. Going faster there
-means moving fewer bytes. A 64² step took 25.7 us (MLX) and 37.2 us (CL) on
-the M3 Max on 2026-12-03, before the increment
-([optimization log](optimization-log.md#what-the-machine-allows)): a floor the
-host pays while the GPU works, not a cost inside the larger steps.
+The GPUs can do 39 (RTX 3050: 8.16–8.20 TFLOP/s over 208 GB/s) and 27–28 (M3
+Max: 9.54–9.63 TFLOP/s over 349–356 GB/s) flops a byte they move, more than any
+of these paths asks, so memory bandwidth is the ceiling CUPY, CL and MLX meet
+first. On the RTX 3050 a Lie step is at 51%, 49% and 35% of it on CUPY and 55%,
+46% and 34% on CL (1024², 2048², 4096²): at that ceiling the 16 B a point of its
+passes would take two to three times less. On the M3 Max, MLX is at 85%, 99% and
+71%, and CL, which moves half the bytes in about the same time, at 48%, 48% and
+34%: MLX's share is its path's and no floor, and what holds CL has not been
+found. MLX's RK4 reads above 100% at every size: it is charged the 624 B of
+separate passes, more than its kernels can have moved. A 64² step took 25.7 us
+(MLX) and 37.2 us (CL) on the M3 Max on 2026-12-03 ([optimization
+log](optimization-log.md#what-the-machine-allows)): a floor the host pays while
+the GPU works, not a cost inside the larger steps.
 
-Both CPUs take the blocked step at every size, 3.9–4.6 flops a byte, against
-a balance of 5.8–6.6 (M3 Max: 1.43–1.52 TFLOP/s over 231–246 GB/s) and 17
-(Ryzen 3 4100: 0.52 TFLOP/s over 31 GB/s). The M3 Max CPU is far from all
-three ceilings (largest 36%, memory bandwidth, at 1024²): the hardware allows
-that step about three times faster, so none of them is what limits it. The
-Ryzen is at 46–48% of memory bandwidth, about half of what its memory allows.
+The CPUs take the mixed-domain step at these sizes, 6.9–8.1 flops a byte,
+against a balance of 6.7–8.0 (M3 Max: 1.33–1.52 TFLOP/s over 191–198 GB/s) and
+16–17 (Ryzen 3 4100: 0.52 TFLOP/s over 31–32 GB/s). The M3 Max CPU is far from
+all three ceilings (largest 32%, memory bandwidth, at 2048²): the hardware
+allows that step about three times faster, so none of them is what limits it.
+The Ryzen is at 62%, 51% and 47% of its memory bandwidth, the nearest of its
+three.
 
 ## CUPY callbacks and fused passes
 
 RTX 3050, complex64, Lie, median of 7 rounds, 2026-12-04
-([optimization log](optimization-log.md#the-complex64-linear-step-adds-its-change-on-cuda-2026-12-04)):
+([optimization log](optimization-log.md#the-complex64-linear-step-adds-its-change-on-cuda-2026-12-04)),
+and the passes of one axis each on 2026-12-22
+([optimization log](optimization-log.md#a-pass-an-axis-and-no-potential-to-test-for-2026-12-22)):
 
 | step | 1024² | 2048² | 4096² |
 |---|---|---|---|
 | cuFFT, no callbacks | 0.694 ms | 2.772 ms | 13.20 ms |
 | cuFFT + store callbacks | 0.444 ms | 1.728 ms | 9.460 ms |
-| fused-axis passes | 0.266 ms | 1.087 ms | 5.519 ms |
+| fused-axis passes, two a step | 0.266 ms | 1.087 ms | 5.519 ms |
+| one axis a pass | 0.169 ms | 0.737 ms | 3.546 ms |
 
-The callbacks make the step 1.56, 1.60 and 1.40 times faster, and the fused
-passes a further 1.67, 1.59 and 1.71 times.
+The callbacks make the step 1.56, 1.60 and 1.40 times faster, the fused passes a
+further 1.67, 1.59 and 1.71 times, and one axis a pass 1.57, 1.47 and 1.56 times
+more.
 
 ## One-time costs
 

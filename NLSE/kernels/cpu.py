@@ -20,7 +20,7 @@ from ..utils import (
     usable_cpus,
     write_json_atomically,
 )
-from . import moments
+from . import moments, pair_peak as pair
 from .batching import (
     RESERVOIR_PARAMS,
     check_reservoir_operands,
@@ -32,7 +32,6 @@ from .templating import rabi_slope as rabi_slope
 
 _LIB = _native.load_library("cpu")
 _LIB.nlse_cpu_span.restype = ctypes.c_size_t
-_LIB.nlse_cpu_loss_passes.restype = ctypes.c_int
 _LIB.nlse_cpu_loss_solved_limit.restype = ctypes.c_double
 _LIB.nlse_cpu_isa.restype = ctypes.c_char_p
 _LIB.nlse_cpu_grain.argtypes = (ctypes.c_int,)
@@ -41,14 +40,9 @@ _LIB.nlse_cpu_set_grain.argtypes = (ctypes.c_int, ctypes.c_size_t)
 _LIB.nlse_cpu_set_grain.restype = ctypes.c_int
 
 
-# Passes of the lossy step's fixed point (LOSS_PASSES in native/cpu/kernels.h):
-# each raises the order of the composition by one, so three gives fourth
-# order, all Yoshida can use.
-_LOSS_PASSES = int(_LIB.nlse_cpu_loss_passes())
-
-# Largest |u| = |2*alpha*dz| the iteration is used at (LOSS_SOLVED_LIMIT in
-# native/cpu/kernels.h): it contracts only while a step takes out a small
-# fraction of the intensity. Above it the kernels use the frozen step;
+# Largest |u| = |2*alpha*dz| the series in u are used at (LOSS_SOLVED_LIMIT in
+# native/cpu/kernels.h): they hold only while a step takes out a small fraction
+# of the intensity. Above it the kernels use the frozen step;
 # LOSS_PER_STEP_LIMIT holds a propagation to a quarter of it.
 _LOSS_SOLVED_LIMIT = float(_LIB.nlse_cpu_loss_solved_limit())
 
@@ -113,7 +107,7 @@ _NATIVE_INCREMENT = _bind(
 _NATIVE_NL_GIVEN = _bind_widths(
     "nlse_cpu_nl_prop", _POINTER, _POINTER, _POINTER, _INT, _SIZE, *_STEP_SCALARS
 )
-_COUPLED_SCALARS = (_DOUBLE,) * 6  # dz, alpha, g11, g12, Isat1, Isat2
+_COUPLED_SCALARS = (_DOUBLE,) * 7  # dz, alpha, g11, g12, Isat1, Isat2, alpha2
 _NATIVE_NL_COUPLED = _bind_widths(
     "nlse_cpu_nl_prop_c",
     _POINTER,
@@ -142,6 +136,10 @@ _NATIVE_SQUARE_MOD = _bind_widths("nlse_cpu_square_mod", _POINTER, _POINTER, _SI
 _NATIVE_MOMENTS = _bind_widths(
     "nlse_cpu_intensity_moments", *(_POINTER,) * 4, _SIZE, _SIZE, _POINTER
 )
+# field, terms, sets, points, members, size, peaks
+_NATIVE_PAIR_PEAK = _bind_widths(
+    "nlse_cpu_pair_peak", *(_POINTER,) * 2, *(_SIZE,) * 4, _POINTER
+)
 _NATIVE_AXPY = _bind_widths(
     "nlse_cpu_rk4_axpy", _POINTER, _POINTER, _DOUBLE, _POINTER, _SIZE
 )
@@ -158,9 +156,9 @@ _NATIVE_RHS = _bind_widths(
 )
 # A grid medium's step and slope (nlse_cpu.h): the field, k and field for the
 # slope, sq1, sq2, potential, complex, count, dz for the step, then alpha, g11,
-# g12, Isat1 and Isat2, one value per element each.
+# g12, Isat1 and Isat2, and alpha2 for the step, one value per element each.
 _NATIVE_GRID_NL = _bind_widths(
-    "nlse_cpu_grid_nl_prop", *(_POINTER,) * 4, _INT, _SIZE, _DOUBLE, *(_POINTER,) * 5
+    "nlse_cpu_grid_nl_prop", *(_POINTER,) * 4, _INT, _SIZE, _DOUBLE, *(_POINTER,) * 6
 )
 _NATIVE_GRID_RHS = _bind_widths(
     "nlse_cpu_grid_rk4_nl_rhs", *(_POINTER,) * 5, _INT, _SIZE, *(_POINTER,) * 5
@@ -206,10 +204,14 @@ CPU_OK = 0
 CPU_NO_THREADS = -1  # the pool could not start: nothing ran
 CPU_BAD_ARGUMENT = -2  # a null array or a bad size
 CPU_TRANSFORM_FAILED = -3  # a transform of the blocked or increment step
+CPU_NO_MEMORY = -4  # a buffer could not be allocated: nothing ran
+CPU_HALF_RUN = -5  # a pass failed after others ran: the field is lost
 _NATIVE_STATUS = {
     CPU_NO_THREADS: "its thread pool could not start",
     CPU_BAD_ARGUMENT: "a null array or a bad size",
     CPU_TRANSFORM_FAILED: "a transform failed",
+    CPU_NO_MEMORY: "not enough memory",
+    CPU_HALF_RUN: "a pass failed after others ran, the field is lost",
 }
 _THREADS_VARIABLE = "NLSE_CPU_THREADS"  # the pool's thread count (docs/environment.md)
 _THREADS_MAX = 2**31 - 1  # the C int nlse_cpu_set_threads takes (nlse_cpu.h)
@@ -418,10 +420,11 @@ def _native_kernel(table: dict, name: str, A: np.ndarray) -> Callable:
 
 
 def _check(status: int, name: str) -> None:
-    """Raise if a native kernel did not run."""
+    """Raise if a native kernel did not run: MemoryError where one may do without it."""
     if status != 0:
         reason = _NATIVE_STATUS.get(status, "an unknown status")
-        raise RuntimeError(f"{name}: libnlse_cpu returned {status}, {reason}")
+        error = MemoryError if status == CPU_NO_MEMORY else RuntimeError
+        raise error(f"{name}: libnlse_cpu returned {status}, {reason}")
     else:
         return
 
@@ -696,6 +699,7 @@ def _nl_prop_c(
     g12: float,
     Isat1: float,
     Isat2: float,
+    alpha2: float,
 ) -> np.ndarray:
     """Apply coupled real space terms with potential.
 
@@ -711,7 +715,8 @@ def _nl_prop_c(
         g11 (float): Intra-component interactions
         g12 (float): Inter-component interactions
         Isat1 (float): Saturation parameter of first component
-        Isat2 (float): Saturation parameter of second component.
+        Isat2 (float): Saturation parameter of second component
+        alpha2 (float): Losses of the second component.
 
     Returns:
         np.ndarray: A1, stepped.
@@ -734,6 +739,7 @@ def _nl_prop_c(
         g12,
         Isat1,
         Isat2,
+        alpha2,
     )
     _check(status, name)
     return A1
@@ -749,6 +755,7 @@ def _nl_prop_without_V_c(
     g12: float,
     Isat1: float,
     Isat2: float,
+    alpha2: float,
 ) -> np.ndarray:
     """Apply coupled real space terms without potential.
 
@@ -763,7 +770,8 @@ def _nl_prop_without_V_c(
         g11 (float): Intra-component interactions
         g12 (float): Inter-component interactions
         Isat1 (float): Saturation parameter of first component
-        Isat2 (float): Saturation parameter of second component.
+        Isat2 (float): Saturation parameter of second component
+        alpha2 (float): Losses of the second component.
 
     Returns:
         np.ndarray: A1, stepped.
@@ -785,6 +793,7 @@ def _nl_prop_without_V_c(
         g12,
         Isat1,
         Isat2,
+        alpha2,
     )
     _check(status, name)
     return A1
@@ -807,7 +816,8 @@ def _grid_step(
     """Step A in place over a grid medium: every grid_nl_prop form.
 
     A_sq_2 is the other component's intensity, None for one; ``medium`` is
-    (alpha, g11, g12, Isat1, Isat2), g12 and Isat2 None for one component.
+    (alpha, g11, g12, Isat1, Isat2, alpha2), g12, Isat2 and alpha2 None for one
+    component.
     """
     kernel = _native_kernel(_NATIVE_GRID_NL, name, A)
     sq = [
@@ -868,25 +878,27 @@ def _grid_slope(
 def _grid_nl_prop(A, A_sq, dz, alpha, V, g, Isat):
     """``nl_prop`` with alpha, g and Isat grids of A's shape (or broadcasting)."""
     return _grid_step(
-        "grid_nl_prop", A, A_sq, None, V, dz, (alpha, g, None, Isat, None)
+        "grid_nl_prop", A, A_sq, None, V, dz, (alpha, g, None, Isat, None, None)
     )
 
 
 def _grid_nl_prop_without_V(A, A_sq, dz, alpha, g, Isat):
     """``nl_prop_without_V`` with alpha, g and Isat grids."""
-    medium = (alpha, g, None, Isat, None)
+    medium = (alpha, g, None, Isat, None, None)
     return _grid_step("grid_nl_prop_without_V", A, A_sq, None, None, dz, medium)
 
 
-def _grid_nl_prop_c(A1, A_sq_1, A_sq_2, dz, alpha, V, g11, g12, Isat1, Isat2):
+def _grid_nl_prop_c(A1, A_sq_1, A_sq_2, dz, alpha, V, g11, g12, Isat1, Isat2, alpha2):
     """``nl_prop_c`` with every medium term a grid."""
-    medium = (alpha, g11, g12, Isat1, Isat2)
+    medium = (alpha, g11, g12, Isat1, Isat2, alpha2)
     return _grid_step("grid_nl_prop_c", A1, A_sq_1, A_sq_2, V, dz, medium)
 
 
-def _grid_nl_prop_without_V_c(A1, A_sq_1, A_sq_2, dz, alpha, g11, g12, Isat1, Isat2):
+def _grid_nl_prop_without_V_c(
+    A1, A_sq_1, A_sq_2, dz, alpha, g11, g12, Isat1, Isat2, alpha2
+):
     """``nl_prop_without_V_c`` with every medium term a grid."""
-    medium = (alpha, g11, g12, Isat1, Isat2)
+    medium = (alpha, g11, g12, Isat1, Isat2, alpha2)
     return _grid_step("grid_nl_prop_without_V_c", A1, A_sq_1, A_sq_2, None, dz, medium)
 
 
@@ -994,6 +1006,40 @@ def intensity_moments(
     )
     _check(status, name)
     return out
+
+
+def pair_peak(A: np.ndarray, terms: pair.PairTerms) -> np.ndarray:
+    """Return each member's fastest interaction rate (kernels/pair_peak.py), natively.
+
+    One pass over the field on the library's pool, in double at either width.
+
+    Args:
+        A (np.ndarray): The coupled field, complex64 or complex128.
+        terms (pair.PairTerms): Its medium, float64.
+
+    Returns:
+        np.ndarray: ``(members,)`` float64.
+    """
+    name = "pair_peak"
+    kernel = _NATIVE_PAIR_PEAK.get(A.dtype)
+    if kernel is None:
+        raise TypeError(f"{name} takes a complex64 or complex128 field, not {A.dtype}")
+    elif terms.values.dtype != np.float64:
+        raise TypeError(f"{name} takes float64 terms, not {terms.values.dtype}")
+    else:
+        size, members = pair.member_points(A, terms), len(terms.scale)
+        A = np.ascontiguousarray(A)
+        peaks = np.empty(members)
+        status = kernel(
+            A.ctypes.data,
+            terms.values.ctypes.data,
+            *terms.values.shape[:2],
+            members,
+            size,
+            peaks.ctypes.data,
+        )
+        _check(status, name)
+        return terms.scale * peaks
 
 
 def _rabi_coupling(
@@ -1765,17 +1811,23 @@ def apply_propagator(A: np.ndarray, propagator: np.ndarray) -> np.ndarray:
 
 
 def increment_grid(
-    grid: np.ndarray, rows: np.ndarray, columns: np.ndarray, offsets: np.ndarray
+    grids: np.ndarray,
+    plane: int,
+    rows: np.ndarray,
+    columns: np.ndarray,
+    offsets: np.ndarray,
 ) -> None:
-    """Write ``(rows + offsets) * columns`` into one plane of a grid.
+    """Write ``(rows + offsets) * columns`` into one plane of the grids.
 
     Args:
-        grid (np.ndarray): One complex64 plane, C-contiguous, written.
+        grids (np.ndarray): The complex64 planes, C-contiguous.
+        plane (int): Which one is written.
         rows (np.ndarray): complex128, one value per point of the grid's first axis.
         columns (np.ndarray): complex128, over the grid's other axes.
         offsets (np.ndarray): As columns.
     """
     name = "increment_grid"
+    grid = grids[plane]
     factors = (rows, columns, offsets)
     # The kernel checks no shapes, widths or strides: it reads past the end.
     if grid.shape != (rows.size, *columns.shape) or offsets.shape != columns.shape:
@@ -1892,7 +1944,10 @@ def linear_nonlinear_step(
     if built is None or not _takes_factors(built, A.shape, A.dtype):
         return False
     nonlinear = (float(dz), float(alpha), float(g), float(Isat))
-    step(A, built, V_scaled, nonlinear)
+    try:
+        step(A, built, V_scaled, nonlinear)
+    except MemoryError:  # for a SpectralStep's buffers: nothing ran
+        return False
     return True
 
 
@@ -1935,9 +1990,13 @@ def blocked_linear_step(
     elif not all(_takes_factors(plane, step.shape, A.dtype) for plane in built):
         return False
     else:
-        for member in A.reshape(-1, planes, *step.shape):
-            for plane, plane_factors in zip(member, built, strict=True):
-                step.linear(plane, plane_factors)
+        for i, plane in enumerate(A.reshape(-1, *step.shape)):
+            try:
+                step.linear(plane, built[i % planes])
+            except MemoryError:  # for a SpectralStep's buffers: this plane is whole
+                if i > 0:
+                    raise
+                return False
         return True
 
 
@@ -2034,8 +2093,8 @@ def _increment_in_place(field: np.ndarray, multiplier: np.ndarray, plan) -> None
 
 nl_prop = _broadcast_batch(2, 3, 5, 6)(_nl_prop)
 nl_prop_without_V = _broadcast_batch(2, 3, 4, 5)(_nl_prop_without_V)
-nl_prop_c = _broadcast_batch(3, 4, 6, 7, 8, 9)(_nl_prop_c)
-nl_prop_without_V_c = _broadcast_batch(3, 4, 5, 6, 7, 8)(_nl_prop_without_V_c)
+nl_prop_c = _broadcast_batch(3, 4, 6, 7, 8, 9, 10)(_nl_prop_c)
+nl_prop_without_V_c = _broadcast_batch(3, 4, 5, 6, 7, 8, 9)(_nl_prop_without_V_c)
 square_mod_nl_prop = _broadcast_batch(1, 2, 3, 4)(_square_mod_nl_prop)
 square_mod_nl_prop_v = _broadcast_batch(2, 3, 4, 5)(_square_mod_nl_prop_v)
 rk4_nl_rhs = _broadcast_batch(3, 4, 5)(_rk4_nl_rhs)

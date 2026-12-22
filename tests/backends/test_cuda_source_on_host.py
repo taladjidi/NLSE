@@ -11,7 +11,7 @@ import sys
 
 import numpy as np
 import pytest
-from NLSE.kernels import cpu as cpu_kernels, templating
+from NLSE.kernels import cpu as cpu_kernels, moments, pair_peak, templating
 
 COMPILER = shutil.which("c++")
 
@@ -100,9 +100,8 @@ STEPS = [
 ]
 
 # Relative to the largest output, in units of the width's epsilon. Measured
-# worst over every case here: 1.6 (Apple clang 21, arm64). A pass less in the
-# loss is 8.9e7 or more in every case under the limit at complex128, and a
-# limit of 0.5 for 0.1 is 1.9e12 in the 0.12 case.
+# worst over every case here: 1.6 (Apple clang 21, arm64). A limit of 0.5 for
+# 0.1 is 1.9e12 in the 0.12 case.
 STEP_EPS = 50
 # One or two complex products, against numpy's: measured 0.75.
 PRODUCT_EPS = 8
@@ -431,3 +430,66 @@ def test_the_chi_kernel_is_the_cpu_step(chi_host, kind):
     cpu_kernels.chi_medium(want, V, CHI_DZ, table, below, offset, step, want_peak)
     np.testing.assert_allclose(got, want, rtol=CHI_RTOL[dtype.name], atol=0)
     assert peak[0] == pytest.approx(want_peak[0], rel=float(np.finfo(np.float32).eps))
+
+
+# Launches pair_peak, its groups of one item each, as the backend launches it.
+PAIR_DRIVER = """
+extern "C" void drive_pair_peak(const {{FP2_TYPE}} *A, const {{FP_TYPE}} *terms,
+                                {{FP_TYPE}} *partials, int size, int set_step,
+                                int point_step, int groups, int members) {
+    blockDim.x = 1;
+    threadIdx.x = 0;
+    gridDim.x = (unsigned)groups;
+    for (int m = 0; m < members; ++m) {
+        blockIdx.y = (unsigned)m;
+        for (int g = 0; g < groups; ++g) {
+            blockIdx.x = (unsigned)g;
+            pair_peak(A, terms, partials, size, set_step, point_step);
+        }
+    }
+}
+"""
+# The pair's peak against the CPU's, in epsilons of the field's float: the root of
+# a dozen roundings, squared.
+PAIR_EPS = 16
+
+
+@pytest.mark.parametrize("name", ["complex64", "complex128"])
+@pytest.mark.parametrize("points", [(1, 1), (NY, NX)], ids=["members", "grid"])
+def test_the_pair_peak_is_the_cpus(tmp_path, name, points):
+    """CUDA's pair_peak kernel reduces a batch of pairs as the CPU's does."""
+    dtype = np.dtype(name)
+    source = tmp_path / "pair_peak.cpp"
+    source.write_text(
+        CUDA_ON_HOST
+        + CHI_ON_HOST
+        + templating.pair_peak_source(dtype, "CUDA")
+        + templating.fill_types(PAIR_DRIVER, dtype, "CUDA")
+    )
+    library = tmp_path / "pair_peak.so"
+    built = subprocess.run(
+        [COMPILER, *COMPILE_FLAGS, "-o", library, source],
+        capture_output=True,
+        text=True,
+    )
+    assert built.returncode == 0, built.stderr
+    rng = np.random.default_rng(SEED)
+    members = 3
+    field = random_complex(rng, (members, 2, NY, NX), dtype)
+    constants = [0.1 + rng.random((members, *points)) for _ in range(pair_peak.TERMS)]
+    terms = pair_peak.host_terms(constants, (members,), (NY, NX))
+    values = terms.values.astype(np.finfo(dtype).dtype)
+    partials = np.empty((members, moments.GROUPS), values.dtype)
+    drive_pair = ctypes.CDLL(str(library)).drive_pair_peak
+    drive_pair.argtypes = [ctypes.c_void_p] * 3 + [ctypes.c_int] * 5
+    drive_pair.restype = None
+    drive_pair(
+        *(array.ctypes.data for array in (field, values, partials)),
+        NY * NX,
+        *terms.steps,
+        moments.GROUPS,
+        members,
+    )
+    got = pair_peak.fold_roots(partials, terms.scale)
+    want = cpu_kernels.pair_peak(field, terms)
+    np.testing.assert_allclose(got, want, rtol=PAIR_EPS * np.finfo(dtype).eps)
