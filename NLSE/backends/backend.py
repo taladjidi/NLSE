@@ -412,6 +412,10 @@ class Backend(ABC):
     # matrix. Where False NLSE_radial steps on a HostStepper.
     takes_hankel_segments = False
 
+    # Held through a run. A lock where runs share state their steps write, as CUPY's
+    # share a cuFFT plan's buffers: two threads' runs then take turns.
+    run_lock: contextlib.AbstractContextManager = contextlib.nullcontext()
+
     def __init__(self) -> None:
         """Start with no FFT plan cached: ``build_fft`` adds them."""
         self._fft_plans: dict = {}

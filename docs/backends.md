@@ -27,6 +27,13 @@ the calls queue, each running on every thread of the pool, so Python threads
 add no parallelism. A child forked from a process that has run one runs them
 too.
 
+## Threads on a GPU
+
+Python threads may run solvers on one GPU backend at once, each its own
+solver, and get the fields each run gives alone. CUPY takes one run at a
+time, callbacks included: the others wait, so a callback must not wait for
+a run in another thread. OpenCL and MLX interleave the runs' launches.
+
 ## Long runs
 
 Every backend cuts a run into calls of about 0.1 s, so Ctrl-C stops it between
