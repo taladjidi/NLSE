@@ -1352,6 +1352,6 @@ def test_a_retarget_no_pass_serves_is_declined(monkeypatch):
     seg = grid_segment(ones / N**2, ones, random_field((N, N)), g=KERR, n_steps=3)
     stepper = CUPY.open_segment(seg)
     other = dataclasses.replace(seg, delta_z=seg.delta_z / 2)
-    monkeypatch.setattr(fused_axis, "_fused_axis_args", lambda *_: None)
+    monkeypatch.setattr(fused_axis, "_sub_steps", lambda *_, **__: None)
     stepper.retarget(other)
     assert stepper.advance(seg.field, 1, opening=True, closing=True) is None
