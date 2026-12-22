@@ -2,6 +2,8 @@
 
 Their closed forms, the backend's own FFT path's answer, their batches and joins:
 CNLSE's pairs and DDGPE's, driven or not. The segments are built on the host.
+The stepper's contract (runs cut, closed, retargeted, opened twice) is tested
+here for a lone field too.
 """
 
 import dataclasses
@@ -136,7 +138,9 @@ def on_device(gpu, seg):
         seg,
         field=put(gpu, seg.field),
         V_scaled=put(gpu, seg.V_scaled),
-        coupling=dataclasses.replace(pair, V_scaled=put(gpu, pair.V_scaled)),
+        coupling=None
+        if pair is None
+        else dataclasses.replace(pair, V_scaled=put(gpu, pair.V_scaled)),
         linear=lambda: steps,
     )
 
@@ -410,22 +414,37 @@ def test_a_batch_of_polaritons_steps_each_as_it_steps_alone(splitting, gpu):
 
 
 def lossy_segment(kind, splitting, n_steps=CALLBACK_RUNS):
-    """Return a lossy, Rabi-coupled segment: a pair, on a grid or lines, or a polariton."""
+    """Return a lossy segment: a lone field, or a Rabi-coupled pair or polariton."""
     second = {"g12": KERR / 2, "alpha_half": 1e2, "omega": RABI}
     changes = {"g": KERR, "alpha_half": 2e2, "splitting": splitting, "n_steps": n_steps}
-    if kind == "lines":
-        planes, field = (phases(N), phases(N)), random_field((2, N))
-        return pair_segment(planes, field, second, **changes)
-    field = random_field((2, N, N))
-    if kind == "a pair":
-        planes = tuple((phases(N), phases(N)) for _ in range(2))
-        return pair_segment(planes, field, second, **changes)
-    elif kind == "driven":
-        changes["drive"] = random_drive((fourier_mode(), np.complex64(1)), n_steps)
-    return polariton_segment(phases(1), phases((N, N)), field, second, **changes)
+    match kind:
+        case "a field":
+            field = random_field((N, N))
+            full, factors = increment(phases(N), phases(N))
+            step = LinearStep(DZ, full, True, factors)
+            return segment(field, {}, 2, step, coupling=None, **changes)
+        case "lines":
+            planes, field = (phases(N), phases(N)), random_field((2, N))
+            return pair_segment(planes, field, second, **changes)
+        case "a pair":
+            field = random_field((2, N, N))
+            planes = tuple((phases(N), phases(N)) for _ in range(2))
+            return pair_segment(planes, field, second, **changes)
+        case "driven" | "a polariton":
+            field = random_field((2, N, N))
+            if kind == "driven":
+                drive = random_drive((fourier_mode(), np.complex64(1)), n_steps)
+                changes["drive"] = drive
+            return polariton_segment(
+                phases(1), phases((N, N)), field, second, **changes
+            )
+        case _:
+            raise ValueError(f"unknown kind {kind!r}")
 
 
-KINDS = pytest.mark.parametrize("kind", ["a pair", "lines", "a polariton", "driven"])
+KINDS = pytest.mark.parametrize(
+    "kind", ["a field", "a pair", "lines", "a polariton", "driven"]
+)
 
 
 @KINDS
@@ -452,6 +471,16 @@ def test_a_run_closed_at_each_step_matches_one_run(splitting, kind, gpu):
     for _ in range(CALLBACK_RUNS):
         out = stepper.advance(out, 1, opening=True, closing=True)
     assert relative_l2(gpu.to_numpy(out), run(gpu, seg)) < CALLBACK_RUNS_RTOL
+
+
+@KINDS
+def test_a_stepper_refuses_a_second_open(kind, gpu):
+    """A run cannot open on a stepper whose run is open."""
+    placed = on_device(gpu, lossy_segment(kind, Splitting.LIE))
+    stepper = gpu.open_segment(placed)
+    out = stepper.advance(placed.field, 1, opening=True, closing=False)
+    with pytest.raises(ValueError, match="opened twice"):
+        stepper.advance(out, 1, opening=True, closing=False)
 
 
 @pytest.mark.parametrize("taken", [0, RETARGET_AFTER])

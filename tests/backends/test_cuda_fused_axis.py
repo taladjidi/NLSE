@@ -1096,21 +1096,34 @@ def test_a_shape_cufft_steps_faster_is_handed_back(monkeypatch):
     assert CUPY.run_segment(seg) is None
 
 
-def test_a_pass_that_fails_to_build_is_warned_once_and_handed_back(
-    tmp_path, monkeypatch
-):
-    """NVRTC refusing the passes leaves each run to cuFFT, warned about once."""
+def test_a_pass_that_fails_to_build_is_built_and_warned_once(tmp_path, monkeypatch):
+    """NVRTC refusing the passes: asked once a kernel, warned once, cuFFT steps."""
     monkeypatch.setenv("NLSE_CACHE_DIR", str(tmp_path))
     monkeypatch.setattr(cupy_fused_axis, "NVRTC_OPTIONS", ("--no-such-option",))
     monkeypatch.setattr(cupy_fused_axis, "_KERNELS", {})
     monkeypatch.setattr(fused_axis, "_WARNED", set())
+    attempts = []
+    monkeypatch.setattr(
+        cupy_fused_axis.FusedAxisKernels,
+        "_build",
+        functools.partialmethod(attempted, attempts=attempts),
+    )
     ones = cp.ones(N, cp.complex64)
     seg = line_segment(ones / N, random_field((LINES, N)))
     with pytest.warns(UserWarning, match="fused-axis passes failed"):
         assert CUPY.run_segment(seg) is None
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        assert CUPY.run_segment(seg) is None
+        for _ in range(FAILED_RUNS):
+            assert CUPY.run_segment(seg) is None
+    assert attempts
+    assert len(attempts) == len(set(attempts)), attempts
+
+
+def attempted(kernels, name, defines, *, attempts):
+    """Note the kernel, then build it."""
+    attempts.append((name, *defines.items()))
+    return BUILD(kernels, name, defines)
 
 
 def test_a_run_out_of_memory_is_warned_once_and_handed_back(monkeypatch):
@@ -1127,27 +1140,6 @@ def test_a_run_out_of_memory_is_warned_once_and_handed_back(monkeypatch):
     monkeypatch.setattr(CUPYBackend, "open_segment", hand_back)
     cufft = line_solver().out_field(field, STEPS * DZ, delta_z=DZ, verbose=False)
     assert cp.array_equal(cp.asarray(native), cp.asarray(cufft))
-
-
-def test_a_pass_that_fails_to_build_is_built_once(tmp_path, monkeypatch):
-    """NVRTC is asked once for each kernel, however many runs follow."""
-    monkeypatch.setenv("NLSE_CACHE_DIR", str(tmp_path))
-    monkeypatch.setattr(cupy_fused_axis, "NVRTC_OPTIONS", ("--no-such-option",))
-    monkeypatch.setattr(cupy_fused_axis, "_KERNELS", {})
-    attempts = []
-    monkeypatch.setattr(
-        cupy_fused_axis.FusedAxisKernels,
-        "_build",
-        functools.partialmethod(attempted, attempts=attempts),
-    )
-    ones = cp.ones(N, cp.complex64)
-    seg = line_segment(ones / N, random_field((LINES, N)))
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        for _ in range(FAILED_RUNS):
-            assert CUPY.run_segment(seg) is None
-    assert attempts
-    assert len(attempts) == len(set(attempts)), attempts
 
 
 def refusing_late_builds(kernels, name, defines, *, attempts, refused):
@@ -1235,35 +1227,6 @@ def test_a_callback_short_of_memory_is_tried_again_in_the_next_run(monkeypatch):
     assert ready or plan._refused  # a cuFFT that links no callback
 
 
-def attempted(kernels, name, defines, *, attempts):
-    """Note the kernel, then build it."""
-    attempts.append((name, *defines.items()))
-    return BUILD(kernels, name, defines)
-
-
-def test_runs_of_a_segment_match_one_run():
-    """Runs of 1, 4 and 2 steps, opened and closed in turn, give one run's field."""
-    ones = cp.ones(N, cp.complex64)
-    field = random_field((N, N))
-    seg = grid_segment(ones / N**2, ones, field, g=KERR, n_steps=CALLBACK_RUNS)
-    one = CUPY.run_segment(seg)
-    stepper = CUPY.open_segment(seg)
-    out = stepper.advance(field, 1, opening=True, closing=False)
-    out = stepper.advance(out, 4, opening=False, closing=False)
-    result = stepper.advance(out, 2, opening=False, closing=True)
-    assert cp.array_equal(result, one)
-
-
-def test_a_stepper_refuses_a_second_open():
-    """A run cannot open on a stepper whose run is open."""
-    ones = cp.ones(N, cp.complex64)
-    seg = grid_segment(ones / N**2, ones, random_field((N, N)), g=KERR, n_steps=3)
-    stepper = CUPY.open_segment(seg)
-    out = stepper.advance(seg.field, 1, opening=True, closing=False)
-    with pytest.raises(ValueError):
-        stepper.advance(out, 1, opening=True, closing=False)
-
-
 def test_lie_callback_runs_give_one_run():
     """CALLBACK_RUNS Lie runs of one step, opened and closed, give one run's field."""
     assert cp.array_equal(*callback_runs_and_one_run(Splitting.LIE))
@@ -1292,28 +1255,6 @@ def callback_runs_and_one_run(splitting):
     for _ in range(CALLBACK_RUNS):
         field = stepper.advance(field, 1, opening=True, closing=True)
     return field, one
-
-
-def test_a_retargeted_stepper_matches_one_opened_on_the_new_step():
-    """A stepper retargeted to a new step size, and back, matches each run alone."""
-    ones = cp.ones(N, cp.complex64)
-    field = random_field((N, N))
-    first = grid_segment(ones / N**2, ones, field, g=KERR)
-    turned = cp.exp(1j * cp.asarray(RNG.uniform(0, 2 * np.pi, N))).astype(cp.complex64)
-    second = segment(
-        field,
-        (grid_step(ones / N**2, turned, DZ / 2),),
-        2,
-        g=KERR,
-        delta_z=DZ / 2,
-    )
-    stepper = CUPY.open_segment(first)
-    stepper.retarget(second)
-    turned_out = stepper.advance(field, second.n_steps, opening=True, closing=True)
-    assert cp.array_equal(turned_out, CUPY.run_segment(second))
-    stepper.retarget(first)
-    back = stepper.advance(field, first.n_steps, opening=True, closing=True)
-    assert cp.array_equal(back, CUPY.run_segment(first))
 
 
 def fail_on_rebuilt_medium(*_):
