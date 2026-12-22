@@ -1,3 +1,4 @@
+import functools
 import itertools
 import sys
 from typing import Any
@@ -8,8 +9,11 @@ from helpers import (
     AVAILABLE_BACKENDS,
     PRECISION_COMPLEX,
     Ahead,
+    CurvedExciton,
+    CurvedOnGrid,
     as_numpy,
     assert_components_in_order,
+    set_curved_rk4,
     whole_propagator,
 )
 from NLSE import CNLSE, DDGPE, Splitting
@@ -149,12 +153,13 @@ NATIVE_DRIVES = {
 NATIVE_DRIVE_CPU_RTOL = 2.5e-5
 
 
-def make_solver(backend="CPU", n=N, **overrides):
+def make_solver(backend="CPU", n=N, cls=DDGPE, **overrides):
     """Return a DDGPE with this module's parameters.
 
     Args:
         backend (str): Backend name.
         n (int): Grid size, square.
+        cls (type): DDGPE or a subclass of it.
         **overrides: Any constructor argument, by keyword.
 
     Returns:
@@ -176,7 +181,7 @@ def make_solver(backend="CPU", n=N, **overrides):
         "backend": backend,
     }
     params.update(overrides)
-    return DDGPE(**params)
+    return cls(**params)
 
 
 def test_take_components(backend) -> None:
@@ -437,6 +442,34 @@ def test_an_excitation_calls_back_after_every_step_whatever_steps_ahead_asks(
     assert [i for _, i in asking.seen] == list(range(steps))
 
 
+def keeping_excitation(simu, A, t, i, kept) -> None:
+    """Drive nothing, and keep the field handed over."""
+    kept.append(A)
+
+
+def test_a_field_an_excitation_kept_misses_the_callers_writes(backend) -> None:
+    """The returned array shares no memory with what an excitation holds."""
+    n, steps, dt = 32, 10, 1e-3
+    simu = make_solver(backend, n=n)
+    if not simu._backend.is_device_backend:
+        pytest.skip("a host run returns the field itself, which is what was kept")
+    field = np.full((2, n, n), 0.9, dtype=PRECISION_COMPLEX)
+    kept = []
+    out = simu.out_field(
+        field,
+        steps * dt,
+        keeping_excitation,
+        plot=False,
+        verbose=False,
+        delta_z=dt,
+        callback_args=[[kept]],
+    )
+    before = np.array(as_numpy(simu, kept[-1]))
+    assert np.any(before != 0)
+    out[...] = 0
+    np.testing.assert_array_equal(as_numpy(simu, kept[-1]), before)
+
+
 def uniform_run(backend, duration=UNIFORM_T, **overrides):
     """Run two uniform components for a duration and return them on the host.
 
@@ -652,6 +685,37 @@ def test_a_driven_batch_stays_on_opencl_and_matches_cpu() -> None:
     assert error <= BATCH_RTOL, f"OpenCL's batch is {error:.2e} off the CPU's"
 
 
+def test_a_detuning_per_member_steps_each_member_with_its_own(backend) -> None:
+    """Each member turns by its own detuning, on a flat cavity: a separable propagator.
+
+    Args:
+        backend (str): Backend to run on.
+    """
+    detunings = np.array([0.1, 0.3]).reshape(-1, 1, 1, 1)
+    rng = np.random.default_rng(0)
+    shape = (detunings.size, 2, UNIFORM_N, UNIFORM_N)
+    field = (rng.standard_normal(shape) + 1j * rng.standard_normal(shape)).astype(
+        PRECISION_COMPLEX
+    )
+    flat = {"omega_cav": 0.0, "detuning": detunings}
+    simu = make_solver(backend, n=UNIFORM_N, **(UNIFORM_PARAMS | flat))
+    zero_r = np.zeros((UNIFORM_N, UNIFORM_N), dtype=PRECISION_COMPLEX)
+    zero_t = np.zeros(UNIFORM_STEPS, dtype=PRECISION_COMPLEX)
+    got = simu.out_field(
+        field,
+        UNIFORM_T,
+        None,
+        delta_z=UNIFORM_T / UNIFORM_STEPS,
+        verbose=False,
+        callback_args=[(zero_r, zero_t, zero_r, zero_t)],
+    )
+    energies = np.array([UNIFORM_W, 0.0]).reshape(2, 1, 1)
+    expected = field * np.exp(-1j * (energies - detunings) * UNIFORM_T)
+    for out, member in zip(np.asarray(as_numpy(simu, got)), expected, strict=True):
+        error = np.linalg.norm(out - member) / np.linalg.norm(member)
+        assert error <= UNIFORM_RTOL, f"a member is {error:.2e} off its own detuning"
+
+
 def run_uniform(backend: str, omega: Any, field: np.ndarray) -> np.ndarray:
     """Run an undriven, interacting field on backend; return it on the host.
 
@@ -695,6 +759,29 @@ def test_a_batched_omega_runs_each_member_at_its_own(backend) -> None:
         alone = run_uniform("CPU", float(omega), field.copy())
         error = np.linalg.norm(got[member] - alone) / np.linalg.norm(alone)
         assert error <= BATCH_RTOL, f"member {member} is {error:.2e} off its own run"
+
+
+def test_a_batched_detuning_leaves_each_member_s_exciton_flat() -> None:
+    """_flat_exciton gives the exciton's eigenvalue, one per member."""
+    detunings = detuning * MEMBER_OMEGAS.reshape(-1, 1, 1, 1)
+    simu = make_solver(n=UNIFORM_N, detuning=detunings)
+    expected = -1j * (omega_exc - np.ravel(simu.omega_pump))
+    assert expected.size == MEMBER_OMEGAS.size
+    np.testing.assert_array_equal(simu._flat_exciton(), expected)
+
+
+@pytest.mark.parametrize(
+    "make_curved",
+    [
+        functools.partial(make_solver, cls=CurvedExciton),
+        functools.partial(make_solver, cls=CurvedOnGrid),
+        lambda **kwargs: set_curved_rk4(make_solver(**kwargs)),
+    ],
+    ids=["branches", "operator on grid", "instance rk4"],
+)
+def test_a_curved_exciton_is_not_said_to_be_flat(make_curved) -> None:
+    """_flat_exciton reads the curve wherever the operator was changed."""
+    assert make_curved(n=UNIFORM_N)._flat_exciton() is None
 
 
 def noop_callback(simu, A, z, i) -> None:

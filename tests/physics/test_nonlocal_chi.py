@@ -19,6 +19,7 @@ from helpers import (
     METAL_LAUNCH_ATOL,
     Ahead,
     as_numpy,
+    elliptic_profile,
     skip_without_double,
 )
 from NLSE import (
@@ -211,6 +212,21 @@ needs_device_chi = pytest.mark.skipif(
 # output's relative L2, measured 1.39e-5 and 1.40e-5 (RTX 3050, alkalichi
 # b2038e3, whose SOLVE_TOLERANCE note gives a warm march's chi 1.3e-5-2.1e-5).
 CUDA_MARCH_RTOL = 5e-5
+
+# _set_chi against chi_map on the transposed intensity: an elliptic beam off
+# centre, a wall at NARROW_CELL; (NX, NY, window in m, the medium's factors),
+# square, not, and square with a coarse medium, which keeps the turn.
+TURNED_GRIDS = [
+    (NY, NY, (WINDOW[0], WINDOW[0]), (1, 1)),
+    (NX, NY, WINDOW, (1, 1)),
+    (NX, NX, (WINDOW[0], WINDOW[0]), (2, 2)),
+]
+ELLIPSE_CENTRE = (0.4e-3, -0.2e-3)  # m
+ELLIPSE_WAISTS = (0.9e-3, 0.4e-3)  # m
+DARK_AMPLITUDE = 1e-7  # 1, a field's scale: its power 1e-14, under DARK_SHARE
+# complex128, over chi's own V; complex64, over max|chi - chi(0)|.
+TURNED_RTOL = 1e-10
+TURNED_SINGLE_ATOL = 1e-6
 
 # Beer's law holds on the power whatever the splitting: Lie is enough.
 pytestmark = pytest.mark.filterwarnings("ignore:splitting=Splitting.LIE")
@@ -1553,3 +1569,33 @@ def test_a_batch_on_a_coarse_medium_is_its_members_run_alone(
         np.testing.assert_allclose(
             out[n], want, rtol=0, atol=BATCH_RTOL * np.abs(want).max()
         )
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+@pytest.mark.parametrize("nx, ny, window, factors", TURNED_GRIDS)
+def test_v_is_chi_map_of_the_transposed_intensity(
+    table, nx, ny, window, factors, dtype
+):
+    """V is chi_map(I.T).T - Re chi(0) at the field's width; a dark slab's, chi(0)'s."""
+    simu = solver(window=window, NX=nx, NY=ny)
+    medium = medium_on(simu, table, NARROW_CELL, factors)
+    adapter = NonlocalChi(medium, SLAB_LENGTH)
+    profile = elliptic_profile(simu.XX, simu.YY, ELLIPSE_CENTRE, ELLIPSE_WAISTS)
+    field = (amplitude(STRONG_PEAK) * profile).astype(dtype)
+    run(simu, adapter, field, STEP)
+    adapter._method, adapter._states = None, [None]  # the CPU solve, cold
+    adapter._set_chi(simu, field)
+    intensity = INTENSITY_PER_E_SQ * np.abs(field.astype(np.complex128)) ** 2
+    chi = nonlocal_chi.chi_map(medium, intensity.T, method=adapter._cpu_method)[0]
+    inside = np.hypot(simu.XX, simu.YY) < NARROW_CELL
+    shift = medium.chi_zero.real
+    want = np.where(inside, np.asarray(chi).T - shift, -shift)
+    assert simu.V.dtype == dtype
+    if dtype == np.complex128:
+        np.testing.assert_allclose(simu.V, want, rtol=TURNED_RTOL)
+    else:
+        atol = TURNED_SINGLE_ATOL * np.abs(want + shift - medium.chi_zero)[inside].max()
+        np.testing.assert_allclose(simu.V, want.astype(dtype), rtol=0, atol=atol)
+    adapter._set_chi(simu, DARK_AMPLITUDE * field)
+    dark = np.where(inside, medium.chi_zero - shift, -shift)
+    np.testing.assert_allclose(simu.V, dark, rtol=1e-6)

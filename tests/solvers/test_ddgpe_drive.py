@@ -45,6 +45,21 @@ FINE_EXACT = -1j * F0 * FINE_DT**2 * sum(range(50))  # -i dt sum_j j dt, j < 50
 # Cavity energy putting the dispersion cap below PUMP_DT, in inverse time units.
 CAPPED_W = 10.0
 SMALL_N = 32
+# Every kind of profile shape a drive takes (N a grid side), by the field's batch.
+# Bounds of an uneven profile's parts, multiples of F0 (dimensionless).
+UNEVEN_LOW, UNEVEN_HIGH = 0.5, 1.5
+PROFILE_SHAPES = [
+    ((), (SMALL_N, SMALL_N)),
+    ((), (1, SMALL_N, SMALL_N)),
+    ((), (1, 1, SMALL_N, SMALL_N)),
+    ((), (1, SMALL_N)),
+    ((), (SMALL_N,)),
+    ((), ()),
+    ((3,), (1, SMALL_N, SMALL_N)),
+    ((3,), (3, SMALL_N, SMALL_N)),
+    ((3,), (1, 1, SMALL_N)),
+    ((3,), (3, 1, SMALL_N)),
+]
 # Exact up to float32 sums of order-one terms over at most a few hundred steps.
 PUMP_ATOL = 1e-6
 # Runs that are not a whole number of CUT_DT steps, with the integral of
@@ -358,7 +373,7 @@ def test_a_drive_run_reduces_the_rates_once(backend, delta_z):
     """
     simu = pump_solver(backend)
     with mock.patch.object(
-        DDGPE, "_energy_rates", autospec=True, side_effect=DDGPE._energy_rates
+        DDGPE, "_real_space_rates", autospec=True, side_effect=DDGPE._real_space_rates
     ) as rates:
         run_pump(simu, T, PROFILE, delta_z)
     assert rates.call_count == 1, (
@@ -692,6 +707,94 @@ def test_a_pump_per_member_at_a_rate_per_member_drives_each_member(
     assert conversions == [("from", pump.shape)], f"{backend} converted {conversions}"
     expected = -1j * F0 * T * MEMBER_DRIVES * MEMBER_DRIVES[::-1]
     np.testing.assert_allclose(got, expected, rtol=0, atol=PUMP_ATOL)
+
+
+def uneven_profile(shape, seed):
+    """Return a complex64 profile of shape, its every value its own."""
+    values = np.random.default_rng(seed).uniform(UNEVEN_LOW, UNEVEN_HIGH, (2, *shape))
+    return np.asarray(F0 * (values[0] + 1j * values[1]), np.complex64)
+
+
+def keep_step(simu, A, t, i):
+    """Do nothing: a user callback, which the solver calls at every step."""
+
+
+def run_profiles(simu, batch, pump, probe, callback):
+    """Run from empty fields, the pump and probe on throughout, and return the field."""
+    on = np.ones(SAMPLES, np.complex64)
+    args = [(pump, on, probe, on)] + ([] if callback is None else [()])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        out = simu.out_field(
+            np.zeros((*batch, 2, simu.NY, simu.NX), np.complex64),
+            T,
+            None,
+            delta_z=PUMP_DT,
+            verbose=False,
+            callback=callback,
+            callback_args=args,
+        )
+    return np.asarray(simu._backend.to_numpy(out))
+
+
+@pytest.mark.parametrize("callback", [None, keep_step], ids=["native", "callback"])
+@pytest.mark.parametrize(("batch", "shape"), PROFILE_SHAPES)
+def test_a_profile_of_any_broadcastable_shape_drives_as_its_spread(
+    backend, batch, shape, callback
+):
+    """A pump and probe drive as numpy's broadcast of them to every member's grid."""
+    simu = pump_solver(backend)
+    profiles = [uneven_profile(shape, seed) for seed in (SEED, SEED + 1)]
+    extent = (*batch, simu.NY, simu.NX)
+    # Leading 1s beyond the extent go first: numpy does not drop them itself.
+    own = [p.reshape(p.shape[-len(extent) :]) for p in profiles]
+    spread = [np.broadcast_to(p, extent).copy() for p in own]
+    got = run_profiles(simu, batch, *profiles, callback)
+    expected = run_profiles(simu, batch, *spread, callback)
+    np.testing.assert_allclose(got, expected, rtol=0, atol=PUMP_ATOL)
+
+
+@pytest.mark.parametrize("callback", [None, keep_step], ids=["native", "callback"])
+def test_a_profile_that_does_not_broadcast_is_refused(backend, callback):
+    """Two grids of pump for one field raise, naming both shapes."""
+    simu = pump_solver(backend)
+    pump = uneven_profile((2, simu.NY, simu.NX), SEED)
+    with pytest.raises(ValueError, match=r"\(2, 32, 32\).*\(32, 32\)"):
+        run_profiles(simu, (), pump, pump, callback)
+
+
+@pytest.mark.parametrize("callback", [None, keep_step], ids=["native", "callback"])
+@pytest.mark.parametrize("number", [F0, complex(F0, F0), np.float32(F0)])
+def test_a_number_as_a_profile_drives_as_its_grid(backend, number, callback):
+    """A number as pump and 0 as probe drive as the full grids of those values."""
+    simu = pump_solver(backend)
+    grid = (simu.NY, simu.NX)
+    got = run_profiles(simu, (), number, 0, callback)
+    full = [np.full(grid, v, np.complex64) for v in (number, 0)]
+    expected = run_profiles(simu, (), *full, callback)
+    np.testing.assert_allclose(got, expected, rtol=0, atol=PUMP_ATOL)
+
+
+def record_size(sizes, convert, array):
+    """Append the array's size, then convert it."""
+    sizes.append(array.size)
+    return convert(array)
+
+
+def test_a_custom_excitation_converts_a_row_as_a_row(backend, monkeypatch):
+    """A profile no run keeps is converted at its own size, never as a grid."""
+    simu = pump_solver(backend)
+    row = uneven_profile((simu.NX,), SEED)
+    A = simu._backend.from_numpy(np.zeros((2, simu.NY, simu.NX), np.complex64))
+    simu._current_delta_z = simu._drive_step = PUMP_DT
+    sizes = []
+    upload = functools.partial(record_size, sizes, simu._backend.from_numpy)
+    monkeypatch.setattr(
+        type(simu._backend), "from_numpy", lambda self, array: upload(array)
+    )
+    on = np.ones(SAMPLES, np.complex64)
+    DDGPE.laser_excitation(simu, A, PUMP_DT, 0, row, on, row, 0 * on)
+    assert row.size in sizes and simu.NY * simu.NX not in sizes, sizes
 
 
 def test_pump_and_probe_each_keep_their_members_rates_as_they_change(backend):

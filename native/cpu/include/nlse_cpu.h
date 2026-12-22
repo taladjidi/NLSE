@@ -8,7 +8,7 @@
 /* Raised with any change to the exports, a function added included;
    NLSE/_native.py's ABI_VERSIONS["cpu"] holds the same number and refuses
    any other. */
-#define NLSE_CPU_ABI_VERSION 23
+#define NLSE_CPU_ABI_VERSION 24
 
 #if defined(__GNUC__)
 #define NLSE_CPU_API __attribute__((visibility("default")))
@@ -122,32 +122,37 @@ NLSE_CPU_API int nlse_cpu_nl_prop_c128(double *field, const double *sq,
 /* One component of two: field *= exp(dz (-alpha s + i ((g11 sq1 + g12 sq2)
    s + V))), s = 1 / (1 + sq1 / isat1 + sq2 / isat2), sq1 and sq2 the
    components' |A|^2 (or their non-local responses); potential null for
-   none. */
+   none. With a loss, alpha or the other component's alpha2, and both |2 alpha
+   dz| <= nlse_cpu_loss_solved_limit, sq1, sq2 and s follow their decay along
+   dz (pair_loss, kernels_math.h). */
 NLSE_CPU_API int nlse_cpu_nl_prop_c_c64(float *field, const float *sq1,
                                         const float *sq2, const float *potential,
                                         int complex_potential, size_t count,
                                         double dz, double alpha, double g11,
-                                        double g12, double isat1, double isat2);
+                                        double g12, double isat1, double isat2,
+                                        double alpha2);
 NLSE_CPU_API int nlse_cpu_nl_prop_c_c128(double *field, const double *sq1,
                                          const double *sq2,
                                          const double *potential,
                                          int complex_potential, size_t count,
                                          double dz, double alpha, double g11,
-                                         double g12, double isat1, double isat2);
+                                         double g12, double isat1, double isat2,
+                                         double alpha2);
 
-/* nl_prop_c (sq2 non-null) or nl_prop (sq2, g12 and isat2 null) over a grid
-   medium: alpha, g11, g12, isat1 and isat2 one real of the field's width per
-   element, each element stepped at its own values in the branch they call
-   for. */
+/* nl_prop_c (sq2 non-null) or nl_prop (sq2, g12, isat2 and alpha2 null)
+   over a grid medium: alpha, g11, g12, isat1, isat2 and alpha2 one real of the
+   field's width per element, each element stepped at its own values in the
+   branch they call for. */
 NLSE_CPU_API int nlse_cpu_grid_nl_prop_c64(
     float *field, const float *sq1, const float *sq2, const float *potential,
     int complex_potential, size_t count, double dz, const float *alpha,
-    const float *g11, const float *g12, const float *isat1, const float *isat2);
+    const float *g11, const float *g12, const float *isat1, const float *isat2,
+    const float *alpha2);
 NLSE_CPU_API int nlse_cpu_grid_nl_prop_c128(
     double *field, const double *sq1, const double *sq2, const double *potential,
     int complex_potential, size_t count, double dz, const double *alpha,
     const double *g11, const double *g12, const double *isat1,
-    const double *isat2);
+    const double *isat2, const double *alpha2);
 
 /* sq = |field|^2, one real of the field's width per element. */
 NLSE_CPU_API int nlse_cpu_square_mod_c64(const float *field, float *sq,
@@ -277,6 +282,13 @@ NLSE_CPU_API int nlse_cpu_apply_propagator_c64(float *field,
 NLSE_CPU_API int nlse_cpu_apply_propagator_c128(double *field,
                                                 const double *propagator,
                                                 size_t count);
+
+/* grid[y * n_columns + x] = (rows[y] + offsets[x]) * columns[x], all complex
+   interleaved, computed in double and rounded once. */
+NLSE_CPU_API int nlse_cpu_increment_grid_c64(float *grid, const double *rows,
+                                             const double *columns,
+                                             const double *offsets,
+                                             size_t n_rows, size_t n_columns);
 
 /* field += scales[i / size] * n_i for its `count` elements, n_i a standard
    complex normal: Philox4x32-10 at counter (i / 2, draw) and key seed, then

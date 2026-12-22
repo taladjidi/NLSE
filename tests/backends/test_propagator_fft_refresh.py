@@ -31,7 +31,7 @@ def make_solver(backend, **kwargs):
 def record_propagators(simu, A, z, i, seen):
     """Keep the twin, the propagator and the step in force as the run holds them."""
     seen[:] = [
-        as_numpy(simu, simu._propagator_fft),
+        as_numpy(simu, simu._linear.multiplier),
         as_numpy(simu, simu.propagator),
         simu._step_in_force,
     ]
@@ -39,10 +39,10 @@ def record_propagators(simu, A, z, i, seen):
 
 @pytest.mark.parametrize("backend", FUSED_BACKENDS)
 class TestPropagatorFFTRefresh:
-    """_propagator_fft must always be derived from the current propagator."""
+    """The multiplier carrying 1/N must be derived from the current propagator."""
 
     def test_matches_propagator_after_normal_run(self, backend):
-        """_propagator_fft is propagator / N after an ordinary run."""
+        """The multiplier is propagator / N after an ordinary run."""
         simu = make_solver(backend)
         E = np.exp(-(simu.XX**2 + simu.YY**2) / waist**2).astype(PRECISION_COMPLEX)
         seen = []
@@ -62,11 +62,11 @@ class TestPropagatorFFTRefresh:
             prop_fft,
             prop / (N * N),
             rtol=1e-5,
-            err_msg="_propagator_fft is not propagator/N",
+            err_msg="the multiplier is not propagator/N",
         )
 
     def test_refreshed_when_step_limiter_clamps_delta_z(self, backend):
-        """A clamped delta_z must refresh _propagator_fft, not just propagator."""
+        """A clamped delta_z must refresh the multiplier, not just propagator."""
         simu = make_solver(backend)
         # 1000x a reasonable step reliably exceeds the split-step accuracy
         # limit. Keep z tied to the reasonable one, not to the inflated one,
@@ -95,7 +95,7 @@ class TestPropagatorFFTRefresh:
             prop / (N * N),
             rtol=1e-5,
             err_msg=(
-                "_propagator_fft is stale after the step limiter clamped "
+                "the multiplier is stale after the step limiter clamped "
                 "delta_z: the fused linear step is using the pre-clamp "
                 "propagator."
             ),

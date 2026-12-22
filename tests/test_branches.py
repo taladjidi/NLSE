@@ -122,7 +122,7 @@ def test_callbacks_fall_back(case, expected, monkeypatch):
 def default_step_with_nothing_bounding_it(monkeypatch):
     """Return the default step with no rate and no distance, and its fallback."""
     simu = make(NLSE, n=SMALL)
-    rates = {"potential": 0.0, "interaction": 0.0}
+    rates = {"potential": 0.0, "interaction": 0.0, "peak": 0.0}
     field = random_field((SMALL, SMALL))
     got = simu._default_delta_z(field, z=0.0, rates=rates)
     return got, simu.k * min(simu.window) ** 2
@@ -279,6 +279,7 @@ def make_the_cache_a_file(tmp_path, monkeypatch):
     monkeypatch.setenv("NLSE_CACHE_DIR", str(cache))
 
 
+@pytest.mark.usefixtures("own_wisdom")
 @pytest.mark.parametrize("setup", [lock_the_wisdom_file, make_the_cache_a_file])
 def test_cpu_wisdom_measures_what_it_cannot_store(setup, tmp_path, monkeypatch):
     """Locked by another process, or with no cache, a plan is measured, not stored."""
@@ -287,6 +288,21 @@ def test_cpu_wisdom_measures_what_it_cannot_store(setup, tmp_path, monkeypatch):
     dtype = np.dtype(WISDOM_DTYPE)
     assert cpu_wisdom.planned(layout, dtype, True, WISDOM_THREADS) is not None
     assert not list(tmp_path.rglob("*.txt"))
+
+
+def wisdom_parent():
+    """Return the directory the current cache keeps wisdom in, links followed."""
+    path = cpu_wisdom.wisdom_path(np.dtype(WISDOM_DTYPE), WISDOM_THREADS)
+    return path.parent.resolve()
+
+
+def test_the_session_s_wisdom_reaches_every_test_s_cache(request, wisdom_directory):
+    """The session's directory serves each cache, until ``own_wisdom``."""
+    assert wisdom_parent() == wisdom_directory.resolve()
+    request.getfixturevalue("own_wisdom")
+    own = wisdom_parent()
+    assert own != wisdom_directory.resolve()
+    assert not list(own.iterdir())
 
 
 def held_lock(lock):

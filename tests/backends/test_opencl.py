@@ -2,12 +2,18 @@
 
 import functools
 import gc
+import subprocess
+import sys
+import threading
 import weakref
+from pathlib import Path
 
+import helpers
 import numpy as np
 import pytest
-from NLSE import NLSE, NLSE_radial, Splitting
-from NLSE.backends import list_available_backends
+from helpers import stub_tuner
+from NLSE import NLSE, Method, NLSE_radial, Splitting
+from NLSE.backends import get_backend, list_available_backends
 from NLSE.kernels import templating
 
 pytestmark = pytest.mark.skipif(
@@ -18,6 +24,9 @@ OpenCLBackend = pytest.importorskip("NLSE.backends.opencl").OpenCLBackend
 cl = pytest.importorskip("pyopencl")
 cla = pytest.importorskip("pyopencl.array")
 cl_kernels = pytest.importorskip("NLSE.kernels.cl")
+cl_fused_axis = pytest.importorskip("NLSE.kernels.cl_fused_axis")
+cl_backend = pytest.importorskip("NLSE.backends.opencl")
+VkFFTApp = pytest.importorskip("pyvkfft.opencl").VkFFTApp
 
 # Relative error of add_to_component against numpy: float32 rounding of one
 # complex product and one add, which the device may fuse.
@@ -250,6 +259,16 @@ def test_a_component_round_trips_through_the_device(shape, grid_rank, component)
         ((3, 2, 8, 4), (8, 4)),
         ((3, 2, 8, 4), (3, 8, 4)),
         ((2, 3, 2, 8, 4), (8, 4)),
+        ((2, 8, 4), (4,)),
+        ((2, 8, 4), (8, 1)),
+        ((2, 8, 4), (1, 1)),
+        ((3, 2, 8, 4), (1, 4)),
+        ((3, 2, 8, 4), (3, 1, 4)),
+        ((3, 2, 8, 4), (3, 8, 1)),
+        ((2, 3, 2, 8, 4), (3, 8, 4)),
+        ((2, 3, 2, 8, 4), (2, 1, 1, 4)),
+        # As many points as one grid, its members' rows.
+        ((8, 2, 8, 4), (8, 1, 4)),
     ],
 )
 @pytest.mark.parametrize("per_member", [False, True], ids=["one_scale", "per_member"])
@@ -276,6 +295,15 @@ def test_add_to_component_adds_what_numpy_adds(
     expected = host.copy()
     expected[..., component, :, :] += scales[..., None, None] * profile
     np.testing.assert_allclose(field.get(), expected, rtol=ADD_RTOL)
+
+
+def test_add_to_component_refuses_a_profile_that_does_not_broadcast():
+    """Two grids for three members raise."""
+    backend = OpenCLBackend()
+    field = backend.from_numpy(np.zeros((3, 2, 8, 4), np.complex64))
+    profile = backend.from_numpy(np.ones((2, 8, 4), np.complex64))
+    with pytest.raises(ValueError, match="does not broadcast"):
+        backend.add_to_component(field, 1, 2, profile, np.asarray(1j, np.complex64))
 
 
 def test_add_to_component_uploads_nothing_for_one_scale(monkeypatch):
@@ -442,9 +470,9 @@ class TestIncrementKernels:
         step = (V1, V2, INCREMENT_PHYSICS[0], COUPLED_PHYSICS, placement, 2)
         fused = cla.to_device(self.queue, A)
         increment = cla.to_device(self.queue, B)
-        self.kernels._coupled_nonlinear(fused, *step, increment)
+        self.kernels._launch_coupled_nonlinear(fused, *step, increment)
         plain = cla.to_device(self.queue, A + B)
-        self.kernels._coupled_nonlinear(plain, *step)
+        self.kernels.coupled_nonlinear_step(plain, *step)
         np.testing.assert_array_equal(fused.get(), plain.get())
 
     @pytest.mark.parametrize("shape", INCREMENT_GRIDS)
@@ -582,15 +610,14 @@ def radial_run(simu, multiplier, fields):
 
 
 class HeldAtScratch:
-    """_field_scratch of a kernels object, noting if _increment_lock is held."""
+    """_field_scratch of a kernels object, noting if the launch lock is held."""
 
     def __init__(self, kernels):
-        self.kernels = kernels
         self.scratch = kernels._field_scratch
         self.held = []
 
     def __call__(self, A):
-        self.held.append(self.kernels._increment_lock.locked())
+        self.held.append(cl_kernels.LAUNCH_LOCK._is_owned())
         return self.scratch(A)
 
 
@@ -620,8 +647,8 @@ def test_the_radial_spectrum_is_one_of_the_recent_buffers():
         )
 
 
-def test_the_radial_spectrum_is_taken_under_the_increment_lock(monkeypatch):
-    """Every field's spectrum buffer is chosen with _increment_lock held."""
+def test_the_radial_spectrum_is_taken_under_the_lock(monkeypatch):
+    """Every field's spectrum buffer is chosen with the lock held."""
     multiplier, fields = radial_fields()
     simu = radial_solver("CL")
     kernels = simu._backend.kernels
@@ -629,3 +656,332 @@ def test_the_radial_spectrum_is_taken_under_the_increment_lock(monkeypatch):
     monkeypatch.setattr(kernels, "_field_scratch", spy)
     radial_run(simu, multiplier, fields)
     assert spy.held == [True] * len(fields)
+
+
+LOCK_GRID = 32
+LOCK_STEP = 1e-4  # m
+LOCK_NL_LENGTH = 1e-4  # m
+PASSES_GRID = 256  # the shortest the fused passes take
+
+
+def _record_launch(kernel, seen, original, *args, **kwargs):
+    """cl.Kernel.__call__ that also notes whether the launch lock is held."""
+    seen.append((kernel.function_name, cl_kernels.LAUNCH_LOCK._is_owned()))
+    return original(kernel, *args, **kwargs)
+
+
+def _record_transform(app, seen, name, original, *args):
+    """A VkFFTApp transform that also notes whether the launch lock is held."""
+    seen.append((name, cl_kernels.LAUNCH_LOCK._is_owned()))
+    return original(app, *args)
+
+
+def _record_upload(seen, original, values, device):
+    """_upload_scales that also notes whether the launch lock is held."""
+    seen.append(("upload", cl_kernels.LAUNCH_LOCK._is_owned()))
+    return original(values, device)
+
+
+def _split_step(size, **changes):
+    """Run one complex64 split step of an NLSE on a size x size grid."""
+    simu = NLSE(
+        alpha=20.0,
+        power=1.0,
+        window=4e-3,
+        n2=-1.6e-9,
+        V=None,
+        L=LOCK_STEP,
+        NX=size,
+        NY=size,
+        backend="CL",
+        **changes,
+    )
+    field = np.ones((size, size), np.complex64)
+    simu.out_field(field, LOCK_STEP, LOCK_STEP, verbose=False)
+
+
+def _record_launches(monkeypatch, backend):
+    """Return the list every launch, transform and upload is noted in from now on."""
+    seen = []
+    # The backend is shared: kernels and passes built before are dropped.
+    monkeypatch.setattr(backend, "_kernels", None)
+    launch = functools.partialmethod(_record_launch, seen, cl.Kernel.__call__)
+    monkeypatch.setattr(cl.Kernel, "__call__", launch)
+    for name in ("fft", "ifft"):
+        transform = functools.partialmethod(
+            _record_transform, seen, name, getattr(VkFFTApp, name)
+        )
+        monkeypatch.setattr(VkFFTApp, name, transform)
+    upload = functools.partial(_record_upload, seen, backend.kernels._upload_scales)
+    monkeypatch.setattr(backend.kernels, "_upload_scales", upload)
+    return seen
+
+
+def test_every_launch_holds_the_lock(monkeypatch):
+    """Kernels, array kernels, transforms and uploads all run with the lock held."""
+    backend = get_backend("CL")
+    seen = _record_launches(monkeypatch, backend)
+
+    simu = NLSE(
+        alpha=20.0,
+        power=1.0,
+        window=4e-3,
+        n2=-1.6e-9,
+        V=None,
+        L=LOCK_STEP,
+        NX=LOCK_GRID,
+        NY=LOCK_GRID,
+        backend="CL",
+    )
+    field = np.ones((LOCK_GRID, LOCK_GRID), np.complex64)
+    for method in (Method.SPLIT_STEP, Method.RK4):
+        simu.out_field(field, LOCK_STEP, LOCK_STEP, method=method, verbose=False)
+    _split_step(LOCK_GRID, nl_length=LOCK_NL_LENGTH)
+    if backend._fused_axis is not None:
+        stub_tuner(monkeypatch)
+        _split_step(PASSES_GRID)
+        assert any("pass" in name for name, _ in seen), "the passes did not serve"
+    plan = backend.build_fft(field.shape, (-2, -1), np.complex64)[0]
+    source, dest = backend.from_numpy(field), backend.from_numpy(field.copy())
+    plan.fft(source, source)
+    plan.ifft(source, source)
+    plan.ifft_unnorm(source, source)
+    plan.fft_oop(source, dest)
+    (source * source.conj()).real
+    backend.norm(source)
+    pair = backend.from_numpy(np.stack([field, field]))
+    backend.kernels.add_noise(pair, 2, np.ones(2, np.float32), 0, 0)
+    backend.add_to_component(pair, 1, 2, source, np.asarray(1j, np.complex64))
+    batch = backend.from_numpy(np.zeros((3, 2, *field.shape), np.complex64))
+    backend.add_to_component(batch, 1, 2, source, np.ones(3, np.complex64))
+
+    names = {name for name, _ in seen}
+    assert {"fft", "ifft", "upload", "add_noise", "add_to_component"} <= names
+    assert [name for name, held in seen if not held] == []
+    assert not cl_kernels.LAUNCH_LOCK._is_owned()
+
+
+def _record_hook(held, kernel, queue, global_size, local_size, *args, wait_for=None):
+    """A user's array-kernel hook that notes whether the launch lock is held."""
+    held.append(cl_kernels.LAUNCH_LOCK._is_owned())
+    return kernel(queue, global_size, local_size, *args, wait_for=wait_for)
+
+
+def test_a_hook_set_before_ours_runs_under_the_lock(monkeypatch):
+    """The array-kernel hook NLSE found at import is still called, lock held."""
+    held = []
+    hook = functools.partial(_record_hook, held)
+    monkeypatch.setattr(cl_kernels, "_ARRAY_KERNEL_HOOK", hook)
+    field = get_backend("CL").from_numpy(np.ones(4, np.complex64))
+    field * field
+    assert held == [True]
+
+
+class HoldCounter:
+    """A re-entrant lock counting the times it is taken from free; one thread only."""
+
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.depth = 0
+        self.holds = 0
+
+    def __enter__(self):
+        """Take the lock, counting a new hold where it was free."""
+        self.lock.acquire()
+        self.holds += self.depth == 0
+        self.depth += 1
+
+    def __exit__(self, *exc):
+        """Release one level."""
+        self.depth -= 1
+        self.lock.release()
+
+
+def _record_hold(counter, transfers, original, *args, **kwargs):
+    """A transfer that also notes the hold it runs in, 0 where in none."""
+    transfers.append(counter.holds if counter.depth else 0)
+    return original(*args, **kwargs)
+
+
+def _scratch_call(method, backend, value):
+    """Return a kernels method, bound to arguments that make it launch.
+
+    Args:
+        method (str): Name of the OpenCLKernels method.
+        backend (OpenCLBackend): The backend.
+        value (float): The held scales' value: a new one is uploaded again.
+
+    Returns:
+        functools.partial: The call.
+    """
+    kernels = backend.kernels
+    grid = (LOCK_GRID, LOCK_GRID)
+    pair = backend.from_numpy(np.ones((2, *grid), np.complex64))
+    field = backend.from_numpy(np.ones(grid, np.complex64))
+    zeros = backend.from_numpy(np.zeros(grid, np.complex64))
+    plan = backend.build_fft(grid, (-2, -1), np.complex64)[0]
+    pair_plan = backend.build_fft((2, *grid), (-2, -1), np.complex64)[0]
+    match method:
+        case "linear_increment_step":
+            args = (field, zeros, plan)
+        case "intensity_moments":
+            args = (pair, 2)
+        case "split_step_fused":
+            args = (field, zeros, None, *INCREMENT_PHYSICS, Splitting.LIE, plan)
+        case "split_step_coupled_fused":
+            physics = COUPLED_PHYSICS[:-1]
+            args = (pair, zeros, None, None, LOCK_STEP, *physics, Splitting.LIE)
+            args = (*args, pair_plan)
+        case "radial_multiply":
+            real = np.ones(grid, np.float32)
+            matrix, scale = backend.from_numpy(real), backend.from_numpy(real[0].copy())
+            multiplier = backend.from_numpy(np.ones(LOCK_GRID, np.complex64))
+            args = (field, multiplier, matrix, scale, False)
+        case "add_to_component":
+            batch = backend.from_numpy(np.zeros((3, 2, *grid), np.complex64))
+            scales = np.full(3, value, np.complex64)
+            args = (batch, 1, 2, field, scales)
+        case "add_noise":
+            args = (pair, 2, np.full(2, value, np.float32), 0, 0)
+    return functools.partial(getattr(kernels, method), *args)
+
+
+@pytest.mark.parametrize(
+    "method",
+    [
+        "linear_increment_step",
+        "intensity_moments",
+        "split_step_fused",
+        "split_step_coupled_fused",
+        "radial_multiply",
+        "add_to_component",
+        "add_noise",
+    ],
+)
+def test_a_scratch_buffer_is_filled_and_read_in_one_hold(monkeypatch, method):
+    """No other thread gets in between the launches that share a held buffer."""
+    backend = get_backend("CL")
+    # Built before counting: only the launches' holds are left.
+    _scratch_call(method, backend, 1.0)()
+    call = _scratch_call(method, backend, 2.0)
+    counter, transfers = HoldCounter(), []
+    for module in (cl_kernels, cl_fused_axis, cl_backend):
+        monkeypatch.setattr(module, "LAUNCH_LOCK", counter)
+    # The host transfers take no lock of their own, so the count alone misses
+    # them where there is one launch: the scales' upload, and the moments'
+    # saturation written and partials read back.
+    match method:
+        case "add_to_component" | "add_noise":
+            owner, name, expected = backend.kernels, "_upload_scales", [1]
+        case "intensity_moments":
+            owner, name, expected = cl_kernels.cl, "enqueue_copy", [1, 1]
+        case _:
+            owner, name, expected = backend.kernels, "_upload_scales", []
+    transfer = functools.partial(_record_hold, counter, transfers, getattr(owner, name))
+    monkeypatch.setattr(owner, name, transfer)
+    call()
+    assert counter.holds == 1
+    assert transfers == expected
+
+
+# Run in a child Python: a race here is a segfault, which would take pytest down.
+TWO_THREADS = """
+import functools
+import sys
+import threading
+
+import numpy as np
+from helpers import fixed_choice, spy_open_segment
+from NLSE import CNLSE, NLSE, Method, Splitting
+from NLSE.backends import pass_tuning
+from NLSE.backends.opencl import OpenCLBackend
+
+N, STEPS, STEP, ROUNDS, RTOL = 128, 100, 1e-4, 3, 1e-6
+case, dtype = sys.argv[1], np.dtype(sys.argv[2])
+method = Method.RK4 if case == "rk4" else Method.SPLIT_STEP
+splitting = Splitting.STRANG if case == "coupled" else Splitting.LIE
+nl_length = 1e-4 if case == "nonlocal" else 0
+
+
+opened = []
+
+if case == "passes":
+    N, STEPS = 256, 50
+    pass_tuning.choice = fixed_choice
+    OpenCLBackend.open_segment = functools.partialmethod(
+        spy_open_segment, serve=OpenCLBackend.open_segment, taken=opened
+    )
+
+
+def build(power):
+    kwargs = dict(alpha=20.0, power=power, window=4e-3, n2=-1.6e-9, V=None,
+                  L=STEPS * STEP, NX=N, NY=N, backend="CL",
+                  nl_length=nl_length)
+    if case == "coupled":
+        return CNLSE(n12=-1e-10, **kwargs)
+    return NLSE(**kwargs)
+
+
+def run(simu):
+    x = np.linspace(-1, 1, N)
+    beam = np.exp(-(x**2 + x[:, None] ** 2) * 8).astype(dtype)
+    field = np.stack([beam, beam]) if case == "coupled" else beam
+    return simu.out_field(field, STEPS * STEP, STEP, splitting=splitting,
+                          method=method, verbose=False)
+
+
+def run_into(results, i, simu, barrier):
+    barrier.wait()
+    results[i] = run(simu)
+
+
+solvers = [build(1.05), build(2.0)]
+alone = [run(simu) for simu in solvers]
+again = [run(simu) for simu in solvers]
+exact = all(np.array_equal(a, b) for a, b in zip(alone, again))
+for _ in range(ROUNDS):
+    results = [None, None]
+    barrier = threading.Barrier(2)
+    threads = [
+        threading.Thread(target=run_into, args=(results, i, simu, barrier))
+        for i, simu in enumerate(solvers)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    for got, expected in zip(results, alone):
+        assert got is not None, "a thread raised"
+        tol = 0 if exact else RTOL * np.abs(expected).max()
+        error = np.abs(got - expected).max()
+        assert error <= tol, f"off by {error} (tolerance {tol})"
+if case == "passes":
+    assert opened and all(opened), f"the passes did not serve: {opened}"
+"""
+
+
+@pytest.mark.untraced
+@pytest.mark.parametrize(
+    ("case", "dtype"),
+    [
+        ("split", "complex64"),
+        ("rk4", "complex64"),
+        ("coupled", "complex64"),
+        ("nonlocal", "complex64"),
+        ("passes", "complex64"),
+        ("rk4", "complex128"),
+    ],
+)
+def test_two_threads_share_one_backend(case, dtype):
+    """Two solvers on one CL backend, run at once, give what each gives alone."""
+    if case == "passes" and get_backend("CL")._fused_axis is None:
+        pytest.skip("this device has no fused passes")
+    if dtype == "complex128" and not OpenCLBackend().supports_double_precision():
+        pytest.skip("the device has no double precision")
+    child = subprocess.run(
+        [sys.executable, "-c", TWO_THREADS, case, dtype],
+        capture_output=True,
+        text=True,
+        cwd=Path(helpers.__file__).parent,  # where the child finds helpers too
+    )
+    assert child.returncode == 0, child.stderr[-2000:]

@@ -10,13 +10,13 @@ import threading
 from collections import OrderedDict
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
 import pyopencl as cl
 from pyopencl import array as cla
 
-from ..backends.backend import INCREMENT_WEIGHT, Splitting
+from ..backends.backend import INCREMENT_WEIGHT, Splitting, multiplier_of
 from . import moments, templating
 from .batching import (
     check_device_map,
@@ -85,6 +85,12 @@ INCREMENT_DTYPE = np.dtype(np.complex64)
 # dropped first: a run steps one shape, and a second solver sharing the backend
 # from another thread steps without allocating (256 MiB a buffer at 2048² x8).
 INCREMENT_BUFFERS = 2
+# Held by every launch (arguments set, then enqueued) and across launches sharing
+# a scratch buffer. Not covered: PyOpenCL's reductions and take/put launch their
+# own kernels directly, so a callback using them from two threads takes it itself.
+LAUNCH_LOCK = threading.RLock()
+# The array kernels' hook set before this import, or None: run under LAUNCH_LOCK.
+_ARRAY_KERNEL_HOOK = cla.ARRAY_KERNEL_EXEC_HOOK
 
 
 def _check_double_support(context):
@@ -136,11 +142,13 @@ def _load_kernel_template():
     return templating.mode_defines() + template_path.read_text()
 
 
-def _get_kernel_source(dtype):
+def _get_kernel_source(dtype, double_factors=False):
     """Generate OpenCL C kernel source for a field's width.
 
     Args:
         dtype (npt.DTypeLike): Complex type of the field: complex64 or complex128.
+        double_factors (bool): Whether increment_grid's factors are double2,
+            which the device has to support.
 
     Returns:
         str: String containing all kernel source code
@@ -155,7 +163,10 @@ def _get_kernel_source(dtype):
     twins = templating.expand_increment_blocks(grids, KERNEL_DECL, "__global ")
     template = templating.expand_v_blocks(twins, KERNEL_DECL, "__global ", v_start=True)
     source = templating.fill_types(template, dtype, "OpenCL")
-    if np.dtype(dtype) == np.complex128:
+    source = source.replace(
+        "{{FACTOR2_TYPE}}", "double2" if double_factors else "float2"
+    )
+    if double_factors or np.dtype(dtype) == np.complex128:
         return FP64_PRAGMA + source
     return source
 
@@ -176,7 +187,7 @@ def _compile_kernels(context, dtype):
 
     """
     # Compile with aggressive optimizations
-    source = _get_kernel_source(dtype)
+    source = _get_kernel_source(dtype, _check_double_support(context))
     build_options = [
         # No unsafe math (so no -cl-fast-relaxed-math): reassociation rounded a kernel
         # and its no-V twin differently on POCL. No -cl-finite-math-only: Isat defaults
@@ -225,6 +236,94 @@ def _compile_shared(context, dtype, render):
     return cl.Program(context, source).build()
 
 
+class ProfileStrides(NamedTuple):
+    """How add_to_component reads a broadcast profile."""
+
+    nx: int  # of the grid
+    block: int  # points from a member's block to the next's, 0 for a shared grid
+    row: int
+    col: int
+    blocks: np.ndarray | None  # each member's block, where not the member itself
+
+
+def _profile_strides(own: tuple, extent: tuple, grid_rank: int) -> ProfileStrides:
+    """Return how to read a profile of shape own as broadcast to extent.
+
+    Args:
+        own (tuple): The profile's shape, which broadcasts to extent.
+        extent (tuple): ``(*batch, *grid)``.
+        grid_rank (int): Number of grid axes.
+
+    Returns:
+        ProfileStrides: The kernel's arguments.
+
+    Raises:
+        ValueError: If the profile's rows are neither one nor the grid's.
+    """
+    own = (1,) * (len(extent) - len(own)) + own
+    batch, grid = extent[:-grid_rank], extent[-grid_rank:]
+    own_batch, own_grid = own[:-grid_rank], own[-grid_rank:]
+    nx, own_nx = grid[-1], own_grid[-1]
+    own_rows = math.prod(own_grid[:-1])
+    if own_rows not in (1, math.prod(grid[:-1])):
+        raise ValueError(f"profile of shape {own} has part of the rows of {grid}")
+    whole = own_grid == grid
+    members = math.prod(own_batch)
+    blocks = None
+    if members != 1 and own_batch != batch:
+        index = np.arange(members, dtype=np.int32).reshape(own_batch)
+        blocks = np.ascontiguousarray(np.broadcast_to(index, batch))
+    return ProfileStrides(
+        nx=nx,
+        block=math.prod(own_grid) if members > 1 else 0,
+        row=nx if whole else (own_nx if own_rows > 1 else 0),
+        col=1 if whole or own_nx > 1 else 0,
+        blocks=blocks,
+    )
+
+
+class LockedKernel:
+    """A ``cl.Kernel`` whose launch holds ``LAUNCH_LOCK``.
+
+    A launch sets the kernel's arguments, then enqueues it, and clSetKernelArg
+    is not thread-safe on one cl_kernel object.
+    """
+
+    __slots__ = ("_kernel",)
+
+    def __init__(self, kernel):
+        """Wrap a kernel.
+
+        Args:
+            kernel (cl.Kernel): The kernel, its argument types set.
+        """
+        self._kernel = kernel
+
+    def __call__(self, *args, **kwargs):
+        """Launch as ``cl.Kernel.__call__`` does, and return its event."""
+        with LAUNCH_LOCK:
+            return self._kernel(*args, **kwargs)
+
+    def get_work_group_info(self, what, device):
+        """Return ``cl.Kernel.get_work_group_info``'s answer."""
+        return self._kernel.get_work_group_info(what, device)
+
+
+def _launch_array_kernel(kernel, queue, global_size, local_size, *args, wait_for=None):
+    """Launch one of PyOpenCL's array kernels as it would, one thread at a time."""
+    with LAUNCH_LOCK:
+        if _ARRAY_KERNEL_HOOK is None:
+            return kernel(queue, global_size, local_size, *args, wait_for=wait_for)
+        else:
+            return _ARRAY_KERNEL_HOOK(
+                kernel, queue, global_size, local_size, *args, wait_for=wait_for
+            )
+
+
+# PyOpenCL caches its array kernels per context.
+cla.ARRAY_KERNEL_EXEC_HOOK = _launch_array_kernel
+
+
 def _typed_kernel(program, name, dtypes):
     """Return a kernel that takes its scalar arguments with these types.
 
@@ -238,7 +337,7 @@ def _typed_kernel(program, name, dtypes):
             otherwise, from ``templating.kernel_arg_dtypes``.
 
     Returns:
-        cl.Kernel: The kernel, its argument types set.
+        LockedKernel: The kernel, its argument types set.
     """
     kernel = cl.Kernel(program, name)
     if len(dtypes) != kernel.num_args:
@@ -247,7 +346,7 @@ def _typed_kernel(program, name, dtypes):
             f"parses to {len(dtypes)}"
         )
     kernel.set_scalar_arg_dtypes(dtypes)
-    return kernel
+    return LockedKernel(kernel)
 
 
 class OpenCLKernels:
@@ -269,6 +368,10 @@ class OpenCLKernels:
 
         # Check and cache double precision support
         self._double_supported = _check_double_support(context)
+        # What increment_grid takes its factors in (FACTOR2_TYPE, kernels.cl).
+        self.factor_dtype = np.dtype(
+            np.complex128 if self._double_supported else np.complex64
+        )
 
         # Kernel objects, by field dtype (the only cache of kernels.cl's program)
         self._kernels = {}
@@ -280,11 +383,8 @@ class OpenCLKernels:
         self._drive_scales = {}
         # intensity_moments' kernel and group size, by field dtype
         self._moment_kernels = {}
-        # Its saturations and partials, by members and dtype, and the lock
-        # that keeps one call's launch and read together: solvers share a
-        # backend, and so its kernels and this scratch, across threads too.
+        # Its saturations and partials, by members and dtype
         self._moment_buffers = {}
-        self._moment_lock = threading.Lock()
         # chi_medium's and chi_noise_scales' kernels and group sizes, by
         # field dtype then kernel name: one program builds both
         self._chi_kernels = {}
@@ -292,10 +392,8 @@ class OpenCLKernels:
         self._radial_kernels = {}
         # The field-sized buffers of the increment and the radial spectrum, by
         # shape and dtype, the least recently used first (INCREMENT_BUFFERS of
-        # them), and the lock that keeps one step's launches on one together
-        # (_field_scratch).
+        # them; _field_scratch).
         self._increments: OrderedDict = OrderedDict()
-        self._increment_lock = threading.Lock()
 
     def _get_kernels(self, dtype):
         """Get compiled kernels for given dtype, compiling if needed.
@@ -314,20 +412,22 @@ class OpenCLKernels:
         """
         dtype = np.dtype(dtype)
         if dtype not in self._kernels:
-            self._require_width(dtype)
-            program = _compile_kernels(self.context, dtype)
+            with LAUNCH_LOCK:
+                if dtype not in self._kernels:
+                    self._require_width(dtype)
+                    program = _compile_kernels(self.context, dtype)
 
-            # Cache kernel objects to avoid repeated retrieval. The key is the
-            # kernel's own name, so a V-reading kernel is reached as <name> with
-            # no potential, <name>_v with a real one and <name>_cv with a
-            # complex one -- see _v_kernel.
-            dtypes = templating.kernel_arg_dtypes(
-                _get_kernel_source(dtype), KERNEL_DECL
-            )
-            self._kernels[dtype] = {
-                name: _typed_kernel(program, name, types)
-                for name, types in dtypes.items()
-            }
+                    # Cache kernel objects to avoid repeated retrieval. The key is the
+                    # kernel's own name, so a V-reading kernel is reached as <name> with
+                    # no potential, <name>_v with a real one and <name>_cv with a
+                    # complex one -- see _v_kernel.
+                    dtypes = templating.kernel_arg_dtypes(
+                        _get_kernel_source(dtype), KERNEL_DECL
+                    )
+                    self._kernels[dtype] = {
+                        name: _typed_kernel(program, name, types)
+                        for name, types in dtypes.items()
+                    }
 
         return self._kernels[dtype]
 
@@ -421,7 +521,7 @@ class OpenCLKernels:
             V (cla.Array or None): The potential.
 
         Returns:
-            cl.Kernel: The no-V, real-V or complex-V twin.
+            LockedKernel: The no-V, real-V or complex-V twin.
         """
         if V is None:
             return kernels[base]
@@ -561,7 +661,7 @@ class OpenCLKernels:
                 f"{A.dtype} and {increment.dtype}"
             )
         else:
-            with self._increment_lock:
+            with LAUNCH_LOCK:
                 stepped = self._increment_of(A, increment, plan, unnorm_ifft)
                 self.rk4_accumulate(A, INCREMENT_WEIGHT, stepped)
             return A
@@ -570,7 +670,7 @@ class OpenCLKernels:
         """Return the buffer of A's shape and dtype, kept while recently used.
 
         One buffer per shape and dtype among the ``INCREMENT_BUFFERS`` most
-        recently asked for; hold ``_increment_lock`` until the launch that
+        recently asked for; hold ``LAUNCH_LOCK`` until the launch that
         reads it is queued. A dropped buffer is freed once the launches queued
         on it are done (clReleaseMemObject).
 
@@ -745,6 +845,7 @@ class OpenCLKernels:
         g12: float,
         Isat1: float,
         Isat2: float,
+        alpha2: float,
     ) -> cla.Array:
         """Fused coupled nonlinear propagation (with potential).
 
@@ -753,18 +854,19 @@ class OpenCLKernels:
             A_sq_1 (cla.Array): Intensity of component 1
             A_sq_2 (cla.Array): Intensity of component 2
             dz (float): Propagation step
-            alpha (float): Loss coefficient
+            alpha (float): Loss coefficient (component 1)
             V (cla.Array): Potential array
             g11 (float): Self-interaction strength
             g12 (float): Cross-interaction strength
             Isat1 (float): Saturation intensity (component 1)
             Isat2 (float): Saturation intensity (component 2)
+            alpha2 (float): Loss coefficient (component 2)
 
         Returns:
             cla.Array: The modified field array A1.
         """
         kernels = self._get_kernels(A1.dtype)
-        params = (dz, alpha, g11, g12, Isat1, Isat2)
+        params = (dz, alpha, g11, g12, Isat1, Isat2, alpha2)
         for offset, gs, ls, (*values, V_m) in self._launches(A1, params, V):
             self._v_kernel(kernels, "nl_prop_c", V)(
                 self.queue,
@@ -790,6 +892,7 @@ class OpenCLKernels:
         g12: float,
         Isat1: float,
         Isat2: float,
+        alpha2: float,
     ) -> cla.Array:
         """Fused coupled nonlinear propagation (without potential).
 
@@ -798,17 +901,18 @@ class OpenCLKernels:
             A_sq_1 (cla.Array): Intensity of component 1
             A_sq_2 (cla.Array): Intensity of component 2
             dz (float): Propagation step
-            alpha (float): Loss coefficient
+            alpha (float): Loss coefficient (component 1)
             g11 (float): Self-interaction strength
             g12 (float): Cross-interaction strength
             Isat1 (float): Saturation intensity (component 1)
             Isat2 (float): Saturation intensity (component 2)
+            alpha2 (float): Loss coefficient (component 2)
 
         Returns:
             cla.Array: The modified field array A1.
         """
         kernels = self._get_kernels(A1.dtype)
-        params = (dz, alpha, g11, g12, Isat1, Isat2)
+        params = (dz, alpha, g11, g12, Isat1, Isat2, alpha2)
         for offset, gs, ls, values in self._launches(A1, params):
             kernels["nl_prop_c"](
                 self.queue,
@@ -866,18 +970,20 @@ class OpenCLKernels:
         self._grid_launch("nl_prop", A.dtype, A.shape, (A, A_sq), (dz,), medium, None)
         return A
 
-    def grid_nl_prop_c(self, A1, A_sq_1, A_sq_2, dz, alpha, V, g11, g12, Isat1, Isat2):
+    def grid_nl_prop_c(
+        self, A1, A_sq_1, A_sq_2, dz, alpha, V, g11, g12, Isat1, Isat2, alpha2
+    ):
         """``nl_prop_c`` with every medium term a grid."""
-        medium = (alpha, g11, g12, Isat1, Isat2)
+        medium = (alpha, g11, g12, Isat1, Isat2, alpha2)
         buffers = (A1, A_sq_1, A_sq_2)
         self._grid_launch("nl_prop_c", A1.dtype, A1.shape, buffers, (dz,), medium, V)
         return A1
 
     def grid_nl_prop_without_V_c(
-        self, A1, A_sq_1, A_sq_2, dz, alpha, g11, g12, Isat1, Isat2
+        self, A1, A_sq_1, A_sq_2, dz, alpha, g11, g12, Isat1, Isat2, alpha2
     ):
         """``nl_prop_without_V_c`` with every medium term a grid."""
-        medium = (alpha, g11, g12, Isat1, Isat2)
+        medium = (alpha, g11, g12, Isat1, Isat2, alpha2)
         buffers = (A1, A_sq_1, A_sq_2)
         self._grid_launch("nl_prop_c", A1.dtype, A1.shape, buffers, (dz,), medium, None)
         return A1
@@ -953,7 +1059,7 @@ class OpenCLKernels:
         size = moments.member_size(A, members)
         real = np.dtype(A.dtype).type(0).real.dtype
         inverse_host = (1 / moments.member_isat(isat, members)).astype(real)
-        with self._moment_lock:
+        with LAUNCH_LOCK:
             inverse, partials = self._moment_scratch(members, real)
             cl.enqueue_copy(self.queue, inverse, inverse_host)
             kernel(
@@ -982,17 +1088,23 @@ class OpenCLKernels:
             dtype (np.dtype): Complex type of the field.
 
         Returns:
-            tuple: The ``cl.Kernel``, and the items of a group.
+            tuple: The ``LockedKernel``, and the items of a group.
         """
         dtype = np.dtype(dtype)
         if dtype not in self._moment_kernels:
-            self._require_width(dtype)
-            program = _compile_shared(self.context, dtype, templating.moments_source)
-            kernel = _typed_kernel(program, "intensity_moments", MOMENTS_ARG_DTYPES)
-            limit = kernel.get_work_group_info(
-                cl.kernel_work_group_info.WORK_GROUP_SIZE, self.queue.device
-            )
-            self._moment_kernels[dtype] = (kernel, moments.group_size(limit))
+            with LAUNCH_LOCK:
+                if dtype not in self._moment_kernels:
+                    self._require_width(dtype)
+                    program = _compile_shared(
+                        self.context, dtype, templating.moments_source
+                    )
+                    kernel = _typed_kernel(
+                        program, "intensity_moments", MOMENTS_ARG_DTYPES
+                    )
+                    limit = kernel.get_work_group_info(
+                        cl.kernel_work_group_info.WORK_GROUP_SIZE, self.queue.device
+                    )
+                    self._moment_kernels[dtype] = (kernel, moments.group_size(limit))
         return self._moment_kernels[dtype]
 
     def _moment_scratch(self, members, real):
@@ -1024,19 +1136,23 @@ class OpenCLKernels:
             dtype (np.dtype): Complex type of the field.
 
         Returns:
-            tuple: The ``cl.Kernel``, and the items of a group: ``RADIAL_GROUP``
+            tuple: The ``LockedKernel``, and the items of a group: ``RADIAL_GROUP``
                 or the largest power of two the kernel may run on this device.
         """
         dtype = np.dtype(dtype)
         if dtype not in self._radial_kernels:
-            self._require_width(dtype)
-            program = _compile_shared(self.context, dtype, templating.radial_source)
-            kernel = _typed_kernel(program, "radial_product", RADIAL_ARG_DTYPES)
-            limit = kernel.get_work_group_info(
-                cl.kernel_work_group_info.WORK_GROUP_SIZE, self.queue.device
-            )
-            group = min(templating.RADIAL_GROUP, moments.group_size(limit))
-            self._radial_kernels[dtype] = (kernel, group)
+            with LAUNCH_LOCK:
+                if dtype not in self._radial_kernels:
+                    self._require_width(dtype)
+                    program = _compile_shared(
+                        self.context, dtype, templating.radial_source
+                    )
+                    kernel = _typed_kernel(program, "radial_product", RADIAL_ARG_DTYPES)
+                    limit = kernel.get_work_group_info(
+                        cl.kernel_work_group_info.WORK_GROUP_SIZE, self.queue.device
+                    )
+                    group = min(templating.RADIAL_GROUP, moments.group_size(limit))
+                    self._radial_kernels[dtype] = (kernel, group)
         return self._radial_kernels[dtype]
 
     def radial_multiply(self, A, multiplier, matrix, scale, increment):
@@ -1059,7 +1175,7 @@ class OpenCLKernels:
         nodes = A.shape[-1]
         rows = A.size // nodes
         back = templating.RADIAL_BACK_ADD if increment else templating.RADIAL_BACK
-        with self._increment_lock:
+        with LAUNCH_LOCK:
             spectrum = self._field_scratch(A)
             for out, field, stage in (
                 (spectrum, A, templating.RADIAL_FORWARD),
@@ -1139,23 +1255,27 @@ class OpenCLKernels:
             name (str): ``"chi_medium"`` or ``"chi_noise_scales"``.
 
         Returns:
-            tuple: The ``cl.Kernel``, and the items of a group: ``moments.GROUP``
+            tuple: The ``LockedKernel``, and the items of a group: ``moments.GROUP``
                 or the largest power of two the kernel may run on this device.
         """
         dtype = np.dtype(dtype)
         if dtype not in self._chi_kernels:
-            self._require_width(dtype)
-            program = _compile_shared(self.context, dtype, templating.chi_source)
-            real = dtype.type(0).real.dtype.type
-            kernels = {}
-            for kernel_name, args in CHI_KERNEL_ARGS.items():
-                types = [real if arg == "real" else arg for arg in args]
-                kernel = _typed_kernel(program, kernel_name, types)
-                limit = kernel.get_work_group_info(
-                    cl.kernel_work_group_info.WORK_GROUP_SIZE, self.queue.device
-                )
-                kernels[kernel_name] = (kernel, moments.group_size(limit))
-            self._chi_kernels[dtype] = kernels
+            with LAUNCH_LOCK:
+                if dtype not in self._chi_kernels:
+                    self._require_width(dtype)
+                    program = _compile_shared(
+                        self.context, dtype, templating.chi_source
+                    )
+                    real = dtype.type(0).real.dtype.type
+                    kernels = {}
+                    for kernel_name, args in CHI_KERNEL_ARGS.items():
+                        types = [real if arg == "real" else arg for arg in args]
+                        kernel = _typed_kernel(program, kernel_name, types)
+                        limit = kernel.get_work_group_info(
+                            cl.kernel_work_group_info.WORK_GROUP_SIZE, self.queue.device
+                        )
+                        kernels[kernel_name] = (kernel, moments.group_size(limit))
+                    self._chi_kernels[dtype] = kernels
         return self._chi_kernels[dtype][name]
 
     def chi_noise_scales(self, A, table, below, offset, step, scales):
@@ -1309,6 +1429,58 @@ class OpenCLKernels:
             )
         return A
 
+    def increment_grid(
+        self,
+        grids: cla.Array,
+        plane: int,
+        rows: cla.Array,
+        columns: cla.Array,
+        offsets: cla.Array,
+    ) -> None:
+        """Write ``(rows + offsets) * columns`` into one plane of the grids.
+
+        Args:
+            grids (cla.Array): The planes, a whole array.
+            plane (int): Which one is written.
+            rows (cla.Array): Raveled, one value per point of the grid's first axis.
+            columns (cla.Array): Raveled, over the grid's other axes.
+            offsets (cla.Array): As columns.
+        """
+        self._get_kernels(grids.dtype)["increment_grid"](
+            self.queue,
+            (1, rows.size, columns.size),
+            None,
+            grids.data,
+            rows.data,
+            columns.data,
+            offsets.data,
+            global_offset=(plane, 0, 0),
+        )
+
+    def scaled_field(self, A: cla.Array, factors: np.ndarray) -> cla.Array:
+        """Return each grid of A times its own factor, in one launch.
+
+        Args:
+            A (cla.Array): Row-major field, ``(*lead, *grid)``.
+            factors (np.ndarray): 1D, of A's real width, one factor per grid.
+
+        Returns:
+            cla.Array: The scaled field, a new array of A's shape.
+        """
+        out = cla.empty(self.queue, A.shape, A.dtype)
+        # An empty batch has nothing to launch over.
+        if A.size:
+            sent = cla.to_device(self.queue, np.ascontiguousarray(factors))
+            self._get_kernels(A.dtype)["scaled_field"](
+                self.queue,
+                (A.size // factors.size, factors.size),
+                None,
+                out.data,
+                A.data,
+                sent.data,
+            )
+        return out
+
     def rabi_coupling(
         self, A1: cla.Array, A2: cla.Array, dz: float, omega: float
     ) -> tuple[cla.Array, cla.Array]:
@@ -1424,17 +1596,17 @@ class OpenCLKernels:
             A (cla.Array): Contiguous coupled field, of shape (..., 2, *grid).
             component (int): Component to add to, 0 or 1.
             grid_rank (int): Number of grid axes.
-            profile (cla.Array): Contiguous: one grid shared by every member, or
-                one per member. Another dtype is cast to A's, as numpy's
-                ``A += profile`` casts.
+            profile (cla.Array): Contiguous, of any shape that broadcasts to
+                ``(*batch, *grid)``, on the device. Another dtype is cast to A's,
+                as numpy's ``A += profile`` casts.
             scales (np.ndarray): On the host: 0-d for one value, else one per
                 member, of shape ``A.shape[:-1 - grid_rank]``. One value is a
                 launch argument; a set per member is uploaded when it differs
                 from the last one added (held_scales), without blocking.
 
         Raises:
-            ValueError: If A or profile is not contiguous, or profile is neither
-                one grid nor one per member.
+            ValueError: If A or profile is not contiguous, or profile does not
+                broadcast to ``(*batch, *grid)``.
         """
         size = math.prod(A.shape[-grid_rank:])
         points = A.size // 2
@@ -1442,33 +1614,51 @@ class OpenCLKernels:
             raise ValueError("add_to_component takes contiguous arrays")
         # A device profile of the user's may be real, or of the other width.
         profile = profile if profile.dtype == A.dtype else profile.astype(A.dtype)
-        if profile.size not in (size, points):
+        batch = tuple(A.shape[: A.ndim - 1 - grid_rank])
+        extent = (*batch, *A.shape[-grid_rank:])
+        try:
+            spread = np.broadcast_shapes(profile.shape, extent)
+        except ValueError:  # numpy's message names neither profile nor field
+            spread = None
+        if spread != extent:
             raise ValueError(
-                f"profile of shape {profile.shape} is neither one grid nor one "
-                f"per member of a field of shape {A.shape}"
+                f"profile of shape {profile.shape} does not broadcast to {extent}"
             )
-        if np.ndim(scales) == 0:
-            # One value: launch arguments, and the profile stands in, unread.
-            one, members = complex(scales), profile
-        else:
-            # Flat, one per member: the kernel reads its member's.
-            batch = tuple(A.shape[: A.ndim - 1 - grid_rank])
-            values = np.broadcast_to(scales, batch).astype(A.dtype).reshape(-1)
-            one = 0j
-            members = held_scales(self._drive_scales, values, self._upload_scales)
-        self._get_kernels(A.dtype)["add_to_component"](
-            self.queue,
-            (points,),
-            self._local_size(points),
-            A.data,
-            profile.data,
-            members.data,
-            *self._cast_params(A.dtype, one.real, one.imag),
-            np.int32(size),
-            np.int32(component),
-            np.int32(profile.size == size),
-            np.int32(members is not profile),
-        )
+        strides = _profile_strides(profile.shape, extent, grid_rank)
+        blocks = None
+        if strides.blocks is not None:
+            # Copied at creation: nothing to wait for on the queue.
+            flags = cl.mem_flags.READ_ONLY | cl.mem_flags.COPY_HOST_PTR
+            blocks = cl.Buffer(self.context, flags, hostbuf=strides.blocks)
+        # Held scales are refilled in place: nothing may come before their launch
+        with LAUNCH_LOCK:
+            if np.ndim(scales) == 0:
+                # One value: launch arguments, and the profile stands in, unread.
+                one, members = complex(scales), profile
+            else:
+                # Flat, one per member: the kernel reads its member's.
+                values = np.broadcast_to(scales, batch).astype(A.dtype).reshape(-1)
+                one = 0j
+                members = held_scales(self._drive_scales, values, self._upload_scales)
+            self._get_kernels(A.dtype)["add_to_component"](
+                self.queue,
+                (points,),
+                self._local_size(points),
+                A.data,
+                profile.data,
+                members.data,
+                # Unindexed, the profile stands in, unread.
+                profile.data if blocks is None else blocks,
+                *self._cast_params(A.dtype, one.real, one.imag),
+                np.int32(size),
+                np.int32(component),
+                np.int32(strides.nx),
+                np.int32(strides.block),
+                np.int32(strides.row),
+                np.int32(strides.col),
+                np.int32(blocks is not None),
+                np.int32(members is not profile),
+            )
 
     def add_noise(
         self, A: cla.Array, grid_rank: int, scales: np.ndarray, seed: int, draw: int
@@ -1499,43 +1689,45 @@ class OpenCLKernels:
         else:
             # Not A.real.dtype: a cla.Array's real part is a kernel and a new array.
             width = np.finfo(A.dtype).dtype
-            if isinstance(scales, cla.Array):
-                check_device_map(
-                    scales.shape,
-                    scales.dtype,
-                    scales.flags.c_contiguous,
-                    A.shape,
-                    width,
+            # Held scales are refilled in place: nothing may come before their launch
+            with LAUNCH_LOCK:
+                if isinstance(scales, cla.Array):
+                    check_device_map(
+                        scales.shape,
+                        scales.dtype,
+                        scales.flags.c_contiguous,
+                        A.shape,
+                        width,
+                    )
+                    device, size = scales, 1
+                else:
+                    device, size = uploaded_scales(
+                        scales,
+                        A.shape,
+                        grid_rank,
+                        width,
+                        self._noise_scales,
+                        self._upload_scales,
+                    )
+                dtype = np.dtype(A.dtype)
+                if dtype not in self._noise_kernels:
+                    self._require_width(dtype)
+                    program = _compile_noise(self.context, dtype)
+                    self._noise_kernels[dtype] = _typed_kernel(
+                        program, "add_noise", NOISE_ARG_DTYPES
+                    )
+                pairs = noise_pairs(A.size)
+                self._noise_kernels[dtype](
+                    self.queue,
+                    (pairs,),
+                    self._local_size(pairs),
+                    A.data,
+                    device.data,
+                    A.size,
+                    size,
+                    seed,
+                    draw,
                 )
-                device, size = scales, 1
-            else:
-                device, size = uploaded_scales(
-                    scales,
-                    A.shape,
-                    grid_rank,
-                    width,
-                    self._noise_scales,
-                    self._upload_scales,
-                )
-            dtype = np.dtype(A.dtype)
-            if dtype not in self._noise_kernels:
-                self._require_width(dtype)
-                program = _compile_noise(self.context, dtype)
-                self._noise_kernels[dtype] = _typed_kernel(
-                    program, "add_noise", NOISE_ARG_DTYPES
-                )
-            pairs = noise_pairs(A.size)
-            self._noise_kernels[dtype](
-                self.queue,
-                (pairs,),
-                self._local_size(pairs),
-                A.data,
-                device.data,
-                A.size,
-                size,
-                seed,
-                draw,
-            )
 
     def _upload_scales(self, values, device):
         """Put a kernel's scales on the device, without blocking the queue.
@@ -1969,7 +2161,7 @@ class OpenCLKernels:
 
         Args:
             A (cla.Array): Complex field array (modified in-place).
-            propagator (cla.Array): Pre-computed propagator, ``P - 1`` at
+            propagator (StepPropagator or cla.Array): ``P - 1`` at
                 complex64 and P at complex128 (pre-divided by N_fft when
                 unnorm_ifft is True).
             V_scaled (cla.Array or None): Pre-scaled potential (V * k/2), or None.
@@ -1987,13 +2179,14 @@ class OpenCLKernels:
         Returns:
             cla.Array: The propagated field A.
         """
+        propagator = multiplier_of(propagator)
         # Strang: NL half-step before the linear step
         if splitting is Splitting.STRANG:
             self._nonlinear_step(A, V_scaled, dz, alpha, g, Isat)
 
         # complex64: propagator is P - 1, and the nonlinear step adds its increment.
         if A.dtype == INCREMENT_DTYPE:
-            with self._increment_lock:
+            with LAUNCH_LOCK:
                 stepped = self._increment_of(A, propagator, plan, unnorm_ifft)
                 self.increment_nl_prop(A, stepped, V_scaled, dz, alpha, g, Isat)
             return A
@@ -2266,15 +2459,15 @@ class OpenCLKernels:
 
         # Strang: Rabi and NL half-steps before the linear step
         if splitting is Splitting.STRANG:
-            self._coupled_nonlinear(
+            self.coupled_nonlinear_step(
                 A, V1_scaled, V2_scaled, dz, physics, opening, plan.grid_rank
             )
 
         # complex64: propagator is P - 1, and the nonlinear step adds its increment.
         if A.dtype == INCREMENT_DTYPE:
-            with self._increment_lock:
+            with LAUNCH_LOCK:
                 stepped = self._increment_of(A, propagator, plan, unnorm_ifft)
-                self._coupled_nonlinear(
+                self._launch_coupled_nonlinear(
                     A,
                     V1_scaled,
                     V2_scaled,
@@ -2289,13 +2482,30 @@ class OpenCLKernels:
         # Linear step: FFT → propagator multiply → IFFT (on full 2*N_sq)
         self.linear_step(A, propagator, plan, unnorm_ifft)
 
-        self._coupled_nonlinear(
+        self.coupled_nonlinear_step(
             A, V1_scaled, V2_scaled, dz, physics, closing, plan.grid_rank
         )
         return A
 
-    def _coupled_nonlinear(
-        self, A, V1, V2, dz, physics, placement, grid_rank, increment=None
+    def coupled_nonlinear_step(self, A, V1, V2, dz, physics, placement, grid_rank):
+        """Launch the coupled nonlinear step and its Rabi rotation, once per member.
+
+        Args:
+            A (cla.Array): Interleaved field, modified in place.
+            V1 (cla.Array or None): Pre-scaled potential, component 1.
+            V2 (cla.Array or None): Pre-scaled potential, component 2.
+            dz (float): Nonlinear step size.
+            physics (tuple): alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2 and
+                the half Rabi coupling (None for none), each a scalar or per member.
+            placement (RabiPlacement): Where the rotation goes in the pass.
+            grid_rank (int): The number of grid axes, the last of A's.
+        """
+        self._launch_coupled_nonlinear(
+            A, V1, V2, dz, physics, placement, grid_rank, None
+        )
+
+    def _launch_coupled_nonlinear(
+        self, A, V1, V2, dz, physics, placement, grid_rank, increment
     ):
         """Launch the coupled nonlinear step and its Rabi rotation, once per member.
 

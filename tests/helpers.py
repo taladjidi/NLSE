@@ -2,6 +2,7 @@
 
 import contextlib
 import ctypes
+import functools
 
 import numpy as np
 import pytest
@@ -17,7 +18,8 @@ from NLSE import (
     NLSE_radial,
     Splitting,
 )
-from NLSE.backends import get_backend, list_available_backends
+from NLSE.backends import get_backend, list_available_backends, pass_tuning
+from NLSE.kernels.fused_axis import GRID_AXES, PassShape
 from NLSE.solvers.parameter import GridAttribute
 from scipy.constants import atomic_mass, c, epsilon_0
 
@@ -31,6 +33,8 @@ AVAILABLE_BACKENDS = list_available_backends()
 # plane, M3 Max), 3e-12 in tests/solvers/test_callbacks.py; 0 on CPU, CL and the
 # radial line's Hankel program. About three times the most.
 METAL_LAUNCH_ATOL = 4e-9
+# Of the cavity's dispersion, given to the exciton by the curved DDGPEs, unitless.
+EXCITON_SHARE = 0.5
 
 
 # Convergence order of each splitting and of RK4: the slope
@@ -44,6 +48,33 @@ INJECTED_PASS = "injected by nlse_metal_fail_next_passes"
 # MLX's error for a failed command buffer (its CommandEncoder::commit's completed
 # handler), as the tests' stand-in for it raises it.
 MLX_FAILURE = "[METAL] Command buffer execution failed: injected."
+# Points a thread the stood-for fused-axis tuner runs with: any gives the same field.
+TUNER_SLOTS = 8
+
+
+def fixed_choice(
+    kind, device, *, step=pass_tuning.Step.PASSES, slots=TUNER_SLOTS, tile=1
+):
+    """Stand for the tuner: these passes serve in this shape, wherever they can."""
+    if step not in pass_tuning.families(kind):
+        return pass_tuning.LIBRARY
+    column = None
+    if kind.axes == GRID_AXES:
+        column = PassShape(kind.shape[-2], slots, tile, pad_shift=0)
+    line = PassShape(kind.shape[-1], slots, kind.stepped.lines, pad_shift=0)
+    return pass_tuning.Choice(step, line, column)
+
+
+def stub_tuner(monkeypatch):
+    """Stand for the fused-axis passes' tuner, CUPY's and CL's: nothing is measured."""
+    monkeypatch.setattr(pass_tuning, "choice", fixed_choice)
+
+
+def spy_open_segment(backend, seg, *, serve, taken):
+    """Open the segment in the passes, noting whether they took it."""
+    stepper = serve(backend, seg)
+    taken.append(stepper is not None)
+    return stepper
 
 
 class Ahead:
@@ -56,7 +87,7 @@ class Ahead:
     def __call__(self, simu, A, z, i):
         self.seen.append((z, i))
 
-    def steps_ahead(self, simu, z):
+    def steps_ahead(self, simu, z, i):
         return self.steps
 
 
@@ -439,6 +470,12 @@ def gaussian(shape, waists=(WAIST, WAIST2), window=WINDOW, dtype=PRECISION_COMPL
     return np.stack([np.exp(-r2 / w**2) for w in waists[:2]]).astype(dtype)
 
 
+def elliptic_profile(XX, YY, centre, waists):
+    """Return an elliptic Gaussian amplitude, peak 1, at centre (x, y), m."""
+    (x0, y0), (wx, wy) = centre, waists
+    return np.exp(-(((XX - x0) / wx) ** 2) - ((YY - y0) / wy) ** 2)
+
+
 def field_shape(simu):
     """Return the shape of one field of this solver: components, then grid.
 
@@ -486,3 +523,39 @@ def skip_without_double(backend, dtype):
     """
     if dtype == np.complex128 and not get_backend(backend).supports_double_precision():
         pytest.skip(f"{backend} has no double precision")
+
+
+class CurvedExciton(DDGPE):
+    """A DDGPE whose exciton disperses too: its propagator is not flat."""
+
+    def _branches(self):
+        """Return DDGPE's branches, the exciton's curved."""
+        return curve_exciton(super()._branches())
+
+
+def curve_exciton(operator):
+    """Return the operator with a share of the cavity's added to the exciton's."""
+    curved = operator.copy()
+    curved[..., 0, :, :] += EXCITON_SHARE * curved[..., 1, :, :]
+    return curved
+
+
+class CurvedOnGrid(DDGPE):
+    """A DDGPE whose exciton disperses on the grid's operator alone."""
+
+    def _operator_on_grid(self):
+        """Return DDGPE's operator, the exciton's curved."""
+        return curve_exciton(super()._operator_on_grid())
+
+
+def curved_rk4(own):
+    """Return ``own()``, a _compute_propagator_rk4, the exciton's curved."""
+    return curve_exciton(own())
+
+
+def set_curved_rk4(simu):
+    """Return simu with a curved _compute_propagator_rk4 set on the instance."""
+    simu._compute_propagator_rk4 = functools.partial(
+        curved_rk4, simu._compute_propagator_rk4
+    )
+    return simu

@@ -102,6 +102,10 @@ _NATIVE_NL_V = _bind_widths(
 _NATIVE_PROPAGATOR = _bind_widths(
     "nlse_cpu_apply_propagator", _POINTER, _POINTER, _SIZE
 )
+# grid, rows, columns, offsets, n_rows, n_columns
+_NATIVE_INCREMENT_GRID = _bind(
+    "nlse_cpu_increment_grid_c64", *(_POINTER,) * 4, _SIZE, _SIZE
+)
 # field, scratch, multiplier, count, period, forward and inverse plans
 _NATIVE_INCREMENT = _bind(
     "nlse_cpu_linear_increment_c64", *(_POINTER,) * 3, _SIZE, _SIZE, *(_POINTER,) * 2
@@ -109,7 +113,7 @@ _NATIVE_INCREMENT = _bind(
 _NATIVE_NL_GIVEN = _bind_widths(
     "nlse_cpu_nl_prop", _POINTER, _POINTER, _POINTER, _INT, _SIZE, *_STEP_SCALARS
 )
-_COUPLED_SCALARS = (_DOUBLE,) * 6  # dz, alpha, g11, g12, Isat1, Isat2
+_COUPLED_SCALARS = (_DOUBLE,) * 7  # dz, alpha, g11, g12, Isat1, Isat2, alpha2
 _NATIVE_NL_COUPLED = _bind_widths(
     "nlse_cpu_nl_prop_c",
     _POINTER,
@@ -154,9 +158,9 @@ _NATIVE_RHS = _bind_widths(
 )
 # A grid medium's step and slope (nlse_cpu.h): the field, k and field for the
 # slope, sq1, sq2, potential, complex, count, dz for the step, then alpha, g11,
-# g12, Isat1 and Isat2, one value per element each.
+# g12, Isat1 and Isat2, and alpha2 for the step, one value per element each.
 _NATIVE_GRID_NL = _bind_widths(
-    "nlse_cpu_grid_nl_prop", *(_POINTER,) * 4, _INT, _SIZE, _DOUBLE, *(_POINTER,) * 5
+    "nlse_cpu_grid_nl_prop", *(_POINTER,) * 4, _INT, _SIZE, _DOUBLE, *(_POINTER,) * 6
 )
 _NATIVE_GRID_RHS = _bind_widths(
     "nlse_cpu_grid_rk4_nl_rhs", *(_POINTER,) * 5, _INT, _SIZE, *(_POINTER,) * 5
@@ -697,6 +701,7 @@ def _nl_prop_c(
     g12: float,
     Isat1: float,
     Isat2: float,
+    alpha2: float,
 ) -> np.ndarray:
     """Apply coupled real space terms with potential.
 
@@ -712,7 +717,8 @@ def _nl_prop_c(
         g11 (float): Intra-component interactions
         g12 (float): Inter-component interactions
         Isat1 (float): Saturation parameter of first component
-        Isat2 (float): Saturation parameter of second component.
+        Isat2 (float): Saturation parameter of second component
+        alpha2 (float): Losses of the second component.
 
     Returns:
         np.ndarray: A1, stepped.
@@ -735,6 +741,7 @@ def _nl_prop_c(
         g12,
         Isat1,
         Isat2,
+        alpha2,
     )
     _check(status, name)
     return A1
@@ -750,6 +757,7 @@ def _nl_prop_without_V_c(
     g12: float,
     Isat1: float,
     Isat2: float,
+    alpha2: float,
 ) -> np.ndarray:
     """Apply coupled real space terms without potential.
 
@@ -764,7 +772,8 @@ def _nl_prop_without_V_c(
         g11 (float): Intra-component interactions
         g12 (float): Inter-component interactions
         Isat1 (float): Saturation parameter of first component
-        Isat2 (float): Saturation parameter of second component.
+        Isat2 (float): Saturation parameter of second component
+        alpha2 (float): Losses of the second component.
 
     Returns:
         np.ndarray: A1, stepped.
@@ -786,6 +795,7 @@ def _nl_prop_without_V_c(
         g12,
         Isat1,
         Isat2,
+        alpha2,
     )
     _check(status, name)
     return A1
@@ -808,7 +818,8 @@ def _grid_step(
     """Step A in place over a grid medium: every grid_nl_prop form.
 
     A_sq_2 is the other component's intensity, None for one; ``medium`` is
-    (alpha, g11, g12, Isat1, Isat2), g12 and Isat2 None for one component.
+    (alpha, g11, g12, Isat1, Isat2, alpha2), g12, Isat2 and alpha2 None for one
+    component.
     """
     kernel = _native_kernel(_NATIVE_GRID_NL, name, A)
     sq = [
@@ -869,25 +880,27 @@ def _grid_slope(
 def _grid_nl_prop(A, A_sq, dz, alpha, V, g, Isat):
     """``nl_prop`` with alpha, g and Isat grids of A's shape (or broadcasting)."""
     return _grid_step(
-        "grid_nl_prop", A, A_sq, None, V, dz, (alpha, g, None, Isat, None)
+        "grid_nl_prop", A, A_sq, None, V, dz, (alpha, g, None, Isat, None, None)
     )
 
 
 def _grid_nl_prop_without_V(A, A_sq, dz, alpha, g, Isat):
     """``nl_prop_without_V`` with alpha, g and Isat grids."""
-    medium = (alpha, g, None, Isat, None)
+    medium = (alpha, g, None, Isat, None, None)
     return _grid_step("grid_nl_prop_without_V", A, A_sq, None, None, dz, medium)
 
 
-def _grid_nl_prop_c(A1, A_sq_1, A_sq_2, dz, alpha, V, g11, g12, Isat1, Isat2):
+def _grid_nl_prop_c(A1, A_sq_1, A_sq_2, dz, alpha, V, g11, g12, Isat1, Isat2, alpha2):
     """``nl_prop_c`` with every medium term a grid."""
-    medium = (alpha, g11, g12, Isat1, Isat2)
+    medium = (alpha, g11, g12, Isat1, Isat2, alpha2)
     return _grid_step("grid_nl_prop_c", A1, A_sq_1, A_sq_2, V, dz, medium)
 
 
-def _grid_nl_prop_without_V_c(A1, A_sq_1, A_sq_2, dz, alpha, g11, g12, Isat1, Isat2):
+def _grid_nl_prop_without_V_c(
+    A1, A_sq_1, A_sq_2, dz, alpha, g11, g12, Isat1, Isat2, alpha2
+):
     """``nl_prop_without_V_c`` with every medium term a grid."""
-    medium = (alpha, g11, g12, Isat1, Isat2)
+    medium = (alpha, g11, g12, Isat1, Isat2, alpha2)
     return _grid_step("grid_nl_prop_without_V_c", A1, A_sq_1, A_sq_2, None, dz, medium)
 
 
@@ -1765,6 +1778,46 @@ def apply_propagator(A: np.ndarray, propagator: np.ndarray) -> np.ndarray:
     return _apply_propagator(A, propagator)
 
 
+def increment_grid(
+    grids: np.ndarray,
+    plane: int,
+    rows: np.ndarray,
+    columns: np.ndarray,
+    offsets: np.ndarray,
+) -> None:
+    """Write ``(rows + offsets) * columns`` into one plane of the grids.
+
+    Args:
+        grids (np.ndarray): The complex64 planes, C-contiguous.
+        plane (int): Which one is written.
+        rows (np.ndarray): complex128, one value per point of the grid's first axis.
+        columns (np.ndarray): complex128, over the grid's other axes.
+        offsets (np.ndarray): As columns.
+    """
+    name = "increment_grid"
+    grid = grids[plane]
+    factors = (rows, columns, offsets)
+    # The kernel checks no shapes, widths or strides: it reads past the end.
+    if grid.shape != (rows.size, *columns.shape) or offsets.shape != columns.shape:
+        raise ValueError(
+            f"{name}: a {grid.shape} grid does not come from factors of shapes "
+            f"{[factor.shape for factor in factors]}"
+        )
+    if grid.dtype != np.complex64 or any(f.dtype != np.complex128 for f in factors):
+        raise ValueError(f"{name}: a complex64 grid from complex128 factors only")
+    if not all(array.flags.c_contiguous for array in (grid, *factors)):
+        raise ValueError(f"{name}: the grid and its factors have to be C-contiguous")
+    _check(
+        _NATIVE_INCREMENT_GRID(
+            grid.ctypes.data,
+            *(factor.ctypes.data for factor in factors),
+            rows.size,
+            columns.size,
+        ),
+        name,
+    )
+
+
 def _takes_blocked_step(A, shape, V_scaled, scalars) -> bool:
     """Whether the blocked step can take this call, all of it as given.
 
@@ -2008,8 +2061,8 @@ def _increment_in_place(field: np.ndarray, multiplier: np.ndarray, plan) -> None
 
 nl_prop = _broadcast_batch(2, 3, 5, 6)(_nl_prop)
 nl_prop_without_V = _broadcast_batch(2, 3, 4, 5)(_nl_prop_without_V)
-nl_prop_c = _broadcast_batch(3, 4, 6, 7, 8, 9)(_nl_prop_c)
-nl_prop_without_V_c = _broadcast_batch(3, 4, 5, 6, 7, 8)(_nl_prop_without_V_c)
+nl_prop_c = _broadcast_batch(3, 4, 6, 7, 8, 9, 10)(_nl_prop_c)
+nl_prop_without_V_c = _broadcast_batch(3, 4, 5, 6, 7, 8, 9)(_nl_prop_without_V_c)
 square_mod_nl_prop = _broadcast_batch(1, 2, 3, 4)(_square_mod_nl_prop)
 square_mod_nl_prop_v = _broadcast_batch(2, 3, 4, 5)(_square_mod_nl_prop_v)
 rk4_nl_rhs = _broadcast_batch(3, 4, 5)(_rk4_nl_rhs)

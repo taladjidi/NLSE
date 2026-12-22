@@ -776,6 +776,35 @@ def test_coupled_batch_matches_individual_runs(backend_name, method, cls, grid):
 
 @pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
 @pytest.mark.parametrize("cls,grid", COUPLED, ids=COUPLED_IDS)
+def test_a_two_axis_coupled_batch_matches_individual_runs(backend_name, cls, grid):
+    """A (2, 3) batch with n2 along its first axis must equal each n2's run."""
+    n2s = N2_VALUES[:2]
+    batch = (len(n2s), 3)
+    field = coupled_field(make_coupled(cls, backend_name, n2s[0]), cls)
+
+    expected = [
+        propagate(make_coupled(cls, backend_name, n2), field, Method.SPLIT_STEP)
+        for n2 in n2s
+    ]
+
+    batched = make_coupled(cls, backend_name, n2s.reshape((2, 1, 1, *(1,) * len(grid))))
+    stacked = np.broadcast_to(field, (*batch, 2, *grid)).copy()
+    got = propagate(batched, stacked, Method.SPLIT_STEP)
+
+    assert got.shape == (*batch, 2, *grid)
+    for i, j in np.ndindex(batch):
+        scale = float(np.max(np.abs(expected[i])))
+        np.testing.assert_allclose(
+            got[i, j],
+            expected[i],
+            rtol=2e-5,
+            atol=2e-5 * scale,
+            err_msg=f"{backend_name}/{cls.__name__}: member {(i, j)} differs",
+        )
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+@pytest.mark.parametrize("cls,grid", COUPLED, ids=COUPLED_IDS)
 def test_a_coupled_batch_still_loses_light(backend_name, cls, grid):
     """A batched coupled run must apply the real-space step, not skip it.
 

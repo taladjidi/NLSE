@@ -12,7 +12,7 @@ import warnings
 
 import numpy as np
 import pytest
-from helpers import as_numpy
+from helpers import as_numpy, elliptic_profile
 from NLSE import CNLSE, DDGPE, NLSE, CNLSE_1d, NonlocalChi
 from NLSE.backends import get_backend
 from NLSE.callbacks import GPU_METHODS, JAX_METHOD, NATIVE_METHOD
@@ -80,6 +80,22 @@ DDGPE_PARAMS = {
     "NX": N,
     "NY": N,
 }
+
+
+# _set_chi against chi_maps on the transposed intensities: elliptic beams off
+# centre, a wall at CELL_RADIUS; (NX, NY, window in m, undersampling), square,
+# not, and square undersampled, which keeps the turn.
+TURNED_GRIDS = [
+    (32, 32, (WINDOW, WINDOW), 1),
+    (32, 16, (WINDOW, WINDOW / 2), 1),
+    (32, 32, (WINDOW, WINDOW), 2),
+]
+ELLIPSE_CENTRES = ((0.3e-3, -0.2e-3), (-0.4e-3, 0.1e-3))  # m, fluid and defect
+ELLIPSE_WAISTS = ((0.8e-3, 0.3e-3), (0.3e-3, 0.6e-3))  # m
+DARK_AMPLITUDE = 1e-7  # 1, a field's scale: its power 1e-14, under DARK_SHARE
+# complex128, over chi's own V; complex64, over max|chi - chi(0)|.
+TURNED_RTOL = 1e-10
+TURNED_SINGLE_ATOL = 1e-6
 
 
 @pytest.fixture(scope="module")
@@ -661,3 +677,48 @@ def test_one_lit_line_solves_the_slab(table, medium, monkeypatch, backend):
         calls = len(recorder.methods)
         adapter._set_chi_maps(simu, simu._on_backend(field))
         assert len(recorder.methods) == calls + 1, f"line {dim_line} dark, other lit"
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+@pytest.mark.parametrize("nx, ny, window, undersampling", TURNED_GRIDS)
+def test_v_and_v2_are_chi_maps_of_the_transposed_intensities(
+    table, nx, ny, window, undersampling, dtype
+):
+    """V, V2 are chi_maps(I1.T, I2.T) turned back, less Re chi(0); dark, chi(0)'s."""
+    simu = solver(table, NX=nx, NY=ny, window=window)
+    medium = medium_on(simu, table, cell_radius=CELL_RADIUS)
+    adapter = NonlocalChi(medium, SLAB_LENGTH, undersampling=undersampling)
+    field = np.stack(
+        [
+            amplitude(peak) * elliptic_profile(simu.XX, simu.YY, centre, waists)
+            for peak, centre, waists in zip(
+                (FLUID_INTENSITY, DEFECT_INTENSITY), ELLIPSE_CENTRES, ELLIPSE_WAISTS
+            )
+        ]
+    ).astype(dtype)
+    run(simu, adapter, field, STEP)
+    adapter._method, adapter._states = None, [None]  # the CPU solve, cold
+    adapter._set_chi(simu, field)
+    intensity = INTENSITY_PER_E_SQ * np.abs(field.astype(np.complex128)) ** 2
+    maps = nonlocal_chi.chi_maps(
+        medium,
+        intensity[0].T,
+        intensity[1].T,
+        method=adapter._cpu_method,
+        undersampling=undersampling,
+    )[0]
+    inside = np.hypot(simu.XX, simu.YY) < CELL_RADIUS
+    for V, line in zip((simu.V, simu.V2), LINES):
+        zero = medium.chi_zero[line]
+        want = np.where(inside, np.asarray(maps[line]).T - zero.real, -zero.real)
+        assert V.dtype == dtype
+        if dtype == np.complex128:
+            np.testing.assert_allclose(V, want, rtol=TURNED_RTOL)
+        else:
+            atol = TURNED_SINGLE_ATOL * np.abs(want + zero.real - zero)[inside].max()
+            np.testing.assert_allclose(V, want.astype(dtype), rtol=0, atol=atol)
+    adapter._set_chi(simu, DARK_AMPLITUDE * field)
+    for V, line in zip((simu.V, simu.V2), LINES):
+        zero = medium.chi_zero[line]
+        dark = np.where(inside, zero - zero.real, -zero.real)
+        np.testing.assert_allclose(V, dark, rtol=1e-6)

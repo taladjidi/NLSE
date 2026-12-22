@@ -27,16 +27,18 @@ Linux 7.3.7 (Fedora 44, x86_64), Python 3.12.16, driver 620.70.10, 8 CPU
 threads; numpy 2.5.5, scipy 1.18.1, cupy-cuda13x 14.2.0, pyopencl 2026.1.5.
 Ceilings, the same at every grid: memory 208 GB/s (GPU), 31 GB/s (CPU); FP32
 FMA 8.19 TFLOP/s (GPU), 0.52 TFLOP/s (CPU); sin+cos+exp 85.7 G/s (GPU),
-1.6 G/s (CPU). Shares are Lie's.
+1.6 G/s (CPU). Shares are Lie's. CL's rows are one run of 2026-12-22, on its
+fused-axis passes (memory 208 GB/s, FP32 FMA 8.16 TFLOP/s, sin+cos+exp
+85.1 G/s); its RK4 is of 2026-12-08.
 
 | backend | grid | path | B/pt | Lie | Strang | memory | flops | sin+cos+exp | dispatch |
 |---|---|---|---|---|---|---|---|---|---|
 | CUPY | 1024² | fused | 40 | 0.260 ms | 0.259 ms | 78% | 11% | 5% | 5% |
 | CUPY | 2048² | fused | 40 | 1.065 ms | 1.058 ms | 76% | 12% | 5% | 1% |
 | CUPY | 4096² | fused | 40 | 5.492 ms | 5.587 ms | 59% | 10% | 4% | 0% |
-| CL | 1024² | separate | 112 | 0.628 ms | 0.630 ms | 90% | 4% | 2% | 10% |
-| CL | 2048² | separate | 112 | 3.541 ms | 3.533 ms | 64% | 3% | 1% | 2% |
-| CL | 4096² | separate | 112 | 19.314 ms | 19.157 ms | 47% | 3% | 1% | 0% |
+| CL | 1024² | fused | 40 | 0.260 ms | 0.260 ms | 78% | 11% | 5% | 26% |
+| CL | 2048² | fused | 40 | 1.039 ms | 1.039 ms | 78% | 12% | 5% | 6% |
+| CL | 4096² | fused | 40 | 5.351 ms | 5.363 ms | 60% | 10% | 4% | 1% |
 | CPU | 1024² | blocked | 56 | 4.005 ms | 4.039 ms | 48% | 11% | 17% | 1% |
 | CPU | 2048² | blocked | 56 | 16.059 ms | 16.087 ms | 47% | 12% | 17% | 0% |
 | CPU | 4096² | blocked | 56 | 66.830 ms | 73.523 ms | 46% | 13% | 16% | 0% |
@@ -57,18 +59,20 @@ run. Classic RK4 (`method=Method.RK4`), in the same run, separate passes,
 median of 5 runs after a discarded first, each started with the load average
 under 3; 16 CPU threads, pyopencl 2026.1.2, mlx 0.32.0
 ([optimization log](optimization-log.md#what-the-machine-allows)). Not run
-again since. Ceilings: memory 353–403 GB/s (GPU), 231–246 GB/s (CPU); FP32 FMA
-8.55–9.54 TFLOP/s (GPU), 1.43–1.52 TFLOP/s (CPU); sin+cos+exp 73.9–77.0 G/s
-(GPU), 6.1–7.0 G/s (CPU).
+again since, but for CL: the fused-axis passes of 2026-12-22, median of 5
+interleaved rounds under a load of 14 to 19, its memory share against the
+ceilings of 2026-12-04, the others from one roofline run that day. Ceilings: memory 353–403 GB/s
+(GPU), 231–246 GB/s (CPU); FP32 FMA 8.55–9.54 TFLOP/s (GPU), 1.43–1.52 TFLOP/s
+(CPU); sin+cos+exp 73.9–77.0 G/s (GPU), 6.1–7.0 G/s (CPU).
 
 | backend | grid | path | B/pt | step | range | memory | flops | sin+cos+exp | dispatch |
 |---|---|---|---|---|---|---|---|---|---|
 | MLX | 1024² | convolution | 80 | 0.148 ms | 0.131–0.185 | 159% | 16% | 9% | 22% |
 | MLX | 2048² | convolution | 80 | 0.786 ms | 0.716–0.857 | 106% | 14% | 7% | 3% |
 | MLX | 4096² | convolution | 80 | 4.230 ms | 3.754–4.389 | 79% | 11% | 5% | 1% |
-| CL | 1024² | separate | 112 | 0.198 ms | 0.185–0.209 | 166% | 14% | 7% | 19% |
-| CL | 2048² | separate | 112 | 1.266 ms | 1.152–1.445 | 105% | 8% | 4% | 3% |
-| CL | 4096² | separate | 112 | 6.412 ms | 6.232–6.752 | 83% | 7% | 3% | 1% |
+| CL | 1024² | fused | 40 | 0.141 ms | 0.141–0.142 | 83% | 17% | 9% | 24% |
+| CL | 2048² | fused | 40 | 0.593 ms | 0.589–0.594 | 80% | 18% | 9% | 6% |
+| CL | 4096² | fused | 40 | 2.832 ms | 2.830–2.833 | 67% | 16% | 7% | 1% |
 | CPU | 1024² | blocked | 56 | 0.687 ms | 0.616–0.740 | 36% | 22% | 22% | 6% |
 | CPU | 2048² | blocked | 56 | 3.315 ms | 3.252–3.983 | 29% | 20% | 18% | 1% |
 | CPU | 4096² | blocked | 56 | 14.801 ms | 14.160–16.331 | 28% | 21% | 18% | 0% |
@@ -107,12 +111,12 @@ its path, complex64, the increment's read included (`step_cost` in
 
 | path | where | B a point | flops a byte |
 |---|---|---|---|
-| separate | each stage its own pass: CL, and any backend off the paths below | 112 | 1.96–2.32 |
+| separate | each stage its own pass: CL on VkFFT, and any backend off the paths below | 112 | 1.96–2.32 |
 | native | the Metal step | 104 | 2.12–2.50 |
 | convolution | the Metal step convolving a lone plane | 80 | 2.75–3.25 |
 | accumulated | CUPY's cuFFT step without callbacks | 128 | 1.72–2.03 |
 | callbacks | CUPY's cuFFT step with store callbacks | 72 | 3.06–3.61 |
-| fused | CUPY's fused-axis passes | 40 | 5.50–6.50 |
+| fused | CUPY's and CL's fused-axis passes | 40 | 5.50–6.50 |
 | blocked | the CPU's three-pass blocked step | 56 | 3.93–4.64 |
 | mixed | the CPU's step in the mixed domain, grids of powers of two | 32 | 6.88–8.13 |
 
@@ -125,13 +129,13 @@ The GPUs can do 39 (RTX 3050: 8.19 TFLOP/s over 208 GB/s) and 21–27 (M3 Max:
 8.55–9.54 TFLOP/s over 353–403 GB/s) flops a byte they move, more than any of
 these paths asks, so memory bandwidth is the ceiling CUPY, CL and MLX meet
 first. On the RTX 3050, CUPY is at 78%, 76% and 59% of it at 1024², 2048² and
-4096², and CL at 90%, 64% and 47%: the larger grids move more than the
-compulsory bytes or wait on something else. On the M3 Max, MLX and CL read
-above 100% at 1024² and 2048²: the ceiling is a rate measured on 128 MiB
-arrays, and these steps beat it, so bandwidth as the probe measures it is not
-what limits them. At 4096² they are at 79% and 83%. Going faster there means
-moving fewer bytes. A 64² step took 25.7 us (MLX) and 37.2 us (CL) on the M3
-Max on 2026-12-03, before the increment
+4096², and CL at 78%, 78% and 60%: at 4096² they move more than the
+compulsory bytes or wait on something else. On the M3 Max, MLX reads above
+100% at 1024² and 2048²: the ceiling is a rate measured on 128 MiB arrays, and
+these steps beat it, so bandwidth as the probe measures it is not what limits
+them. At 4096² it is at 79%, and CL is at 83%, 80% and 67%. Going faster there
+means moving fewer bytes. A 64² step took 25.7 us (MLX) and 37.2 us (CL) on
+the M3 Max on 2026-12-03, before the increment
 ([optimization log](optimization-log.md#what-the-machine-allows)): a floor the
 host pays while the GPU works, not a cost inside the larger steps.
 
@@ -177,6 +181,10 @@ passes a further 1.67, 1.59 and 1.71 times.
   2048² with that cache empty (3 processes each, 19.75-19.83 and 20.55-20.61 s),
   against 0.35-0.36 and 0.67-0.95 s with it filled (2 each); with the tuning cache
   empty too, the first run on the machine, 52.2 and 53.7 s (1 each).
+- The first CL run on a grid measures the fused-axis passes against VkFFT's
+  step: 9 to 20 s on the RTX 3050 with the driver's build cache empty, 1 to 7 s
+  on the M3 Max (2026-12-22,
+  [optimization log](optimization-log.md#fused-axis-passes-on-opencl-2026-12-22)).
 
 ## FFTW against scipy.fft
 

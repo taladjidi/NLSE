@@ -105,10 +105,8 @@ component's own parameter: `n2` and `n22`, `alpha` and `alpha2`, `Isat` and
 ## What a batch costs
 
 The transforms are planned over the whole batched shape, so each runs as one
-call on every backend. The nonlinear step differs. On CPU, OpenCL and CUPY it
-is one call for the batch while the members share their parameters, and one
-call or launch per member once a batched parameter differs between them or
-one potential grid is shared by all; a coupled solver on OpenCL or CUPY
-launches once per member in any batch. MLX hands the batched parameters to
-its kernels as arrays, one launch for the batch. Memory is the limit: every
+call on every backend. How the
+nonlinear step is launched depends on the path ([Backends](../backends.md)): one
+call for the batch where its members share their parameters or the passes read a
+row of them each, else one a member. Memory is the limit: every
 member of the batch holds its own field.

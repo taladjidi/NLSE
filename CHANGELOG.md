@@ -4,14 +4,62 @@
 
 ### Added
 
-- **A callback may skip steps.** An optional `steps_ahead(simu, z)` says how
-  many steps pass before it acts next, and the run may take them in one launch
-  ([Callbacks](docs/callbacks.md#skipping-steps-steps_ahead)).
+- **A callback may skip steps.** An optional `steps_ahead(simu, z, i, *args)`
+  says how many steps pass before it acts next, and the run may take them in one
+  launch ([Callbacks](docs/callbacks.md#skipping-steps-steps_ahead)). `sample`
+  and `norm` have it: a run that saves every 100 steps calls back once in 100.
 
 ### Changed
 
+- **A lossy coupled run converges at its splitting's order.** `CNLSE`,
+  `CNLSE_1d` and `DDGPE` solve their real-space step instead of freezing both
+  intensities through it, which made Strang and Yoshida first order: 64 steps
+  over 1 cm at alpha = 20 and 7 1/m go from 4.1e-3 to 1.0e-5 under Strang and
+  from 2.7e-2 to 2.2e-8 under Yoshida. **Results of lossy coupled runs change**,
+  towards the exact ones ([Loss and the order of a
+  splitting](docs/numerical_methods.md#loss-and-the-order-of-a-splitting)).
+  libnlse_cpu ABI 23.
+- **A coupled Strang run without a callback, a Rabi coupling or a complex
+  potential merges its touching half steps**, as the scalar solvers do: same results to round-off. @@K2@@
 - **`NLSE_radial` on MLX steps in libnlse_metal** where that is faster (2048
   nodes, one row: 0.120 to 0.070 ms a Lie step, M3 Max). libnlse_metal ABI 22.
+- **CUPY and OpenCL choose their steps with one tuner**: CUPY now races the
+  fused-axis passes against cuFFT's step on grids and coupled pairs too.
+  `cuda_tuning.json` and `cl_tuning.json` move to version 6, so each grid is
+  measured again once.
+- **A new step size costs a fraction of what it did.** The propagator is
+  multiplied out on the device from one factor per axis, not exponentiated
+  over the whole grid on the host: at 2048², `complex64`, 56.7 to 0.32 ms on
+  MLX and 59.5 to 9.2 on the CPU (M3 Max), 166 to 1.04 ms on CUPY and 163 to
+  18.9 on OpenCL (RTX 3050). An `adapt_delta_z` run gains it at every change.
+  A new solver takes 21 ms less at 2048². libnlse_cpu ABI 20.
+- **A split step on a fine grid may be up to 2.5 times longer.** The stability
+  limit comes from its closed form: 2.5 rad a step for the linear phase at the
+  grid's shortest wave plus the interaction's at the field's peak, instead of
+  1 rad for the first alone; runs with gain or a drive keep 1. A run whose step
+  that limit sets takes fewer steps, and its result moves by its step error (on
+  vortices after 40 nonlinear lengths 1e-4 becomes 3.6e-4 under Lie, 7.8e-6
+  becomes 4.1e-5 under Strang); pass `delta_z` to keep the old step. The
+  threshold of 1.3 to 1.6 rad that 4.1.0 quotes does not reproduce.
+- **A short `out_field` call costs less around its steps**: one step at 2048²,
+  `complex64`, 16.5 to 3.3 ms on MLX, 25.2 to 7.7 on OpenCL, 22 to 8.6 on the
+  CPU (M3 Max). The field is normalized on the backend in one pass, so a
+  `complex64` result may differ from 6.0.1's by 1.5e-7 of its peak.
+- **`NonlocalChi` does a fifth to a third of the host work around a two-beam
+  solve**: 125 to 21-36 ms a slab at 2048² (MLX, M3 Max).
+- **`import NLSE` takes 0.20 s instead of 0.46** (M3 Max): pyplot loads at the
+  first plot, most of SciPy at its first use. A script that relied on it to
+  import `matplotlib.pyplot` or `matplotlib.style` has to import them itself.
+- **OpenCL steps in fused-axis passes on a GPU**, as CUPY does: a complex64
+  Lie, Strang or Yoshida step of a line or a grid of 256 to 4096 points per
+  axis runs in one or two passes from real space to real space instead of
+  VkFFT's separate transforms (2.5, 3.3 and 3.4 times faster at 1024², 2048²
+  and 4096² on an RTX 3050, 1.5, 2.2 and 2.3 on an M3 Max). One source serves
+  both (`kernels/shared_source/fused_axis.h`, in place of
+  `cuda_source/fused_axis.cu`); CUPY's step takes the time it did. The first
+  run on a grid measures the passes against VkFFT's step and keeps the faster
+  in `cl_tuning.json` (`docs/optimization-log.md`, "Fused-axis passes on
+  OpenCL").
 - **The CPU split step of a grid of powers of two moves 32 bytes a point
   instead of 56.** `libnlse_cpu` (ABI 21) holds the field transformed along x
   between the steps of a run and transforms it with its own kernels; FFTW and
@@ -24,7 +72,7 @@
   value a field (`libnlse_cpu` ABI 22). @@C2@@ (`docs/optimization-log.md`,
   "RK4 in the mixed domain on the CPU"). Such a run holds four more fields.
 - **`NLSE_1d` and `CNLSE_1d` on the CPU take each line through a whole run on one
-  thread**, on a power of two points from 64, split step (`libnlse_cpu` ABI 23).
+  thread**, on a power of two points from 64, split step (`libnlse_cpu` ABI 24).
   @@Y1@@ (`docs/optimization-log.md`, "A line stays in its core").
 - **The phase-front page's scan runs its points side by side on Metal**
   (`SCAN_THREADS = 4`; serial on CPU, where four attempts oversubscribe
@@ -44,13 +92,24 @@
 
 ### Fixed
 
+- **`nl_length` set by a callback applies from the next step on every backend**:
+  MLX and the fused passes of CUPY and OpenCL kept the run's first one.
+- **The step limit counts the Rabi coupling.** With `omega` three times the
+  grid's fastest dispersion rate `CNLSE` was unstable at its own default step.
+  `DDGPE` counts it too: its default step goes from 0.176 to 0.070 ps at a
+  detuning of 5.11 and a coupling of 7.75 /ps. A run with a negative `delta_z`
+  counts its loss as gain.
+- **A linear operator given as one row or one column is broadcast over the
+  grid**: it raised on the CPU, and gave a field 22 to 32 % off on OpenCL and
+  2 % off on MLX.
 - **A failed Metal command buffer raises `NLSE.backends.DeviceError`** (not a
   `RuntimeError`) instead of returning a wrong field.
 - **The solved lossy step adds its change too**, on every backend, so a lossy
   `complex64` field no longer drifts from that rounding.
 - **A process forked while a thread steps an `NLSE_radial` on the CPU can step
   in the child.** The matrix product held a lock across its passes, which the
-  child inherited locked; each calling thread now has its own scratch.
+  child inherited locked; each calling thread now has its own scratch, kept
+  until it exits (about 70 MiB at 4096 nodes in `complex128`).
 - **The Fourier panel of `plot_field` is labelled as the amplitude it draws**,
   not an intensity.
 - **A `complex64` field no longer drifts in amplitude on the GPU backends.**
@@ -74,6 +133,10 @@
   `TypeError` on a window-sized CuPy intensity in 6.0.0 and 6.0.1: alkalichi
   `5844853` reads a device intensity through `ak_cuda_copy` instead of
   `np.asarray`, one host copy of the window per slab.
+- **Two threads may run solvers on the OpenCL backend at once.** They shared
+  kernel objects and VkFFT plans whose arguments are set just before each
+  launch: RK4 in two threads crashed Python, a split step could return a wrong
+  field. Every launch now holds one lock.
 
 ## 6.0.1 — 2026-12-18
 

@@ -104,7 +104,8 @@ def expanded(dialect, fp="float", fp2="float2"):
     # OpenCL's potentials come with their start, as kernels/cl.py compiles them.
     v_start = dialect == "OpenCL"
     source = templating.expand_v_blocks(template, decl, space, v_start=v_start)
-    return source.replace("{{FP_TYPE}}", fp).replace("{{FP2_TYPE}}", fp2)
+    source = source.replace("{{FP_TYPE}}", fp).replace("{{FP2_TYPE}}", fp2)
+    return source.replace("{{FACTOR2_TYPE}}", fp2)
 
 
 # The V macros are resolved by the device's C preprocessor, not by the Python
@@ -306,7 +307,7 @@ def test_an_increment_twin_is_its_plain_twin_plus_the_add(base, suffix):
 # its grid twin reads as grids; a marker line, as the source writes one.
 GRID_BASES = {
     "nl_prop": ("alpha", "g", "Isat"),
-    "nl_prop_c": ("alpha", "g11", "g12", "Isat1", "Isat2"),
+    "nl_prop_c": ("alpha", "g11", "g12", "Isat1", "Isat2", "alpha2"),
     "rk4_nl_rhs": ("alpha", "g", "Isat"),
     "square_mod_rk4_stage": ("alpha", "g", "Isat"),
     "rk4_nl_rhs_c": ("alpha", "g11", "g12", "Isat1", "Isat2"),
@@ -547,6 +548,7 @@ def test_only_the_batched_callback_wraps_the_propagator():
         templating.NONLINEAR_SOURCE,
         templating.MOMENTS_SOURCE,
         templating.CHI_SOURCE,
+        templating.FUSED_AXIS_SOURCE,
     ],
 )
 def test_the_callback_source_uses_only_known_placeholders(path):

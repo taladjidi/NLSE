@@ -126,8 +126,13 @@ def get_metal_tuning_cache_path() -> Path:
 
 
 def get_cuda_tuning_cache_path() -> Path:
-    """Get path to the cache of the CUDA fused-axis passes' measured slots."""
+    """Get path to the cache of the CUDA fused-axis passes' measured shapes."""
     return get_cache_dir() / "cuda_tuning.json"
+
+
+def get_cl_tuning_cache_path() -> Path:
+    """Get path to the cache of the OpenCL fused-axis passes' measured shapes."""
+    return get_cache_dir() / "cl_tuning.json"
 
 
 def usable_cpus() -> int:

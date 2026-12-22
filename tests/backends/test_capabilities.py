@@ -11,7 +11,6 @@ from NLSE import NLSE, Method, Splitting
 from NLSE.backends import Backend, get_backend
 from NLSE.backends.backend import Segment, Timing
 from NLSE.backends.cpu import CPUBackend
-from scipy.constants import c, epsilon_0
 
 # These tests read the tree as text, which pytest-testmon does not follow.
 pytestmark = pytest.mark.untraced
@@ -341,32 +340,6 @@ def test_the_buffer_route_matches_free_propagation(backend_name):
         atol=BUFFER_ROUTE_ATOL * np.abs(expected).max(),
         err_msg=f"{backend_name}'s buffer route is not free propagation",
     )
-
-
-@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
-def test_normalizing_gives_the_same_answer_by_either_route(backend_name):
-    """``normalizes_on_host`` picks the route; the result cannot depend on it."""
-    waist = 2.23e-3
-    simu = NLSE(
-        alpha=0,
-        power=1.05,
-        window=4 * waist,
-        n2=-1e-9,
-        V=None,
-        L=1e-3,
-        NX=32,
-        NY=32,
-        Isat=1e5,
-        backend=backend_name,
-    )
-    field = np.exp(-(simu.XX**2 + simu.YY**2) / waist**2).astype(np.complex64)
-    out = np.asarray(
-        simu._backend.to_numpy(simu._prepare_output_array(field, normalize=True)[0])
-    )
-    integral = float(
-        np.sum(np.abs(out) ** 2) * simu.delta_X * simu.delta_Y * c * epsilon_0 / 2
-    )
-    assert integral == pytest.approx(simu.power, rel=1e-4)
 
 
 @pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)

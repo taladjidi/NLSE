@@ -101,9 +101,10 @@ void take_lines(void *context, std::size_t share) {
         const nlse_cpu_line_medium *own = run.media + i * components;
         LineMedium<T> media[MAX_COMPONENTS];
         for (std::size_t c = 0; c < components; ++c) {
+            const double other = components == 2 ? own[1 - c].alpha : 0;
             media[c] = {static_cast<const T *>(own[c].potential), own[c].complex_potential != 0,
                         at_width<T>(0, own[c].alpha, own[c].g, own[c].isat, own[c].g12,
-                                    own[c].isat2)};
+                                    own[c].isat2, other)};
         }
         line.opening = between<T>(0, run.opening, own->omega);  // a pair turns first
         line.closing = between<T>(run.closing[0], run.closing[1], own->omega);

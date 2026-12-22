@@ -58,20 +58,27 @@ Loss<F> solve_loss(F sat, F u) {
 
 // The step's constants as vectors, and those derived from them once a span;
 // limit is solved_limit's, read by the grid medium's per-lane branch, and loss
-// the solved step's where nothing saturates it, read by LossOf::Span.
+// and pair the solved steps' where nothing saturates them, read by LossOf::Span.
 template <class F>
 struct Coefficients {
-    F dz, alpha, neg_alpha, g, dz_g, inv_isat, u, g12, inv_isat2, limit;
+    F dz, alpha, neg_alpha, g, dz_g, inv_isat, u, g12, inv_isat2, u2, limit;
     Loss<F> loss;
+    PairLoss<F> pair;
 };
 
 
 template <class T>
 Coefficients<Vector<T>> broadcast(const Scalars<T> &s) {
     using F = Vector<T>;
-    F u(T(2) * s.alpha * s.dz);
-    return {s.dz, s.alpha, -s.alpha,       s.g,               s.dz * s.g,        T(1) / s.isat,
-            u,    s.g12,   T(1) / s.isat2, solved_limit<T>(), solve_loss(F(T(1)), u)};
+    const F none(T(0)), whole(T(1));
+    F u(T(2) * s.alpha * s.dz), u2(T(2) * s.alpha2 * s.dz);
+    return {s.dz,          s.alpha,
+            -s.alpha,      s.g,
+            s.dz * s.g,    T(1) / s.isat,
+            u,             s.g12,
+            T(1) / s.isat2, u2,
+            solved_limit<T>(), solve_loss(whole, u),
+            pair_loss(whole, none, none, u, u2)};
 }
 
 // A grid medium's coefficients (kernels.h Medium), read lane by lane at the
@@ -83,7 +90,7 @@ struct Graded {
 };
 
 // Medium's terms; a whole Coefficients where the medium is uniform.
-constexpr std::size_t MEDIUM_TERMS = 5;
+constexpr std::size_t MEDIUM_TERMS = 6;
 
 template <class F>
 Coefficients<F> coefficients_at(const Coefficients<Vector<typename F::Scalar>> &c,
@@ -91,7 +98,8 @@ Coefficients<F> coefficients_at(const Coefficients<Vector<typename F::Scalar>> &
     auto all = [](auto x) { return spread<F>(x); };
     return {all(c.dz),  all(c.alpha),     all(c.neg_alpha), all(c.g),
             all(c.dz_g), all(c.inv_isat), all(c.u),         all(c.g12),
-            all(c.inv_isat2), all(c.limit), {all(c.loss.P), all(c.loss.d)}};
+            all(c.inv_isat2), all(c.u2), all(c.limit), {all(c.loss.P), all(c.loss.d)},
+            {all(c.pair.P), all(c.pair.q1), all(c.pair.q2)}};
 }
 
 // As broadcast, rounded alike: the same operations on the same values.
@@ -102,8 +110,10 @@ Coefficients<F> coefficients_at(const Graded<typename F::Scalar> &c, std::size_t
     F dz(c.dz), alpha = load_as<F>(m.alpha + i), g = load_as<F>(m.g + i);
     F g12 = m.g12 == nullptr ? F(T(0)) : load_as<F>(m.g12 + i);
     F inv_isat2 = m.isat2 == nullptr ? F(T(0)) : F(T(1)) / load_as<F>(m.isat2 + i);
+    F alpha2 = m.alpha2 == nullptr ? F(T(0)) : load_as<F>(m.alpha2 + i);
     return {dz,    alpha, -alpha, g, dz * g, F(T(1)) / load_as<F>(m.isat + i),
-            F(T(2)) * alpha * dz, g12, inv_isat2, F(c.limit), {}};
+            F(T(2)) * alpha * dz, g12, inv_isat2, F(T(2)) * alpha2 * dz, F(c.limit),
+            {}, {}};
 }
 
 template <class F>
@@ -229,8 +239,8 @@ struct CoupledLossless {
     }
 };
 
-// Coupled otherwise: |A|^2 frozen through the step; vr and vi
-// are 0 without a potential, adding nothing.
+// Coupled, a loss past LOSS_SOLVED_LIMIT: |A|^2 frozen through the step (exact
+// without loss); vr and vi are 0 without a potential, adding nothing.
 struct CoupledFrozen {
     template <class F>
     static void apply(F &re, F &im, const Point<F> &p, const Coefficients<F> &c) {
@@ -242,8 +252,36 @@ struct CoupledFrozen {
     }
 };
 
-// A grid medium's coupled step without V: CoupledLossless's rotation in a
-// lane of alpha = 0, as step_coupled picks for one alpha.
+// Coupled, one loss at least and none past LOSS_SOLVED_LIMIT: Solved's step for
+// two components, the other one's decay turning this one less and less too.
+template <LossOf L, Potential V>
+struct CoupledSolved {
+    template <class F>
+    static void apply(F &re, F &im, const Point<F> &p, const Coefficients<F> &c) {
+        using T = typename F::Scalar;
+        PairLoss<F> pair = c.pair;
+        if constexpr (L == LossOf::Point) {
+            pair = pair_loss(coupled_saturation(p, c), p.sq * c.inv_isat,
+                             p.sq2 * c.inv_isat2, c.u, c.u2);
+        } else {
+            static_assert(L == LossOf::Span);
+        }
+        F turn = mad(c.g * p.sq, pair.q1, c.g12 * p.sq2 * pair.q2);
+        F phase = c.dz * mad(turn, pair.P, p.vr);
+        if constexpr (V == Potential::Complex) {
+            mul_cexp(re, im, F(T(1)), c.dz * -p.vi, phase);
+        } else {
+            rotate(re, im, phase);
+        }
+        F lost = pair.P * c.u * pair.q1;
+        F d = -lost / (F(T(1)) + sqrt(F(T(1)) - lost));
+        re = mad(re, d, re);
+        im = mad(im, d, im);
+    }
+};
+
+// A grid medium's coupled step without V, its loss frozen: CoupledLossless's
+// rotation in a lane of alpha = 0, as step_coupled picks for one alpha.
 struct CoupledPerLane {
     template <class F>
     static void apply(F &re, F &im, const Point<F> &p, const Coefficients<F> &c) {
@@ -257,6 +295,30 @@ struct CoupledPerLane {
             im = select(lossless, lossless_im, im);
         } else {
             CoupledFrozen::apply(re, im, p, c);
+        }
+    }
+};
+
+// A grid medium's coupled step: each lane in SolvedStep's form or FrozenStep's
+// by its own losses, as step_coupled picks for one pair of them.
+template <class SolvedStep, class FrozenStep>
+struct CoupledPerLoss {
+    template <class F>
+    static void apply(F &re, F &im, const Point<F> &p, const Coefficients<F> &c) {
+        using T = typename F::Scalar;
+        F u = max(c.u, -c.u), u2 = max(c.u2, -c.u2);
+        auto frozen = (u > c.limit) | (u2 > c.limit) | (c.u != c.u) | (c.u2 != c.u2) |
+                      (F(T(0)) >= max(u, u2));
+        if (!any(frozen)) {
+            SolvedStep::apply(re, im, p, c);
+        } else {
+            F solved_re = re, solved_im = im;
+            FrozenStep::apply(re, im, p, c);
+            if (any(select(frozen, F(T(0)), F(T(1))) > F(T(0)))) {
+                SolvedStep::apply(solved_re, solved_im, p, c);
+                re = select(frozen, re, solved_re);
+                im = select(frozen, im, solved_im);
+            }
         }
     }
 };
@@ -334,7 +396,7 @@ template <class T, std::size_t W>
 Graded<T> copy_coefficients(const Graded<T> &c, std::size_t i, std::size_t n,
                             T (&parts)[MEDIUM_TERMS][W]) {
     const T *terms[MEDIUM_TERMS] = {c.medium.alpha, c.medium.g, c.medium.isat,
-                                    c.medium.g12, c.medium.isat2};
+                                    c.medium.g12, c.medium.isat2, c.medium.alpha2};
     for (std::size_t t = 0; t < MEDIUM_TERMS; ++t) {
         if (terms[t] != nullptr) {
             copy(parts[t], terms[t] + i, n);
@@ -342,7 +404,8 @@ Graded<T> copy_coefficients(const Graded<T> &c, std::size_t i, std::size_t n,
     }
     Medium<T> medium{parts[0], parts[1], parts[2],
                      c.medium.g12 == nullptr ? nullptr : parts[3],
-                     c.medium.isat2 == nullptr ? nullptr : parts[4]};
+                     c.medium.isat2 == nullptr ? nullptr : parts[4],
+                     c.medium.alpha2 == nullptr ? nullptr : parts[5]};
     return {medium, c.dz, c.limit};
 }
 
@@ -693,9 +756,10 @@ void axpy(T *out, const T *a, T c, const T *k, std::size_t start, std::size_t st
     }
 }
 
+// Whether the step of loss alpha over dz is solved; NaN is not.
 template <class T>
-bool solved(const Scalars<T> &s) {
-    T u = T(2) * s.alpha * s.dz;
+bool solved(T alpha, T dz) {
+    T u = T(2) * alpha * dz;
     return static_cast<double>(u < 0 ? -u : u) <= LOSS_SOLVED_LIMIT;
 }
 
@@ -715,11 +779,11 @@ void run_solved(const Elements &elements, const Reads<T> &r, bool complex_potent
 template <Source S, class Elements, class T>
 void branch(const Elements &elements, const Reads<T> &r, bool complex_potential, const Scalars<T> &s,
             std::size_t start, std::size_t stop) {
-    if (solved(s) && std::isinf(s.isat)) {
+    if (solved(s.alpha, s.dz) && std::isinf(s.isat)) {
         run_solved<LossOf::Span, S>(elements, r, complex_potential, s, start, stop);
     } else if (s.alpha == 0) {
         run_solved<LossOf::None, S>(elements, r, complex_potential, s, start, stop);
-    } else if (solved(s)) {
+    } else if (solved(s.alpha, s.dz)) {
         run_solved<LossOf::Point, S>(elements, r, complex_potential, s, start, stop);
     } else if (r.potential == nullptr) {
         run<Frozen, S, Potential::None>(elements, r, s, start, stop);
@@ -771,13 +835,39 @@ void step_given(T *field, const T *sq, const T *potential, bool complex_potentia
                           complex_potential, s, start, stop);
 }
 
+// Whether a coupled step is CoupledSolved's, for either of its components.
+template <class T>
+bool pair_solved(const Scalars<T> &s) {
+    return (s.alpha != 0 || s.alpha2 != 0) && solved(s.alpha, s.dz) && solved(s.alpha2, s.dz);
+}
+
+template <LossOf L, class T>
+void run_coupled_solved(const InPlace<T> &elements, const Reads<T> &r, bool complex_potential,
+                        const Scalars<T> &s, std::size_t start, std::size_t stop) {
+    if (r.potential == nullptr) {
+        run<CoupledSolved<L, Potential::None>, Source::Pair, Potential::None>(elements, r, s,
+                                                                              start, stop);
+    } else if (complex_potential) {
+        run<CoupledSolved<L, Potential::Complex>, Source::Pair, Potential::Complex>(
+            elements, r, s, start, stop);
+    } else {
+        run<CoupledSolved<L, Potential::Real>, Source::Pair, Potential::Real>(elements, r, s,
+                                                                              start, stop);
+    }
+}
+
 template <class T>
 void step_coupled(T *field, const T *sq, const T *sq2, const T *potential,
                   bool complex_potential, Scalars<T> s, std::size_t start,
                   std::size_t stop) {
     const InPlace<T> elements{field};
     Reads<T> r{sq, sq2, potential};
-    if (potential == nullptr && s.alpha == 0) {
+    const bool solves = pair_solved(s);
+    if (solves && std::isinf(s.isat) && std::isinf(s.isat2)) {
+        run_coupled_solved<LossOf::Span>(elements, r, complex_potential, s, start, stop);
+    } else if (solves) {
+        run_coupled_solved<LossOf::Point>(elements, r, complex_potential, s, start, stop);
+    } else if (potential == nullptr && s.alpha == 0) {
         run<CoupledLossless, Source::Pair, Potential::None>(elements, r, s, start, stop);
     } else if (potential == nullptr) {
         run<CoupledFrozen, Source::Pair, Potential::None>(elements, r, s, start, stop);
@@ -821,11 +911,32 @@ void run_pair(T *const (&fields)[2], const T *const (&potentials)[2], const Scal
     }
 }
 
-// step_coupled's branches; one potential goes with the other.
+template <LossOf L, class T>
+void run_pair_solved(T *const (&fields)[2], const T *const (&potentials)[2],
+                     bool complex_potential, const Scalars<T> (&s)[2], std::size_t count) {
+    if (potentials[0] == nullptr) {
+        run_pair<CoupledSolved<L, Potential::None>, Potential::None>(fields, potentials, s,
+                                                                     count);
+    } else if (complex_potential) {
+        run_pair<CoupledSolved<L, Potential::Complex>, Potential::Complex>(fields, potentials,
+                                                                           s, count);
+    } else {
+        run_pair<CoupledSolved<L, Potential::Real>, Potential::Real>(fields, potentials, s,
+                                                                     count);
+    }
+}
+
+// step_coupled's branches, the same for both components but where the frozen loss
+// of one is none; one potential goes with the other.
 template <class T>
 void step_pair_split(T *const (&fields)[2], const T *const (&potentials)[2],
                      bool complex_potential, const Scalars<T> (&s)[2], std::size_t count) {
-    if (potentials[0] == nullptr && s[0].alpha == 0 && s[1].alpha == 0) {
+    const bool solves = pair_solved(s[0]);
+    if (solves && std::isinf(s[0].isat) && std::isinf(s[0].isat2)) {
+        run_pair_solved<LossOf::Span>(fields, potentials, complex_potential, s, count);
+    } else if (solves) {
+        run_pair_solved<LossOf::Point>(fields, potentials, complex_potential, s, count);
+    } else if (potentials[0] == nullptr && s[0].alpha == 0 && s[1].alpha == 0) {
         run_pair<CoupledLossless, Potential::None>(fields, potentials, s, count);
     } else if (potentials[0] == nullptr) {
         run_pair<CoupledPerLane, Potential::None>(fields, potentials, s, count);
@@ -872,11 +983,14 @@ void grid_step(T *field, const T *sq, const T *sq2, const T *potential,
     const InPlace<T> elements{field};
     Graded<T> c{medium, dz, solved_limit<T>()};
     if (sq2 != nullptr && potential == nullptr) {
-        run_with<CoupledPerLane, Source::Pair, Potential::None>(elements, r, c, start, stop);
+        run_with<CoupledPerLoss<CoupledSolved<LossOf::Point, Potential::None>, CoupledPerLane>,
+                 Source::Pair, Potential::None>(elements, r, c, start, stop);
     } else if (sq2 != nullptr && complex_potential) {
-        run_with<CoupledFrozen, Source::Pair, Potential::Complex>(elements, r, c, start, stop);
+        run_with<CoupledPerLoss<CoupledSolved<LossOf::Point, Potential::Complex>, CoupledFrozen>,
+                 Source::Pair, Potential::Complex>(elements, r, c, start, stop);
     } else if (sq2 != nullptr) {
-        run_with<CoupledFrozen, Source::Pair, Potential::Real>(elements, r, c, start, stop);
+        run_with<CoupledPerLoss<CoupledSolved<LossOf::Point, Potential::Real>, CoupledFrozen>,
+                 Source::Pair, Potential::Real>(elements, r, c, start, stop);
     } else if (potential == nullptr) {
         run_with<PerLane<Solved<LossOf::Point, Potential::None>, Frozen>, Source::Given,
                  Potential::None>(elements, r, c, start, stop);

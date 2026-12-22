@@ -5,7 +5,7 @@
 // kernels/cl_source/kernels.cl's.
 #include <metal_stdlib>
 using namespace metal;
-// nlse_turn and nlse_rotate: CMakeLists.txt inlines mlx_source/rotation.metal here.
+// nlse_turn, nlse_change and nlse_rotate: CMakeLists.txt inlines mlx_source/rotation.metal here.
 #include "rotation.metal"
 
 // Largest |u| = |2*alpha*dz| the loss iteration is used at; past it the step
@@ -125,21 +125,22 @@ inline float nlse_loss_factor(float sat, float u) {
     return P;
 }
 
-// A <- A exp(i dz (g I P + Re V)), I = |A|^2 or its smoothing, times the loss's and Im V's decay.
+// a + pending, turned as A <- A exp(i dz (g I P + Re V)), I = |A|^2 or its smoothing, times the
+// loss's and Im V's decay: pending, a change A has yet to take (0 for none), the turn's and the
+// solved loss's are summed before the one add near |A|.
 // alpha, g and inv_isat are the member's, or the point's under GRID_MEDIUM.
-inline float2 apply(float2 a, float intensity, float dz, float v_re, float v_im, float alpha, float g,
-                    float inv_isat) {
+inline float2 apply(float2 a, float2 pending, float intensity, float dz, float v_re, float v_im, float alpha,
+                    float g, float inv_isat) {
     float sat = 1.0f / (1.0f + intensity * inv_isat);
     float P = sat;
     float decay = 1.0f;
     float d = 0.0f;
-    bool solved = false;
     if (alpha != 0.0f) {  // a lossless member, or point, skips the loss model
         float u = 2.0f * alpha * dz;
-        solved = u <= (float)NLSE_LOSS_SOLVED_LIMIT && u >= -(float)NLSE_LOSS_SOLVED_LIMIT;
+        const bool solved = u <= (float)NLSE_LOSS_SOLVED_LIMIT && u >= -(float)NLSE_LOSS_SOLVED_LIMIT;
         P = solved ? nlse_loss_factor(sat, u) : sat;
-        // sqrt(1 - x) rounds with a bias near 1: the solved step adds d = sqrt(1 - x) - 1 to the rotated field
-        // instead, d small and the one rounding near |A| the final add.
+        // sqrt(1 - x) rounds with a bias near 1: the solved step adds d = sqrt(1 - x) - 1 times the rotated
+        // field instead, d small and the one rounding near |A| the final add.
         d = solved ? -(P * u) / (1.0f + sqrt(max(1.0f - P * u, 0.0f))) : 0.0f;
         decay = solved ? 1.0f : exp(-alpha * sat * dz);
     }
@@ -147,8 +148,20 @@ inline float2 apply(float2 a, float intensity, float dz, float v_re, float v_im,
     if (COMPLEX_V) {
         decay *= exp(-dz * v_im);
     }
-    const float2 r = decay * nlse_rotate(a, phase);
-    return solved ? fma(r, float2(d), r) : r;
+    const float2 now = a + pending;
+    const float2 turned = nlse_change(now, phase);
+    return decay * (a + (pending + (turned + d * (now + turned))));
+}
+
+// a + pending through p's applications in order, each reading the |A|^2 of the field it is given;
+// medium is (alpha, g, inv_isat).
+inline float2 interact(float2 a, float2 pending, constant NlParams& p, float v_re, float v_im, packed_float3 medium) {
+    for (uint k = 0; k < p.count; ++k) {
+        const float2 now = a + pending;
+        a = apply(a, pending, now.x * now.x + now.y * now.y, p.dz[k], v_re, v_im, medium.x, medium.y, medium.z);
+        pending = float2(0.0f);
+    }
+    return p.count > 0u ? a : a + pending;
 }
 
 // gid.y is the member: its parameters, its potential row (v_stride 0 where shared) and its field.
@@ -186,7 +199,7 @@ kernel void nl_step(device float2* field [[buffer(0)]],
     const uint row = gid.y * (p.size / p.inner) + gid.x / p.inner;
     for (uint k = 0; k < p.count; ++k) {
         const float intensity = NONLOCAL ? smoothed[row * p.padded + gid.x % p.inner] : a.x * a.x + a.y * a.y;
-        a = apply(a, intensity, p.dz[k], v_re, v_im, m.x, m.y, m.z);
+        a = apply(a, float2(0.0f), intensity, p.dz[k], v_re, v_im, m.x, m.y, m.z);
     }
     field[i] = a;
 }
@@ -197,18 +210,22 @@ inline float2 cmul(float2 u, float2 v) {
 
 // S[y, x] <- S[y, x] * (rows[y] + offsets[x]) * columns[x]: the separable P - 1 on the
 // spectrum S, rows and offsets carrying the unnormalized inverse transform's 1/N.
-// shape is (nx * nz, ny): in 3D a column is an (x, z) plane. gid.z is the member.
+// shape is (nx * nz, ny): in 3D a column is an (x, z) plane. gid.z is the member, its factors the
+// (gid.z mod factors)-th: 1 for every member, PAIR for each of a pair.
 kernel void propagator_mul(device float2* spectrum [[buffer(0)]],
                            device const float2* rows [[buffer(1)]],
                            device const float2* columns [[buffer(2)]],
                            constant uint2& shape [[buffer(3)]],
                            device const float2* offsets [[buffer(4)]],
+                           constant uint& factors [[buffer(5)]],
                            uint3 gid [[thread_position_in_grid]]) {
     if (gid.x >= shape.x || gid.y >= shape.y) {
         return;
     }
     uint i = (gid.z * shape.y + gid.y) * shape.x + gid.x;
-    spectrum[i] = cmul(cmul(spectrum[i], rows[gid.y] + offsets[gid.x]), columns[gid.x]);
+    const uint own = gid.z % factors;
+    const uint x = own * shape.x + gid.x;
+    spectrum[i] = cmul(cmul(spectrum[i], rows[own * shape.y + gid.y] + offsets[x]), columns[x]);
 }
 
 // grid[y, x] <- ny (rows[y] + offsets[x]) columns[x]: the separable P - 1 as the full grid VkFFT's
@@ -434,11 +451,25 @@ kernel void coupled_step(device float2* field [[buffer(0)]],
             rotate_pair(a1, a2, turn);
         }
         if ((p.parts & NLSE_COUPLED_INTERACT) != 0u) {
-            const float i_1 = pair_intensity(smoothed, a1, m1, gid.x, p.size, p.inner, p.padded);
-            const float i_2 = pair_intensity(smoothed, a2, m2, gid.x, p.size, p.inner, p.padded);
-            const float sat = 1.0f / (1.0f + i_1 * q1.z + i_2 * q2.z);
-            a1 = cexp_mul(a1, dz * float2(-q1.x * sat - v1.y, (q1.y * i_1 + g12 * i_2) * sat + v1.x));
-            a2 = cexp_mul(a2, dz * float2(-q2.x * sat - v2.y, (q2.y * i_2 + g21 * i_1) * sat + v2.x));
+            float i_1 = pair_intensity(smoothed, a1, m1, gid.x, p.size, p.inner, p.padded);
+            float i_2 = pair_intensity(smoothed, a2, m2, gid.x, p.size, p.inner, p.padded);
+            float sat = 1.0f / (1.0f + i_1 * q1.z + i_2 * q2.z);
+            float2 alpha = float2(q1.x, q2.x);
+            const float2 u = 2.0f * dz * alpha;
+            // a loss at least and none past the limit; else frozen, exact without loss
+            const bool solved = any(u != 0.0f) && all(u <= (float)NLSE_LOSS_SOLVED_LIMIT)
+                && all(u >= -(float)NLSE_LOSS_SOLVED_LIMIT);
+            if (solved) {
+                const float3 loss = nlse_pair_loss(sat, i_1 * q1.z, i_2 * q2.z, u.x, u.y);
+                sat = loss.x;
+                i_1 *= loss.y;
+                i_2 *= loss.z;
+                a1 = nlse_lose(a1, sat * u.x * loss.y);
+                a2 = nlse_lose(a2, sat * u.y * loss.z);
+                alpha = float2(0.0f);
+            }
+            a1 = cexp_mul(a1, dz * float2(-alpha.x * sat - v1.y, (q1.y * i_1 + g12 * i_2) * sat + v1.x));
+            a2 = cexp_mul(a2, dz * float2(-alpha.y * sat - v2.y, (q2.y * i_2 + g21 * i_1) * sat + v2.x));
         }
         if (rotate && !first) {
             rotate_pair(a1, a2, turn);
@@ -851,3 +882,6 @@ template [[host_name("hankel_gemm_mid_staged")]] kernel void hankel_gemm<64, 32,
 template [[host_name("hankel_gemm_wide")]] kernel void hankel_gemm<32, 32, 16, 2, 2, 1, false>(
     device const float*, device const float*, device const float*, device const float*, device float*,
     constant HankelParams&, uint2, uint, uint, uint);
+
+// The fused passes of a plane's linear step: CMakeLists.txt inlines fused_axis.metal here.
+#include "fused_axis.metal"

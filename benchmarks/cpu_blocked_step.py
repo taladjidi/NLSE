@@ -113,7 +113,7 @@ def time_hook(simu, A, z, i, plans, timing):
     """Time the solver's call of the hook, HOOK_CALLS times, as a callback."""
     if i != HOOK_STEP:
         return
-    args = (A, None, simu.propagator, plans, step_of(simu.NX))
+    args = (A, None, simu._linear, plans, step_of(simu.NX))
     start = time.perf_counter()
     for _ in range(HOOK_CALLS):
         taken = simu._linear_nonlinear_step(*args)

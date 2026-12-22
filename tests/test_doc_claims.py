@@ -23,7 +23,7 @@ from NLSE import (
     Splitting,
 )
 from NLSE.backends import get_backend, list_available_backends
-from NLSE.solvers.nlse import DISPERSION_CACHE_SIZE, PROPAGATOR_CACHE_SIZE
+from NLSE.solvers.propagator import DISPERSION_CACHE_SIZE, PROPAGATOR_CACHE_SIZE
 from NLSE.solvers.step_size import (
     CAPPED_STEP_FRACTION,
     DEFAULT_MIN_STEPS,
@@ -33,6 +33,7 @@ from NLSE.solvers.step_size import (
     RK4_PHASE_PER_STEP,
     RK4_STABILITY_RADIUS,
     SPLIT_STEP_DISPERSION_PHASE_LIMIT,
+    SPLIT_STEP_PUMPED_PHASE_LIMIT,
 )
 
 # These tests read the tree as text, which pytest-testmon does not follow.
@@ -75,6 +76,7 @@ QUOTED_CONSTANTS = {
     "RK4_PHASE_PER_STEP": RK4_PHASE_PER_STEP,
     "DEFAULT_MIN_STEPS": DEFAULT_MIN_STEPS,
     "SPLIT_STEP_DISPERSION_PHASE_LIMIT": SPLIT_STEP_DISPERSION_PHASE_LIMIT,
+    "SPLIT_STEP_PUMPED_PHASE_LIMIT": SPLIT_STEP_PUMPED_PHASE_LIMIT,
     "RK4_STABILITY_RADIUS": RK4_STABILITY_RADIUS,
     "RK4_CUBIC_RADIUS": RK4_CUBIC_RADIUS,
     "LOSS_PER_STEP_LIMIT": LOSS_PER_STEP_LIMIT,

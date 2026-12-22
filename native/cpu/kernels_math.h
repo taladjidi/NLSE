@@ -274,4 +274,36 @@ inline F loss_factor(F sat, F u) {
     return P;
 }
 
+// (1 - exp(-v)) / v, the mean of exp(-v t) over t in [0, 1], to v^3 as
+// loss_factor is.
+template <class F>
+inline F mean_decay(F v) {
+    using T = typename F::Scalar;
+    F series = nmad(v, F(T(0.25)), F(T(1)));
+    series = nmad(v * series, F(T(1) / T(3)), F(T(1)));
+    return nmad(v * series, F(T(0.5)), F(T(1)));
+}
+
+// A lossy step of two components: P, the mean over it of the saturation s, and
+// the mean decay of each one's intensity, q = mean_decay(P u).
+template <class F>
+struct PairLoss {
+    F P, q1, q2;
+};
+
+// loss_factor for two components of intensities x Isat and losses u = 2 alpha
+// dz: each I decays as exp(-u tau), tau growing by s along the step, so P
+// solves P (1 + x1 q1 + x2 q2) = 1. One Newton pass, its slope's inverse to
+// first order in u, from a guess exact to u: P to u^3. Derived in "Solving the
+// coupled lossy step", docs/optimization-log.md.
+template <class F>
+inline PairLoss<F> pair_loss(F sat, F x1, F x2, F u1, F u2) {
+    using T = typename F::Scalar;
+    F lost = mad(x1, u1, x2 * u2);
+    F P = sat * mad(sat * sat, F(T(0.5)) * lost, F(T(1)));
+    F spent = mad(x1, mean_decay(P * u1), mad(x2, mean_decay(P * u2), F(T(1))));
+    P = nmad(mad(P, spent, F(T(-1))), sat * mad(sat * P, lost, F(T(1))), P);
+    return {P, mean_decay(P * u1), mean_decay(P * u2)};
+}
+
 }  // namespace nlse::kernels::NLSE_ISA

@@ -584,7 +584,7 @@ def member_fields(grid: tuple, batch: int, seed: int) -> np.ndarray:
 def test_a_batch_of_large_planes_convolves_each_member(grid, batch, sub_steps):
     """Catches a member convolved on another's plane, or a batch left unconvolved."""
     field = member_fields(grid, batch, 17)
-    step = MetalStep(grid, MEMBER_COALESCED, batch)
+    step = MetalStep(grid, MEMBER_COALESCED, batch=batch)
     try:
         propagator = fill_factors(step, member_factors(grid, sub_steps, 17))
         expected = np.fft.ifft2(np.fft.fft2(field) * propagator)
@@ -605,7 +605,7 @@ def test_a_batch_steps_each_member_bitwise_as_a_lone_plane(grid, batch, sub_step
     field = member_fields(grid, batch, 18)
     factors = member_factors(grid, sub_steps, 18)
     params = run_params(2, after=(NL_DZ,) * sub_steps)
-    step = MetalStep(grid, MEMBER_COALESCED, batch)
+    step = MetalStep(grid, MEMBER_COALESCED, batch=batch)
     try:
         fill_factors(step, factors)
         step.members()[...] = (0.0, NL_G, NL_INV_ISAT)
@@ -800,14 +800,15 @@ def test_a_map_that_does_not_fit_the_run_is_refused(form):
 
 
 def test_the_context_counts_the_buffers_it_made(step):
-    """The increment, a field's size, at create; then the factors and the grid as requested."""
+    """The increment, a field's size, at create; then a pair's factors and the grid."""
     first = step.context_bytes()
     assert NY * NX * 8 <= first < 2 * NY * NX * 8
     step.rows()
     step.columns()
     step.offsets()
     step.grid()
-    assert step.context_bytes() == first + (NY + 2 * NX) * 8 + NY * NX * 8
+    factors = 2 * (NY + 2 * NX) * 8  # a set for each component of a coupled pair
+    assert step.context_bytes() == first + factors + NY * NX * 8
 
 
 def raising_eval(*arrays):
@@ -1007,6 +1008,26 @@ def test_a_bad_context_request_raises(grid, coalesced_bytes, match):
     """``nlse_metal_create`` refuses, with the reason, and makes nothing."""
     with pytest.raises(RuntimeError, match=match):
         MetalStep(grid, coalesced_bytes)
+
+
+@pytest.mark.parametrize(
+    ("grid", "columns", "match"),
+    [
+        ((48, 64), 1, "a fused step takes a plane of powers of two"),
+        ((64, 16), 1, "a fused step takes a plane of powers of two"),
+        ((8192, 64), 1, "a fused step takes a plane of powers of two"),
+        ((32, 32, 32), 1, "a fused step takes a plane of powers of two"),
+        ((64, 64), 3, "fused_columns must be 0 or a power of two"),
+        ((64, 64), -1, "fused_columns must be 0 or a power of two"),
+        ((2048, 64), 8, "fused_columns must be 0 or a power of two"),
+        ((64, 32), 64, "fused_columns must be 0 or a power of two"),
+    ],
+    ids=["48", "16", "8192", "volume", "three", "negative", "memory", "past nx"],
+)
+def test_a_fused_context_off_its_lengths_is_refused(grid, columns, match):
+    """Catches a line past the threadgroup memory, or columns left over a group."""
+    with pytest.raises(RuntimeError, match=match):
+        MetalStep(grid, fused_columns=columns)
 
 
 @pytest.mark.parametrize(
@@ -1436,7 +1457,11 @@ def rabi(a1: np.ndarray, a2: np.ndarray, theta: float) -> tuple:
 
 
 def coupled_interaction(a1, a2, dz, *, v, alpha, response) -> tuple:
-    """Return one coupled interaction of dz, in complex128: the loss frozen."""
+    """Return one coupled interaction of dz, in complex128.
+
+    The loss is frozen: u = 2 alpha dz <= 2e-3 here, so the solved step is u^2
+    from it, far below COUPLED_SPLIT_TOL.
+    """
     i1, i2 = (
         np.abs(a) ** 2 if response is None else smoothed(a, response) for a in (a1, a2)
     )
@@ -1487,7 +1512,7 @@ def coupled_split_reference(
     return a1, a2
 
 
-def coupled_step(form: str) -> tuple:
+def coupled_step(form: str, fused_columns: int = 0) -> tuple:
     """Return a coupled plane context filled for form, its potentials and response.
 
     Returns:
@@ -1495,7 +1520,7 @@ def coupled_step(form: str) -> tuple:
             maps the run's potential maps.
     """
     potential, counts, alpha, nonlocal_response = COUPLED_FORMS[form]
-    step = MetalStep((NY, NX), batch=COUPLED_MEMBERS)
+    step = MetalStep((NY, NX), fused_columns=fused_columns, batch=COUPLED_MEMBERS)
     rows = np.tile(
         np.stack([np.full(PAIR, alpha), COUPLED_G, COUPLED_INV_ISAT], 1),
         (COUPLED_PAIRS, 1),
@@ -1520,7 +1545,12 @@ def coupled_step(form: str) -> tuple:
 
 @pytest.mark.parametrize("form", list(COUPLED_FORMS))
 @pytest.mark.parametrize("splitting", [Splitting.LIE, Splitting.STRANG])
-def test_a_coupled_split_run_matches_numpy(form, splitting):
+@pytest.mark.parametrize(
+    ("propagator", "fused_columns"),
+    [(PROPAGATOR_GRID, 0), (PROPAGATOR_SEPARABLE, 0), (PROPAGATOR_SEPARABLE, 4)],
+    ids=["grid", "separable", "fused"],
+)
+def test_a_coupled_split_run_matches_numpy(form, splitting, propagator, fused_columns):
     """Each pair: its interaction, its rotation, each component's propagator."""
     potential, _, alpha, nonlocal_response = COUPLED_FORMS[form]
     d = dispersion((NY, NX))
@@ -1528,20 +1558,29 @@ def test_a_coupled_split_run_matches_numpy(form, splitting):
     grids = (np.exp(dz * d), np.exp(COUPLED_K_RATIO * dz * d))
     shares = (0.5, 0.5) if splitting == Splitting.STRANG else (0.0, 1.0)
     fields = random_fields((COUPLED_MEMBERS, NY, NX))
-    step, v, response, maps = coupled_step(form)
+    step, v, response, maps = coupled_step(form, fused_columns)
     try:
-        step.grid()[...] = (grids[0] - 1) / (NY * NX)
-        step.grid2()[...] = (grids[1] - 1) / (NY * NX)
+        if propagator == PROPAGATOR_GRID:
+            step.grid()[...] = (grids[0] - 1) / (NY * NX)
+            step.grid2()[...] = (grids[1] - 1) / (NY * NX)
+        else:  # d is a term of y plus one of x, 0 at the origin
+            for c, grid in enumerate(grids):
+                rows, columns = grid[:, 0], grid[0]
+                step.rows(component=c)[...] = (rows - 1) / (NY * NX)
+                step.columns(component=c)[...] = columns
+                step.offsets(component=c)[...] = (1 - 1 / columns) / (NY * NX)
         params = run_params(
             COUPLED_STEPS,
             after=(shares[1] * dz,),
             before=(shares[0] * dz,),
             potential=potential,
-            propagator=PROPAGATOR_GRID,
+            propagator=propagator,
             nonlocal_response=nonlocal_response,
             coupled=1,
         )
         out = run_on(step, fields, params, maps)
+        if fused_columns > 0:
+            assert_fused(step, fields, params)
         for q in range(COUPLED_PAIRS):
             pair = slice(PAIR * q, PAIR * (q + 1))
             expected = coupled_split_reference(
@@ -1652,10 +1691,9 @@ def test_a_coupled_uniform_pair_rotates_by_omega_half_z(method):
     [
         (PAIR, {"coupled": 2}, "coupled must be 0 or 1"),
         (3, {}, "even batch, got 3"),
-        (PAIR, {"propagator": PROPAGATOR_SEPARABLE}, "coupled run takes the GRID"),
         (PAIR, {"potential": PotentialKind.REAL}, "second potential map, which is not"),
     ],
-    ids=["kind", "odd batch", "separable", "no second potential"],
+    ids=["kind", "odd batch", "no second potential"],
 )
 def test_a_refused_coupled_program_raises_and_runs_nothing(batch, change, match):
     """Each coupled clause nlse_metal_prepare checks: refused, the field untouched."""
@@ -1882,6 +1920,7 @@ def test_a_refused_drive_raises_and_runs_nothing(
 # A profiled run (nlse_metal_profile): its steps, and passes kept, past any run's here.
 PROFILED_STEPS = 3
 PROFILE_CAPACITY = 128
+REST = metal_step.PASS_NAMES.index("rest")
 # The stages of a classic RK4 step (step.cpp's RK4_STAGES).
 RK4_STAGES = 4
 # The pass benchmark's grid side, points: a lone plane that convolves.
@@ -1955,3 +1994,197 @@ def test_the_pass_benchmark_times_a_convolved_step(capsys):
     assert set(result["passes"]) == {"convolution", "nonlinear"}
     assert all(low > 0 for low, _, _ in result["passes"].values())
     assert result["convolution_uploads"] == ONE_UPLOAD_PLANE
+
+
+# Planes that take every length of the fused passes (fused_axis.metal) once along
+# each axis, each y with the most columns a group exchanges whole, then the most
+# of all, its exchange split.
+FUSED_GRIDS = [
+    (ny, 2**17 // ny, columns)
+    for ny in (32, 64, 128, 256, 512, 1024, 2048, 4096)
+    for columns in (4096 // ny, 8192 // ny)
+]
+# Relative error of a fused linear step against complex128, 7 times the largest
+# measured over FUSED_GRIDS on an M3 Max, 6.8e-7 (VkFFT's passes: 5.8e-7).
+FUSED_TOL = 5e-6
+FUSED_COLUMNS = 4  # columns a group on the test grid
+FUSED_STEPS = 3
+# id: (before, after, open, close), in units of NL_DZ: Lie, Strang merged and as
+# its halves, two applications a line pass, and Yoshida's three sub-steps.
+FUSED_SPLITTINGS = {
+    "lie": ((), (1.0,), 0.0, 0.0),
+    "strang": ((), (1.0,), 0.5, -0.5),
+    "strang halves": ((0.5,), (0.5,), 0.0, 0.0),
+    "yoshida": ((), (1.3, -0.8, 0.9), 0.4, -0.4),
+}
+# id: (potential kind, alpha, grid medium, non-local response).
+FUSED_FORMS = {
+    "kerr": (PotentialKind.NONE, 0.0, False, 0),
+    "real V, loss": (PotentialKind.REAL, LOSS_ALPHA, False, 0),
+    "complex V": (PotentialKind.COMPLEX, 0.0, False, 0),
+    "frozen loss": (PotentialKind.NONE, FROZEN_U / NL_DZ, False, 0),
+    "grid medium, real V": (PotentialKind.REAL, LOSS_ALPHA, True, 0),
+    "non-local, loss": (PotentialKind.NONE, LOSS_ALPHA, False, 1),
+}
+
+
+def assert_fused(step, field, params) -> None:
+    """Every transform of params' run is a fused pass, its potential left out: a profile binds no map."""
+    bare = metal_step.RunParams.from_buffer_copy(params)
+    bare.potential = PotentialKind.NONE
+    _, kinds, _ = step.profile(bare, field, PROFILE_CAPACITY)
+    names = {metal_step.PASS_NAMES[kind] for kind in kinds}
+    assert {"columns", "lines"} <= names <= {"columns", "lines", "nonlinear", "rest"}
+
+
+@pytest.mark.parametrize(("ny", "nx", "columns"), FUSED_GRIDS)
+def test_a_fused_linear_step_matches_numpy_on_every_length(ny, nx, columns):
+    """Catches a wrong butterfly, twiddle or member stride of any first radix."""
+    field = member_fields((ny, nx), 2, 21)
+    step = MetalStep((ny, nx), fused_columns=columns, batch=2)
+    try:
+        propagator = fill_factors(step, member_factors((ny, nx), 1, 21))
+        expected = np.fft.ifft2(np.fft.fft2(field) * propagator)
+        params = run_params(1, after=(0.0,))
+        out = run_on(step, field, params)
+        for member in range(2):
+            assert relative_error(out[member], expected[member]) <= FUSED_TOL
+        assert_fused(step, field, params)
+    finally:
+        step.close()
+
+
+def split_reference(field, propagators, params, turn) -> np.ndarray:
+    """Return params' split steps in complex128: turn(a, dz) is a nonlinear length."""
+    a = turn(field.astype(np.complex128), params.open)
+    for _ in range(params.n_steps):
+        for j, propagator in enumerate(propagators):
+            a = np.fft.ifft2(np.fft.fft2(turn(a, params.before[j])) * propagator)
+            a = turn(a, params.after[j])
+    return turn(a, params.close)
+
+
+def nonlinear_length(a, dz, *, response, **medium) -> np.ndarray:
+    """nonlinear_reference, on the intensity smoothed by response where there is one."""
+    intensity = None if response is None else smoothed(a, response)
+    return nonlinear_reference(a, dz, intensity=intensity, **medium)
+
+
+@pytest.mark.parametrize("splitting", FUSED_SPLITTINGS)
+@pytest.mark.parametrize("form", FUSED_FORMS)
+def test_a_fused_run_matches_numpy(form, splitting):
+    """Each member against complex128: its own g and medium, the lengths in order."""
+    kind, alpha, grid_medium, nonlocal_response = FUSED_FORMS[form]
+    before, after, open_dz, close_dz = FUSED_SPLITTINGS[splitting]
+    rng = np.random.default_rng(22)
+    fields = np.stack([random_field(m) for m in range(BATCH)])
+    gs = NL_G * np.arange(1, BATCH + 1) / BATCH
+    potential = rng.random((BATCH, NY, NX)).astype(np.float32)
+    if kind == PotentialKind.COMPLEX:
+        potential = (ABSORBING * potential).astype(np.complex64)
+    maps = [] if kind == PotentialKind.NONE else potential_maps(potential)
+    alphas = np.full((BATCH, NY, NX), alpha, np.float32)
+    step = MetalStep((NY, NX), fused_columns=FUSED_COLUMNS, batch=BATCH)
+    try:
+        response = fill_response(step) if nonlocal_response else None
+        step.members()[...] = np.stack(
+            [np.full(BATCH, alpha), gs, np.full(BATCH, NL_INV_ISAT)], 1
+        )
+        if grid_medium:
+            alphas *= rng.random(alphas.shape, dtype=np.float32)
+            maps.append((MAP_ALPHA, mx.array(alphas)))
+        factors = member_factors((NY, NX), len(after), 22)
+        fill_factors(step, factors)
+        params = run_params(
+            FUSED_STEPS,
+            after=tuple(NL_DZ * w for w in after),
+            before=tuple(NL_DZ * w for w in before),
+            open_dz=NL_DZ * open_dz,
+            close_dz=NL_DZ * close_dz,
+            potential=kind,
+            nonlocal_response=nonlocal_response,
+        )
+        out = run_on(step, fields, params, maps)
+        assert_fused(step, fields, params)
+    finally:
+        step.close()
+    lengths = FUSED_STEPS * (len(before) + len(after)) + 2
+    transforms = FUSED_STEPS * len(after)
+    for m in range(BATCH):
+        turn = functools.partial(
+            nonlinear_length,
+            response=response,
+            potential=None if kind == PotentialKind.NONE else potential[m],
+            alpha=alphas[m],
+            g=gs[m],
+        )
+        propagators = [np.outer(rows, columns) for rows, columns in factors]
+        expected = split_reference(fields[m], propagators, params, turn)
+        bound = lengths * NONLOCAL_TOL + transforms * FUSED_TOL
+        assert relative_error(out[m], expected) <= bound
+
+
+def test_a_fused_batch_steps_each_member_bitwise_as_a_lone_plane():
+    """The same kernels at each member's offset: no member differs."""
+    fields = member_fields((NY, NX), BATCH, 23)
+    factors = member_factors((NY, NX), 1, 23)
+    params = run_params(FUSED_STEPS, after=(NL_DZ,))
+    runs = []
+    for values in (fields, *fields):
+        batch = BATCH if values.ndim == 3 else 1
+        step = MetalStep((NY, NX), fused_columns=FUSED_COLUMNS, batch=batch)
+        try:
+            fill_factors(step, factors)
+            step.members()[...] = (LOSS_ALPHA, NL_G, NL_INV_ISAT)
+            runs.append(run_on(step, values, params))
+            assert_fused(step, values, params)
+        finally:
+            step.close()
+    np.testing.assert_array_equal(runs[0], np.concatenate(runs[1:]))
+
+
+@pytest.mark.parametrize(
+    ("nonlocal_response", "passes"),
+    [(0, ["columns", "lines"]), (1, ["columns", "lines", "nonlinear"])],
+    ids=["local", "non-local"],
+)
+def test_a_fused_step_is_two_passes_and_steps_as_unprofiled(nonlocal_response, passes):
+    """Strang merged: its halves alone run a nonlinear pass; no kernel is filled."""
+    field = random_field()
+    step = MetalStep((NY, NX), fused_columns=FUSED_COLUMNS)
+    try:
+        fill_factors(step, member_factors((NY, NX), 1, 24))
+        fill_response(step)
+        step.members()[...] = (0.0, NL_G, NL_INV_ISAT)
+        params = run_params(
+            PROFILED_STEPS,
+            after=(NL_DZ,),
+            open_dz=NL_DZ / 2,
+            nonlocal_response=nonlocal_response,
+            serial=metal_step.new_serial(),
+        )
+        run_on(step, field, params)
+        made = step.context_bytes()
+        _, kinds, profiled = step.profile(params, field, PROFILE_CAPACITY)
+        names = [metal_step.PASS_NAMES[kind] for kind in kinds if kind != REST]
+        assert names == ["nonlinear", *passes * PROFILED_STEPS]
+        np.testing.assert_array_equal(profiled, run_on(step, field, params)[0])
+        assert step.context_bytes() == made
+        assert step.transform_uploads()[1] == [-1, -1, -1]
+    finally:
+        step.close()
+
+
+def test_a_fused_context_keeps_vkffts_step_on_a_grid_propagator():
+    """A full propagator has no factors: the fused context transforms it by VkFFT."""
+    wave = plane_wave()
+    grid = np.exp(2j * np.pi * np.random.default_rng(25).random((NY, NX)))
+    step = MetalStep((NY, NX), fused_columns=FUSED_COLUMNS)
+    try:
+        step.grid()[...] = (grid - 1) / (NY * NX)
+        out = run_on(
+            step, wave, run_params(1, after=(0.0,), propagator=PROPAGATOR_GRID)
+        )
+        assert relative_error(out, wave * grid[KY, KX]) <= PLANE_WAVE_TOL
+    finally:
+        step.close()

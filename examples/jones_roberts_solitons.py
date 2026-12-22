@@ -52,12 +52,13 @@ so this one simply runs on past the cell to :math:`\tau = 100` and watches.
    The step size for a run like this is a **stability** condition, not an
    accuracy one. Split-step applies the linear part exactly in Fourier space,
    so dispersion cannot limit accuracy on its own -- but on a finite-amplitude
-   background the nonlinear step couples modes, and past about a radian of
-   linear phase per step at the grid's highest wavenumber the resonant modes
-   grow out of round-off. It does not look numerical when it happens: the
-   background fills with density fluctuations of order the density itself and
-   thousands of spurious vortices, which reads as the fluid going turbulent.
-   The solver enforces the bound itself and warns when it reduces the step.
+   background the nonlinear step couples pairs of waves, which grow out of
+   round-off once the linear phase per step at the grid's highest wavenumber
+   plus the nonlinear one's share reaches :math:`\pi`. It does not look
+   numerical when it happens: the background fills with density fluctuations of
+   order the density itself and thousands of spurious vortices, which reads as
+   the fluid going turbulent. The solver enforces the bound itself and warns
+   when it reduces the step.
 """
 
 import matplotlib.pyplot as plt
@@ -103,6 +104,7 @@ DX = WINDOW / N_PTS
 # forms rather than only at the moment it does.
 TAU_END = 100
 LENGTH = TAU_END * Z_NL
+FOLLOW_EVERY = 120  # steps between two frames, dimensionless; a choice
 
 print(
     f"medium: Dn = {DN:.2e}, z_NL = {Z_NL * 1e3:.2f} mm, xi = {XI * 1e6:.1f} um "
@@ -233,7 +235,7 @@ frames, taus, gaps, counts, centres = [], [], [], [], []
 
 def follow(sim, A, z, i):
     """Sample the field, and how far apart the two circulations are."""
-    if i % 120:
+    if i % FOLLOW_EVERY:
         return
     field = sim.to_numpy(A)
     cols, rows, _ = singularities(field)
@@ -263,6 +265,10 @@ def follow(sim, A, z, i):
         row, col = np.unravel_index(np.argmin(near), near.shape)
         centres.append((float(row), float(col)))
     gaps.append(gap)
+
+
+# The run takes the steps between two frames in one launch.
+follow.steps_ahead = lambda sim, z, i: -i % FOLLOW_EVERY + 1
 
 
 simu.out_field(

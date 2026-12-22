@@ -1,6 +1,5 @@
 """CPU backend implementation."""
 
-import math
 import threading
 from collections.abc import Generator
 from contextlib import contextmanager
@@ -413,12 +412,12 @@ def _spectral_program(
 def _rk4_program(segment: Segment, step: SpectralStep) -> RK4Program | None:
     """Return the segment's RK4 step, or None where its operator does not separate."""
     (linear,) = segment.linear()
-    axes = None if linear.terms is None else linear.terms()
-    if axes is None:
+    terms = None if linear.increments is None else linear.increments()
+    if terms is None:
         return None
-    n_fft = math.prod(step.shape)
-    terms = tuple(np.ascontiguousarray(term / n_fft, dtype=step.dtype) for term in axes)
-    return RK4Program(terms, segment.delta_z)
+    # Each is over its own axis's length: over the other's too, an exact power of 2.
+    (along_y, along_x), (ny, nx) = terms, step.shape
+    return RK4Program((along_y / nx, along_x / ny), segment.delta_z)
 
 
 class CPUBackend(Backend):
@@ -459,6 +458,13 @@ class CPUBackend(Backend):
         """Allocate a real field array."""
         return np.zeros(shape, dtype=dtype)
 
+    def scaled_field(self, array: np.ndarray, factors: np.ndarray) -> np.ndarray:
+        """Return ``factors * array``, multiplied as real numbers in one pass."""
+        scaled = np.empty(array.shape, array.dtype)
+        real = factors.dtype
+        np.multiply(array.view(real), factors, out=scaled.view(real))
+        return scaled
+
     def broadcast_field(
         self, array: np.ndarray, batch: tuple, grid_rank: int
     ) -> np.ndarray:
@@ -473,6 +479,15 @@ class CPUBackend(Backend):
     def from_numpy(self, array: np.ndarray) -> np.ndarray:
         """Convert to contiguous array."""
         return np.ascontiguousarray(array)
+
+    def increment_grid(self, lead: tuple, planes: tuple, dtype: np.dtype) -> Any:
+        """Return ``P - 1``, multiplied out on the native pool."""
+        rows, columns, _ = planes[0]
+        grids = np.empty((len(planes), rows.size, *columns.shape), dtype)
+        for index, factors in enumerate(planes):
+            contiguous = map(np.ascontiguousarray, factors)
+            kernels_cpu.increment_grid(grids, index, *contiguous)
+        return grids.reshape(*lead, rows.size, *columns.shape)
 
     def _build_fft(
         self,

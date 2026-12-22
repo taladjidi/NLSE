@@ -8,7 +8,7 @@ One task each, from the first run to an upgrade.
   propagated through 1 cm of a Kerr medium, and the field read back.
 - [Choose a backend](how-to/choose-a-backend.md): the default kept, a backend
   chosen per solver, switched on an existing solver or forced for a process.
-- [Tune the CPU step](how-to/tune-the-cpu-step.md): the blocked CPU step
+- [Tune the CPU step](how-to/tune-the-cpu-step.md): the CPU step
   measured ahead of time, measured again or never, and the thread pool sized.
 - [Scan a parameter](how-to/broadcasting.md): one batched run over several
   fields or parameter values, and what a batch costs.

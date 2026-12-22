@@ -78,9 +78,9 @@ MIXED_RK4_PASSES = (
     + 2 * (2 + 6)  # y to k; y, k, u and s to s and y, twice
     + (3 + 4)  # y and s to s; y, s and u to u
 )
-# Array-sized reads and writes of a CUPY fused-axis step before the increment's
-# read: the column pass and the line pass, each reading and writing the field
-# (kernels/cupy_fused_axis.py).
+# Array-sized reads and writes of a fused-axis step (CUPY, CL) before the
+# increment's read: the column pass and the line pass, each reading and writing the field
+# (kernels/shared_source/fused_axis.h).
 FUSED_AXIS_PASSES = 4
 # Array-sized reads and writes of a Metal step (native/metal/step.cpp): the
 # nonlinear pass, four 1D transforms and the propagator, 2 each; as a
@@ -116,7 +116,7 @@ BEAM = {
 }
 BEAM_WAIST = 2e-3
 # Step every timed run takes (m): under the split-step dispersion limit of
-# BEAM's window up to 4096x4096, 3.11e-6 m there (`_dispersion_max_dz`).
+# BEAM's window up to 4096x4096, at least 3.11e-6 m there (`_dispersion_max_dz`).
 # A grid where the solver lowers it fails its measurement.
 STEP_DZ = 1e-6
 WARMUP_STEPS = 2  # steps run before timing, which build plans and kernels
@@ -736,10 +736,10 @@ def step_path(simu, method):
 
     Returns:
         str: "mixed" where the CPU ran in the mixed domain, either method,
-            "blocked" where it takes its three-pass split step, "fused" where CUPY's
-            fused-axis passes stepped the last run, "callbacks" where its
-            cuFFT store callbacks carry the propagator (forward transform) and
-            the nonlinear step (inverse transform), "accumulated" for its
+            "blocked" where it takes its three-pass split step, "fused" where
+            the fused-axis passes of CUPY or CL stepped the last run, "callbacks"
+            where CUPY's cuFFT store callbacks carry the propagator (forward
+            transform) and the nonlinear step (inverse transform), "accumulated" for its
             complex64 cuFFT step without them, "convolution" or "native"
             where the Metal step ran (`metal_path`), "separate" everywhere else.
             A native stepper that hands a run back after a failure, which it

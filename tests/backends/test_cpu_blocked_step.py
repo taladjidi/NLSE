@@ -22,7 +22,7 @@ from NLSE.backends import cpu_fft, cpu_tuning, cpu_wisdom, tune_cpu_step, tuning
 from NLSE.backends.cpu import CPUBackend, CPUPlan
 from NLSE.kernels import cpu as kernels, cpu_blocked
 from NLSE.kernels.cpu_blocked import TILES, BlockedStep
-from NLSE.solvers.nlse import _increment_factors
+from NLSE.solvers.propagator import _increment_factors
 from NLSE.utils import get_blocking_cache_path
 from scipy.constants import c, epsilon_0
 
@@ -878,22 +878,6 @@ def fixed_entry(backend, shape, dtype, threads):
     return entry_with()
 
 
-@pytest.fixture(scope="module")
-def group_wisdom(tmp_path_factory):
-    """Return the directory the tests sharing FFTW wisdom keep it in."""
-    return tmp_path_factory.mktemp("group_wisdom")
-
-
-@pytest.fixture
-def shared_wisdom(group_wisdom, monkeypatch):
-    """Keep FFTW wisdom in the group's directory, the tuning cache the test's own.
-
-    Each test planned its transforms from no wisdom, about 0.7 s a plan at
-    TUNED_GRID; a test that counts the plans measured must not use this.
-    """
-    monkeypatch.setattr(cpu_wisdom, "get_cache_dir", lambda: group_wisdom)
-
-
 @pytest.fixture
 def blocking(monkeypatch):
     """Blocking on, every measurement ``fixed_entry``, every step counted."""
@@ -1030,7 +1014,6 @@ def scripted_thread_time(fastest, run, arguments):
 
 
 @pytest.mark.parametrize("fastest", ["fewest", "most", "tie"])
-@pytest.mark.usefixtures("shared_wisdom")
 def test_a_tuning_keeps_the_transform_threads_of_the_fastest_unblocked_step(
     monkeypatch, fastest
 ):
@@ -1069,7 +1052,6 @@ def count_entry(count):
     return {"fft_threads": count, "timestamp": datetime.now().isoformat()}
 
 
-@pytest.mark.usefixtures("shared_wisdom")
 def test_a_grid_s_transforms_run_on_its_entry_s_thread_count(blocking):
     """The pool's without an entry; the entry's, cached or settled in the process.
 
@@ -1088,7 +1070,6 @@ def test_a_grid_s_transforms_run_on_its_entry_s_thread_count(blocking):
     assert transform_threads() == (count, count), "the settled entry was not read"
 
 
-@pytest.mark.usefixtures("shared_wisdom")
 def test_a_transform_thread_count_above_the_cap_is_refused(blocking):
     """An entry past the pool is not read; a plan past it raises.
 
@@ -1110,7 +1091,6 @@ def refuse_the_step_s_count():
     raise AssertionError("the step's thread count was read")
 
 
-@pytest.mark.usefixtures("shared_wisdom")
 def test_the_transforms_count_is_kept_under_the_pool_s_size(blocking, monkeypatch):
     """Tuned, kept and read by the pool's size, the step's count never read.
 
@@ -1395,6 +1375,7 @@ def test_the_switch_off_neither_measures_nor_blocks(blocking, monkeypatch):
     assert not get_blocking_cache_path().exists()
 
 
+@pytest.mark.usefixtures("own_wisdom")
 def test_forcing_measures_over_a_fresh_entry_once(blocking, monkeypatch):
     """NLSE_FORCE_TUNING=1: measured once in the process, cache or not."""
     write_cache(cached(entry_with(rows=None, threads=None)))
@@ -1452,7 +1433,6 @@ def script_control(monkeypatch, name):
 
 
 @pytest.mark.parametrize("name", sorted(CONTROLS))
-@pytest.mark.usefixtures("shared_wisdom")
 def test_a_tuning_is_cached_only_where_its_control_held(monkeypatch, name):
     """Kept where the unblocked step moved by CONTROL_DRIFT at most, either way.
 
@@ -1466,7 +1446,6 @@ def test_a_tuning_is_cached_only_where_its_control_held(monkeypatch, name):
 
 
 @pytest.mark.parametrize("name", sorted(CONTROLS))
-@pytest.mark.usefixtures("shared_wisdom")
 def test_a_tuning_with_candidates_takes_its_control_after_the_duel(monkeypatch, name):
     """The drift of a grid with blocked candidates is its unblocked step's.
 
@@ -1483,7 +1462,6 @@ def test_a_tuning_with_candidates_takes_its_control_after_the_duel(monkeypatch, 
     assert cpu_tuning._control_held(entry) is held
 
 
-@pytest.mark.usefixtures("shared_wisdom")
 def test_a_disturbed_tuning_is_kept_by_its_process_then_measured_again(
     monkeypatch, capsys
 ):
@@ -1524,7 +1502,6 @@ def scripted_time(blocked, run, arguments):
 @pytest.mark.parametrize(
     "blocked,chosen", [(0.85, True), (0.9, True), (0.92, False), (1.1, False)]
 )
-@pytest.mark.usefixtures("shared_wisdom")
 def test_the_blocked_step_is_chosen_only_by_the_margin(monkeypatch, blocked, chosen):
     """Faster by more than MARGIN, or not chosen: 0.92 wins by 8.7%.
 
@@ -1547,7 +1524,6 @@ def scripted_pad_time(unpadded, padded, run, arguments):
 
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
 @pytest.mark.parametrize("case", sorted(PAD_TIMES))
-@pytest.mark.usefixtures("shared_wisdom")
 def test_a_forced_tuning_stores_its_pad_and_keeps_the_bits(monkeypatch, dtype, case):
     """The pad is kept only by MARGIN, before blocking is decided, and cached.
 
@@ -1590,7 +1566,6 @@ def scripted_tile_time(run, arguments):
 
 
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
-@pytest.mark.usefixtures("shared_wisdom")
 def test_a_forced_tuning_stores_the_fastest_tile(monkeypatch, dtype):
     """The fastest of TILES, cached, read back and stepped on.
 
@@ -1617,7 +1592,6 @@ def noted_increment_time(buffers, run, arguments):
     return UNBLOCKED_S / 2
 
 
-@pytest.mark.usefixtures("shared_wisdom")
 def test_a_tuning_holds_one_increment_buffer(monkeypatch):
     """complex64's candidates, and the tiles, pads and plans after, share one buffer.
 
@@ -1667,7 +1641,6 @@ def noted_store_time(timed, times, run, arguments):
 
 
 @pytest.mark.parametrize("case", sorted(STORE_TIMES))
-@pytest.mark.usefixtures("shared_wisdom")
 def test_a_forced_tuning_stores_the_faster_store(monkeypatch, case):
     """The faster store, by any amount, its pad chosen for it, cached and read back.
 
@@ -1698,7 +1671,6 @@ def scripted_rows_time(rows, run, arguments):
     return ROWS_SECONDS[(arguments[0].streamed, arguments[0].rows == rows)]
 
 
-@pytest.mark.usefixtures("shared_wisdom")
 def test_each_store_is_tuned_on_its_own_rows(monkeypatch):
     """Catches the plain store timed only on the rows the streamed layout chose."""
     monkeypatch.setenv("NLSE_CPU_BLOCKING", "1")
@@ -1716,7 +1688,6 @@ def test_each_store_is_tuned_on_its_own_rows(monkeypatch):
     assert entry["blocked_ms"] == pytest.approx(ROWS_SECONDS[(False, True)] * 1e3)
 
 
-@pytest.mark.usefixtures("shared_wisdom")
 def test_a_library_without_streamed_stores_times_only_plain(monkeypatch):
     """Catches a streamed step timed, kept or read back where the library has none."""
     monkeypatch.setenv("NLSE_CPU_BLOCKING", "1")
@@ -1776,7 +1747,6 @@ def test_the_duel_times_both_runs_as_often_and_in_turn(monkeypatch):
     assert order[::2] == first
 
 
-@pytest.mark.usefixtures("shared_wisdom")
 def test_a_real_measurement_is_a_usable_entry(monkeypatch):
     """Timed for real on a small grid, candidates and all: an entry that agrees.
 
@@ -2070,19 +2040,17 @@ def test_a_second_step_size_steps_blocked_to_its_unblocked_result(
         )
 
 
-def test_a_twin_built_for_another_state_has_no_plane_factors():
-    """A twin the solver changed since building has no factors per plane.
+def test_a_step_built_for_another_state_has_no_plane_factors():
+    """A propagator the solver changed since building has no factors per plane.
 
-    Catches ``_factored_step`` building the factors of the solver as it is
-    now, here of another k2, for a twin of the solver as it was.
+    Catches ``_plane_factors`` building the factors of the solver as it is
+    now, here of another k2, for a step of the solver as it was.
     """
     simu = coupled_solver()
-    simu.propagator = simu._build_propagator(np.dtype(np.complex64), SOLVERS["NLSE"][2])
-    simu._update_propagator_fft()
-    twin = simu._propagator_fft
-    assert simu._plane_factors(twin, True) is not None, "no factors to go stale"
+    step = simu._step_for(np.dtype(np.complex64), SOLVERS["NLSE"][2])
+    assert simu._plane_factors(step) is not None, "no factors to go stale"
     simu.k2 = STALE_K2_RATIO * simu.k
-    assert simu._plane_factors(twin, True) is None
+    assert simu._plane_factors(step) is None
 
 
 def ddgpe_run():
@@ -2140,7 +2108,7 @@ def test_the_coupled_solver_steps_blocked_to_the_unblocked_result(
 
 def test_a_cavity_s_propagator_has_no_factors_per_plane():
     """DDGPE's cavity dispersion has a cross term: its linear step stays unblocked."""
-    assert DDGPE(**ARGUMENTS[DDGPE])._plane_dispersion_axes() is None
+    assert DDGPE(**ARGUMENTS[DDGPE])._dispersion_planes() is None
 
 
 def test_a_stack_s_plan_steps_on_its_grid_s_step(blocking):
@@ -2458,6 +2426,7 @@ def scripted_plan_time(made, fastest, run, arguments):
     return FASTEST_PLAN_S if fast else OTHER_PLAN_S
 
 
+@pytest.mark.usefixtures("own_wisdom")
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
 @pytest.mark.parametrize("fastest", [0, cpu_wisdom.ROW_CANDIDATES - 1])
 def test_a_tuning_keeps_the_fastest_row_plans_and_steps_with_them(
@@ -2505,6 +2474,7 @@ def test_a_tuning_keeps_the_fastest_row_plans_and_steps_with_them(
     )
 
 
+@pytest.mark.usefixtures("own_wisdom")
 def test_a_row_wisdom_file_without_the_grid_is_measured_and_rewritten():
     """Wisdom FFTW cannot plan the rows from is measured over, once."""
     dtype = np.dtype(np.complex64)
@@ -2525,6 +2495,7 @@ def holds_both_directions(shape, dtype, threads):
     )
 
 
+@pytest.mark.usefixtures("own_wisdom")
 def test_forced_tuning_measures_each_wisdom_file_once_then_reads_it(monkeypatch):
     """NLSE_FORCE_TUNING=1: the settled step takes the row plans the tuner kept.
 
@@ -2556,6 +2527,7 @@ def refuse_every_lock(lock, label):
     return False
 
 
+@pytest.mark.usefixtures("own_wisdom")
 def test_the_row_wisdom_is_written_while_another_process_holds_a_lock(monkeypatch):
     """The tuner's winner reaches its file, whatever lock a planning holds.
 

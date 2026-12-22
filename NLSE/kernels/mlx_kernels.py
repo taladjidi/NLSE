@@ -15,7 +15,7 @@ from typing import Any
 import mlx.core as mx
 import numpy as np
 
-from ..backends.backend import Splitting
+from ..backends.backend import Splitting, multiplier_of
 from . import moments, templating
 from .batching import (
     check_device_map,
@@ -26,7 +26,7 @@ from .batching import (
 from .chi import check_chi_arguments, check_noise_arguments, chi_potential
 from .templating import rabi_slope as rabi_slope
 
-# nlse_turn and nlse_rotate, the Metal kernels' rotation (native/metal's too).
+# nlse_rotate and nlse_pair_loss, the Metal kernels' helpers (native/metal's too).
 ROTATION_HEADER = Path(__file__).parent / "mlx_source" / "rotation.metal"
 # Threads per threadgroup of the rotation kernel: the lossy kernel's width.
 ROTATION_THREADGROUP = (256, 1, 1)
@@ -315,6 +315,71 @@ def _apply_lossy(A, dz, alpha, g, Isat, V=None):
     )[0]
 
 
+# A coupled pair's solved step, nlse_pair_loss, as one Metal kernel for the reason
+# above: a thread per point x of pair gid.y, whose components are 2 grids of A.
+_PAIR_LOSSY_BODY = """
+    uint i = thread_position_in_grid.y * threads_per_grid.x + thread_position_in_grid.x;
+    uint i1 = i + thread_position_in_grid.y * threads_per_grid.x;
+    uint i2 = i1 + threads_per_grid.x;
+    float2 a1 = float2(A[i1].real, A[i1].imag);
+    float2 a2 = float2(A[i2].real, A[i2].imag);
+    float sq1 = a1.x * a1.x + a1.y * a1.y;
+    float sq2 = a2.x * a2.x + a2.y * a2.y;
+    float x1 = sq1 / Isat1;
+    float x2 = sq2 / Isat2;
+    float u1 = 2.0f * alpha1 * dz;
+    float u2 = 2.0f * alpha2 * dz;
+    // (P, q1, q2). The caller has already checked u1 and u2 are inside its range.
+    float3 loss = nlse_pair_loss(1.0f / (1.0f + x1 + x2), x1, x2, u1, u2);
+    sq1 *= loss.y;
+    sq2 *= loss.z;
+    a1 = nlse_rotate(a1, dz * ((g11 * sq1 + g12 * sq2) * loss.x%s));
+    a2 = nlse_rotate(a2, dz * ((g22 * sq2 + g21 * sq1) * loss.x%s));
+    a1 = nlse_lose(a1, loss.x * u1 * loss.y);
+    a2 = nlse_lose(a2, loss.x * u2 * loss.z);
+    out[i1] = complex64_t(a1.x, a1.y);
+    out[i2] = complex64_t(a2.x, a2.y);
+"""
+# The coupled medium's names in that body, in split_step_coupled_fused's order.
+_PAIR_MEDIUM = ["alpha1", "alpha2", "g11", "g12", "g21", "g22", "Isat1", "Isat2"]
+
+
+@functools.cache
+def _pair_lossy_kernel(has_V):
+    """Return the Metal kernel for a pair's solved step, with or without real potentials."""
+    potentials = ["V1", "V2"] if has_V else []
+    return mx.fast.metal_kernel(
+        name=f"nlse_pair_lossy_{'V' if has_V else 'noV'}",
+        input_names=["A", "dz", *_PAIR_MEDIUM, *potentials],
+        output_names=["out"],
+        source=_PAIR_LOSSY_BODY % ((" + V1[i]", " + V2[i]") if has_V else ("", "")),
+        header=ROTATION_HEADER.read_text(),
+    )
+
+
+def _apply_pair_lossy(A, dz, medium, potentials, axes):
+    """Apply the solved real-space step to a coupled field in one kernel.
+
+    Args:
+        A (mx.array): The coupled field, (..., 2, *grid), complex64.
+        dz (mx.array): Step length.
+        medium (tuple of mx.array): The eight constants, in ``_PAIR_MEDIUM``'s order.
+        potentials (tuple of mx.array): The two real scaled potentials, or empty.
+        axes (tuple of int): The grid's axes, negative.
+
+    Returns:
+        mx.array: The coupled field after the step.
+    """
+    points = math.prod(A.shape[-len(axes) :])
+    return _pair_lossy_kernel(bool(potentials))(
+        inputs=[A, dz, *medium, *potentials],
+        grid=(points, A.size // (2 * points), 1),
+        threadgroup=(256, 1, 1),
+        output_shapes=[A.shape],
+        output_dtypes=[A.dtype],
+    )[0]
+
+
 # The generator of native/cpu/noise.cpp: its functions, then one thread per
 # pair of elements, Philox's four words making two normals.
 NOISE_HEADER = Path(__file__).parent / "mlx_source" / "noise.metal"
@@ -490,6 +555,38 @@ def _loss_mode(alpha, dz, g, Isat, A=None, V=None):
     return LossMode.GENERAL
 
 
+def _pair_loss_mode(dz, medium, component_shape, potentials):
+    """Say which real-space graph a coupled step takes, as ``_loss_mode`` does.
+
+    Args:
+        dz (float or mx.array): Step length.
+        medium (tuple): The eight constants, in ``_PAIR_MEDIUM``'s order.
+        component_shape (tuple): One component's shape, (..., *grid).
+        potentials (tuple of mx.array): The two scaled potentials, or empty.
+
+    Returns:
+        LossMode: ``LOSSLESS``, ``SOLVED`` or ``GENERAL``.
+    """
+    d, *constants = (_host_scalar(value) for value in (dz, *medium))
+    alphas = constants[:2]
+    if d is None or None in alphas:
+        return LossMode.GENERAL
+    elif alphas == [0.0, 0.0]:
+        return LossMode.LOSSLESS
+    elif None in constants:
+        return LossMode.GENERAL
+    # real, and one value per point of each pair: the kernel reads one flat id
+    elif any(
+        V.shape != component_shape or mx.issubdtype(V.dtype, mx.complexfloating)
+        for V in potentials
+    ):
+        return LossMode.GENERAL
+    elif all(abs(2 * alpha * d) <= _LOSS_SOLVED_LIMIT for alpha in alphas):
+        return LossMode.SOLVED
+    else:
+        return LossMode.GENERAL
+
+
 def _is_lossless(alpha):
     """Say whether ``alpha`` is a host zero, which needs no device read.
 
@@ -532,16 +629,61 @@ def _nl_prop_without_V_lossless_pure(A, A_sq, dz, g, Isat):
     return _nl_step_lossless(A, A_sq, dz, g, Isat)
 
 
-def _nl_prop_c_pure(A1, A_sq_1, A_sq_2, dz, alpha, V, g11, g12, Isat1, Isat2):
-    sat = 1 / (1 + A_sq_1 / Isat1 + A_sq_2 / Isat2)
-    phase_rate = g11 * A_sq_1 * sat + g12 * A_sq_2 * sat
-    return _stepped(A1, dz, phase_rate, alpha * sat, V)
+def _mean_decay(v):
+    """Return ``(1 - exp(-v)) / v`` to ``v^3`` (rotation.metal's nlse_mean_decay)."""
+    return 1 - 0.5 * v * (1 - v / 3 * (1 - 0.25 * v))
 
 
-def _nl_prop_without_V_c_pure(A1, A_sq_1, A_sq_2, dz, alpha, g11, g12, Isat1, Isat2):
+def _pair_loss(sq1, sq2, dz, alpha1, alpha2, Isat1, Isat2):
+    """Return a coupled step's loss, solved per element or frozen (``_nl_step``).
+
+    Args:
+        sq1 (mx.array): The first component's intensity entering the step.
+        sq2 (mx.array): The second's.
+        dz (mx.array): Step length.
+        alpha1 (mx.array): The first component's loss coefficient.
+        alpha2 (mx.array): The second's.
+        Isat1 (mx.array): The first component's saturation intensity.
+        Isat2 (mx.array): The second's.
+
+    Returns:
+        tuple of mx.array: ``solved``; the saturation the step sees; each
+            intensity's mean decay over the step.
+    """
+    x1, x2 = sq1 / Isat1, sq2 / Isat2
+    sat = 1 / (1 + x1 + x2)
+    u1, u2 = 2 * alpha1 * dz, 2 * alpha2 * dz
+    # nlse_pair_loss of mlx_source/rotation.metal
+    lost = x1 * u1 + x2 * u2
+    P = sat * (1 + 0.5 * sat * sat * lost)
+    spent = 1 + x1 * _mean_decay(P * u1) + x2 * _mean_decay(P * u2)
+    P = P - (P * spent - 1) * sat * (1 + sat * P * lost)
+    solved = mx.maximum(mx.abs(u1), mx.abs(u2)) <= _LOSS_SOLVED_LIMIT
+    return (
+        solved,
+        mx.where(solved, P, sat),
+        mx.where(solved, _mean_decay(P * u1), 1),
+        mx.where(solved, _mean_decay(P * u2), 1),
+    )
+
+
+def _lose(turned, solved, dz, alpha, P, q):
+    """Return a turned component after its loss, as ``_nl_step`` ends."""
+    x = 2 * alpha * dz * P * q
+    d = -x / (1 + mx.sqrt(mx.maximum(1 - x, 0)))
+    return mx.where(solved, turned + turned * d, mx.exp(-alpha * P * dz) * turned)
+
+
+def _nl_prop_c_pure(A1, A_sq_1, A_sq_2, dz, alpha, g11, g12, Isat1, Isat2, alpha2, *V):
+    solved, P, q1, q2 = _pair_loss(A_sq_1, A_sq_2, dz, alpha, alpha2, Isat1, Isat2)
+    turned = _stepped(A1, dz, (g11 * A_sq_1 * q1 + g12 * A_sq_2 * q2) * P, None, *V)
+    return _lose(turned, solved, dz, alpha, P, q1)
+
+
+def _nl_prop_c_lossless_pure(A1, A_sq_1, A_sq_2, dz, alpha, g11, g12, Isat1, Isat2, *V):
     sat = 1 / (1 + A_sq_1 / Isat1 + A_sq_2 / Isat2)
     phase_rate = g11 * A_sq_1 * sat + g12 * A_sq_2 * sat
-    return _stepped(A1, dz, phase_rate, alpha * sat)
+    return _stepped(A1, dz, phase_rate, alpha * sat, *V)
 
 
 def _square_mod_pure(A, _A_sq):
@@ -606,7 +748,7 @@ _c_nl_prop_lossless = mx.compile(_nl_prop_lossless_pure)
 _c_nl_prop_without_V = mx.compile(_nl_prop_without_V_pure)
 _c_nl_prop_without_V_lossless = mx.compile(_nl_prop_without_V_lossless_pure)
 _c_nl_prop_c = mx.compile(_nl_prop_c_pure)
-_c_nl_prop_without_V_c = mx.compile(_nl_prop_without_V_c_pure)
+_c_nl_prop_c_lossless = mx.compile(_nl_prop_c_lossless_pure)
 _c_square_mod = mx.compile(_square_mod_pure)
 _c_square_mod_nl_prop = mx.compile(_square_mod_nl_prop_pure)
 _c_square_mod_nl_prop_lossless = mx.compile(_square_mod_nl_prop_lossless_pure)
@@ -677,6 +819,28 @@ def nl_prop_without_V(
     )
 
 
+def _coupled_component(A1, A_sq_1, A_sq_2, dz, medium, *V):
+    """Step one component of a pair: ``nl_prop_c``, V given or not.
+
+    Args:
+        A1 (mx.array): The component to step.
+        A_sq_1 (mx.array): Its intensity.
+        A_sq_2 (mx.array): The other component's.
+        dz (float): Step length.
+        medium (tuple): alpha, g11, g12, Isat1, Isat2, alpha2.
+        *V (mx.array): Its scaled potential, if there is one.
+
+    Returns:
+        mx.array: The component after the step.
+    """
+    *own, alpha2 = medium
+    fields, constants = (A1, A_sq_1, A_sq_2), (_to_mx(value) for value in (dz, *own))
+    if _is_lossless(own[0]) and _is_lossless(alpha2):
+        return _c_nl_prop_c_lossless(*fields, *constants, *V)
+    else:
+        return _c_nl_prop_c(*fields, *constants, _to_mx(alpha2), *V)
+
+
 def nl_prop_c(
     A1: mx.array,
     A_sq_1: mx.array,
@@ -688,6 +852,7 @@ def nl_prop_c(
     g12: float,
     Isat1: float,
     Isat2: float,
+    alpha2: float,
 ) -> mx.array:
     """Apply coupled real space terms with potential.
 
@@ -696,28 +861,19 @@ def nl_prop_c(
         A_sq_1 (mx.array): The field modulus squared (1st component)
         A_sq_2 (mx.array): The field modulus squared (2nd component)
         dz (float): Propagation step in m
-        alpha (float): Losses
+        alpha (float): Losses of the first component
         V (mx.array): Potential
         g11 (float): Intra-component interactions
         g12 (float): Inter-component interactions
         Isat1 (float): Saturation parameter of first component
-        Isat2 (float): Saturation parameter of second component.
+        Isat2 (float): Saturation parameter of second component
+        alpha2 (float): Losses of the second component
 
     Returns:
         mx.array: The propagated field.
     """
-    return _c_nl_prop_c(
-        A1,
-        A_sq_1,
-        A_sq_2,
-        _to_mx(dz),
-        _to_mx(alpha),
-        V,
-        _to_mx(g11),
-        _to_mx(g12),
-        _to_mx(Isat1),
-        _to_mx(Isat2),
-    )
+    medium = (alpha, g11, g12, Isat1, Isat2, alpha2)
+    return _coupled_component(A1, A_sq_1, A_sq_2, dz, medium, V)
 
 
 def nl_prop_without_V_c(
@@ -730,6 +886,7 @@ def nl_prop_without_V_c(
     g12: float,
     Isat1: float,
     Isat2: float,
+    alpha2: float,
 ) -> mx.array:
     """Apply coupled real space terms without potential.
 
@@ -738,26 +895,18 @@ def nl_prop_without_V_c(
         A_sq_1 (mx.array): The field modulus squared (1st component)
         A_sq_2 (mx.array): The field modulus squared (2nd component)
         dz (float): Propagation step in m
-        alpha (float): Losses
+        alpha (float): Losses of the first component
         g11 (float): Intra-component interactions
         g12 (float): Inter-component interactions
         Isat1 (float): Saturation parameter of first component
-        Isat2 (float): Saturation parameter of second component.
+        Isat2 (float): Saturation parameter of second component
+        alpha2 (float): Losses of the second component
 
     Returns:
         mx.array: The propagated field.
     """
-    return _c_nl_prop_without_V_c(
-        A1,
-        A_sq_1,
-        A_sq_2,
-        _to_mx(dz),
-        _to_mx(alpha),
-        _to_mx(g11),
-        _to_mx(g12),
-        _to_mx(Isat1),
-        _to_mx(Isat2),
-    )
+    medium = (alpha, g11, g12, Isat1, Isat2, alpha2)
+    return _coupled_component(A1, A_sq_1, A_sq_2, dz, medium)
 
 
 def square_mod(A: mx.array, A_sq: mx.array) -> mx.array:
@@ -1303,7 +1452,7 @@ def split_step_fused(
 
     Args:
         A (mx.array): The field to propagate.
-        propagator (mx.array): P - 1, the propagator less 1: the step adds IFFT((P - 1) FFT(A)).
+        propagator (StepPropagator or mx.array): P - 1, the propagator less 1: the step adds IFFT((P - 1) FFT(A)).
         V_scaled (mx.array or None): Pre-scaled potential (V * k/2), or None.
         dz (float): Nonlinear step (whole for Lie, half for Strang).
         alpha (float): Loss coefficient (half of total).
@@ -1333,8 +1482,7 @@ def split_step_fused(
             splitting, V_scaled is not None, axes, mode
         )
     fn = _SPLIT_STEP_CACHE[key]
-    if built is not None:
-        propagator = built
+    propagator = multiplier_of(propagator) if built is None else built
     if V_scaled is not None:
         return fn(
             A,
@@ -1782,28 +1930,39 @@ def _pair(A1, A2, axes):
     return mx.stack([A1, A2], axis=-1 - len(axes))
 
 
-def _coupled_nonlinear(A1, A2, dz, medium, potentials):
+def _coupled_nonlinear(A, dz, medium, potentials, axes, mode):
     """Apply the real-space terms to both components.
 
     Args:
-        A1 (mx.array): First component.
-        A2 (mx.array): Second component.
+        A (mx.array): The coupled field.
         dz (mx.array): Step of the nonlinear term.
         medium (tuple): alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2.
         potentials (tuple): The two scaled potentials, or empty.
+        axes (tuple): The grid's axes, negative.
+        mode (LossMode): Which graph, from ``_pair_loss_mode``.
 
     Returns:
-        tuple: The two components after the step.
+        mx.array: The coupled field after the step.
     """
+    if mode is LossMode.SOLVED:
+        return _apply_pair_lossy(A, dz, medium, potentials, axes)
     alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2 = medium
+    A1, A2 = _components(A, axes)
     sq1 = (A1 * mx.conj(A1)).real
     sq2 = (A2 * mx.conj(A2)).real
-    sat = 1 / (1 + sq1 / Isat1 + sq2 / Isat2)
     V1, V2 = potentials if potentials else (None, None)
-    return (
-        _stepped(A1, dz, (g11 * sq1 + g12 * sq2) * sat, alpha1 * sat, V1),
-        _stepped(A2, dz, (g22 * sq2 + g21 * sq1) * sat, alpha2 * sat, V2),
-    )
+    if mode is LossMode.LOSSLESS:
+        sat = 1 / (1 + sq1 / Isat1 + sq2 / Isat2)
+        A1 = _stepped(A1, dz, (g11 * sq1 + g12 * sq2) * sat, alpha1 * sat, V1)
+        A2 = _stepped(A2, dz, (g22 * sq2 + g21 * sq1) * sat, alpha2 * sat, V2)
+    else:
+        solved, P, q1, q2 = _pair_loss(sq1, sq2, dz, alpha1, alpha2, Isat1, Isat2)
+        sq1, sq2 = sq1 * q1, sq2 * q2
+        A1 = _stepped(A1, dz, (g11 * sq1 + g12 * sq2) * P, None, V1)
+        A2 = _stepped(A2, dz, (g22 * sq2 + g21 * sq1) * P, None, V2)
+        A1 = _lose(A1, solved, dz, alpha1, P, q1)
+        A2 = _lose(A2, solved, dz, alpha2, P, q2)
+    return _pair(A1, A2, axes)
 
 
 def _coupled_linear(A, propagator, axes):
@@ -1820,7 +1979,7 @@ def _coupled_linear(A, propagator, axes):
     return A + mx.fft.ifftn(mx.fft.fftn(A, axes=axes) * propagator, axes=axes)
 
 
-def _coupled_step(splitting, potential_count, axes, A, propagator, *rest):
+def _coupled_step(splitting, potential_count, axes, mode, A, propagator, *rest):
     """Run one coupled step: the body mx.compile traces, one graph per shape.
 
     A whole step (Lie: linear, nonlinear, then the Rabi rotation when its
@@ -1833,6 +1992,7 @@ def _coupled_step(splitting, potential_count, axes, A, propagator, *rest):
         splitting (Splitting): ``Splitting.LIE`` or ``Splitting.STRANG``.
         potential_count (int): 2 with a potential, 0 without.
         axes (tuple): FFT axes.
+        mode (LossMode): The real-space graph, from ``_pair_loss_mode``.
         A (mx.array): The coupled field.
         propagator (mx.array): P - 1 of each component.
         *rest (mx.array): The potentials if any, dz (half of it for Strang),
@@ -1850,25 +2010,22 @@ def _coupled_step(splitting, potential_count, axes, A, propagator, *rest):
     match splitting:
         case Splitting.LIE:
             A = _coupled_linear(A, propagator, axes)
-            A1, A2 = _coupled_nonlinear(*_components(A, axes), dz, medium, potentials)
+            A = _coupled_nonlinear(A, dz, medium, potentials, axes, mode)
             if rotation:
-                A1, A2 = _rabi_coupling_pure(A1, A2, *rotation)
+                A = _pair(*_rabi_coupling_pure(*_components(A, axes), *rotation), axes)
         case Splitting.STRANG:
-            A1, A2 = _coupled_nonlinear(*_components(A, axes), dz, medium, potentials)
-            A = _coupled_linear(_pair(A1, A2, axes), propagator, axes)
-            A1, A2 = _coupled_nonlinear(*_components(A, axes), dz, medium, potentials)
+            A = _coupled_nonlinear(A, dz, medium, potentials, axes, mode)
+            A = _coupled_linear(A, propagator, axes)
+            A = _coupled_nonlinear(A, dz, medium, potentials, axes, mode)
         case _:
             raise ValueError(f"No fused coupled step for {splitting}")
-    return _pair(A1, A2, axes)
+    return A
 
 
-def _make_split_step_coupled(splitting, has_V, axes):
-    """Compile the fused coupled step for one splitting, with or without a potential."""
-    return mx.compile(
-        functools.partial(
-            _coupled_step, splitting, COUPLED_POTENTIAL_COUNT if has_V else 0, axes
-        )
-    )
+def _make_split_step_coupled(splitting, has_V, axes, mode):
+    """Compile the fused coupled step for one splitting, potential or not, and loss mode."""
+    count = COUPLED_POTENTIAL_COUNT if has_V else 0
+    return mx.compile(functools.partial(_coupled_step, splitting, count, axes, mode))
 
 
 _SPLIT_STEP_COUPLED_CACHE: dict[tuple, Callable] = {}
@@ -1928,17 +2085,17 @@ def split_step_coupled_fused(
     axes = plan
     has_V = V1_scaled is not None
     has_omega = omega is not None and splitting is Splitting.LIE
-    key = (splitting, has_V, axes)
+    potentials = (V1_scaled, V2_scaled) if has_V else ()
+    medium = (alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2)
+    component_shape = (*A.shape[: -1 - len(axes)], *A.shape[-len(axes) :])
+    mode = _pair_loss_mode(dz, medium, component_shape, potentials)
+    key = (splitting, has_V, axes, mode)
     if key not in _SPLIT_STEP_COUPLED_CACHE:
         _SPLIT_STEP_COUPLED_CACHE[key] = _make_split_step_coupled(
-            splitting, has_V, axes
+            splitting, has_V, axes, mode
         )
     fn = _SPLIT_STEP_COUPLED_CACHE[key]
-    potentials = (V1_scaled, V2_scaled) if has_V else ()
-    scalars = tuple(
-        _to_mx(value)
-        for value in (dz, alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2)
-    )
+    scalars = tuple(_to_mx(value) for value in (dz, *medium))
     if omega is None:
         return fn(A, propagator, *potentials, *scalars)
     turn = _rabi_turn(omega * dz)

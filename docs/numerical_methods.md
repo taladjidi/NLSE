@@ -101,9 +101,12 @@ the field fills, and the field itself is rounded once a step, where the change
 is added. On a plane wave over $10^4$ steps that is 50 to 450 times less phase
 error, by backend (the table is in the [changelog](changelog.md)).
 
-The factor $e^{-i\frac{\mathbf{k}^2}{2k_0}\delta z} - 1$ is computed on the
-host in `complex128` with `expm1` and rounded to `complex64` once: computed at
-the field's width, $e^{x} - 1$ would keep only the rounding of the 1 near
+The factor $e^{-i\frac{\mathbf{k}^2}{2k_0}\delta z} - 1$ is built from factors
+per axis, computed on the host in `complex128` with `expm1`. The backend
+multiplies them out over the grid, within 5 `float32` eps of the two terms. The
+CPU, CUDA and the OpenCL devices with double precision multiply in double and
+round once; MLX and the other OpenCL devices (Apple's) multiply in `float32`.
+Computed at the field's width, $e^{x} - 1$ would keep only the rounding of the 1 near
 $\mathbf{k} = 0$. So `simu.propagator`, and what `split_step` takes, hold
 $P - 1$ in `complex64`, not $P$: a propagator assigned or passed by hand there
 has to be that difference too, built the same way, or the field comes out
@@ -162,10 +165,12 @@ of the time (CPU backend, M3 Max, at 3f8a5db8, 2026-12-08;
 
 Lie applies the nonlinear operator once per step. Strang puts a half
 nonlinear step either side of the linear one, for the same transform pair;
-consecutive steps also merge their touching half steps into one real-space
-pass, except with a callback, a non-local interaction, a complex potential, or
-in the coupled solvers (`CNLSE`, `CNLSE_1d`, `DDGPE`). Yoshida composes three
-Strang sub-steps, the middle one backwards. It is only worth it with a
+consecutive steps of one launch also merge their touching half steps into one
+real-space pass where the two compose exactly. They do not across a callback,
+with a complex potential, with a Rabi coupling, in `DDGPE`, or with a non-local
+response, unless CUPY's or OpenCL's own passes step it without loss. Yoshida
+composes three Strang sub-steps, the middle one backwards. It is only worth it
+with a
 `complex128` field: in `complex64`, round-off accumulating over steps sets the
 error long before the splitting does
 ([Round-off in `complex64`](#round-off-in-complex64)). It is valid with loss,
@@ -222,8 +227,23 @@ $y = |\psi|^2$, the phase over a step is
 $\frac{g}{\alpha}\left(y_\text{out} - y_\text{in}\right)$ whatever the
 saturation does in between, and $y_\text{out}$ follows from
 $\ln y + y/I_\text{sat}$ falling by $\alpha\,\delta z$. Each splitting keeps
-its order with loss. The coupled solvers and a complex potential still freeze
-the step (see [Physical validation](physical_validation.md#what-this-does-not-cover)).
+its order with loss. A complex potential is still applied with $|\psi|^2$ frozen
+(see [Physical validation](physical_validation.md#what-this-does-not-cover)).
+
+The coupled solvers have two intensities $y_c$, losses $\alpha_c$ and
+saturation intensities $I_c$ under one saturation,
+$s = 1/(1 + y_1/I_1 + y_2/I_2)$, so the phase is no longer a
+function of one intensity. Both still decay on the same clock,
+$\tau = \int s\,dz$: $y_c = y_{c,0}\,e^{-\alpha_c\tau}$. With
+$P = \tau/\delta z$ the mean saturation over the step,
+$u_c = \alpha_c\,\delta z$ and $q(v) = (1 - e^{-v})/v$, integrating
+$d\tau/dz = s$ leaves one equation for $P$:
+
+$$P\left[1 + \frac{y_{1,0}}{I_1}\,q(P u_1) + \frac{y_{2,0}}{I_2}\,q(P u_2)\right] = 1.$$
+
+Each component then loses the share $P u_c\,q(P u_c)$ of its intensity, and
+$\int y_c s\,dz = y_{c,0}\,q(P u_c)\,P\,\delta z$ is what the interaction reads.
+The kernels take one Newton pass from a guess exact to first order in $u$.
 
 A step may take out only a few percent of the intensity: $2\alpha\,\delta z$
 stays under `LOSS_PER_STEP_LIMIT` = 0.05. A coarser step is lowered, like
@@ -305,13 +325,22 @@ not silently carry into the next.
 
 The step is a stability condition, not only an accuracy choice. Split step
 solves the linear part exactly at any step, but on a finite-amplitude
-background the real-space step couples the modes, and past about a radian of
-linear phase per step on the grid's shortest wave those modes grow out of
-round-off ([Weideman and Herbst 1986](https://doi.org/10.1137/0723033)). It
-reads as turbulence, not as a numerical fault. The dispersion bound
-[below](#automatic-step-limit-enforcement) holds every split step under it,
-whatever the accuracy asked for, and it falls as $\delta x^2$ as the grid gets
-finer. RK4 has a stability limit of its own.
+background the real-space step couples pairs of waves, and they grow out of
+round-off unless the linear phase a step $\phi$ and the nonlinear one at the
+peak intensity, $\theta = g|A|^2 \delta z$, keep
+
+$$
+\phi + 2 \arctan \theta < \pi
+$$
+
+([Weideman and Herbst 1986](https://doi.org/10.1137/0723033)). A Rabi coupling
+$\Omega$ adds $|\Omega|\,\delta z$ to $\phi$. It reads as turbulence, not as a
+numerical fault. The dispersion bound
+[below](#automatic-step-limit-enforcement) holds a split step under it for the
+density the run starts with, whatever the accuracy asked for, and it falls as
+$\delta x^2$ as the grid gets finer. It is settled once: a density that rises
+afterwards (a focus, a collision) is not covered. RK4 has a stability limit of
+its own.
 
 ### Automatic computation
 
@@ -378,10 +407,14 @@ lowered that way.
   imprint $\pi$ of phase. The potential counts by its magnitude: one of both
   signs whose mean over the beam vanishes still turns the phase where the
   beam is.
-- The step at which the shortest wave on the grid turns by
-  `SPLIT_STEP_DISPERSION_PHASE_LIMIT` = 1 rad: the stability bound
-  [above](#step-size). On a vortex dipole the density stops converging
-  between 1.3 and 1.6 rad (4.1.0 in the [changelog](changelog.md)).
+- The stability bound [above](#step-size), solved at the peak intensity:
+  $\phi + 2\arctan\theta$ is held to `SPLIT_STEP_DISPERSION_PHASE_LIMIT` = 2.5
+  rad. $\phi$ is the phase of the shortest wave on the grid plus that of the
+  Rabi coupling; the potential does not count. Under gain, a drive, or loss
+  with a negative `delta_z`, which raise the density after the step is settled,
+  $\phi$ is also held to `SPLIT_STEP_PUMPED_PHASE_LIMIT` = 1 rad. With a Rabi
+  coupling and Strang splitting the closed form is sufficient: growth may start
+  later.
 - The loss ceiling above.
 - With a $\chi(I)$ table, the step over which $\chi$'s drift, as the
   absorption lowers the intensity, turns the phase by
@@ -432,6 +465,11 @@ operators, nonlocal responses and step-size grids they are built from up to
 `DISPERSION_CACHE_SIZE` = 16, the least recently used dropped first. When an adaptive callback changes the step, the
 propagator is rebuilt to match before the next step, and a step still in the
 cache costs nothing.
+
+An entry holds one factor per axis, and the matrix itself only once a kernel or
+`simu.propagator` reads it: the GPUs' fused passes over a 2D field never do. An
+array assigned to `simu.propagator` in a callback is what the steps after it take,
+until a callback returns a new step.
 
 ## Propagation distance
 

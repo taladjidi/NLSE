@@ -194,7 +194,18 @@ def test_a_table_that_is_not_there_is_not_invented():
         # cub name is shortened, and line_pass_chi follows line_pass (not in those runs).
         ("void line_pass<(bool)1>(const float2 *, float2 *)", "fused-axis line pass"),
         ("void line_pass_chi<(bool)0>(const float2 *)", "fused-axis line pass"),
+        ("void pair_pass<(bool)1>(const float2 *)", "fused-axis line pass"),
+        ("void polariton_pass<(bool)0>(const float2 *)", "fused-axis line pass"),
         ("col_pass", "fused-axis column pass"),
+        ("axis_line", "fused-axis line pass"),
+        ("axis_col", "fused-axis column pass"),
+        ("polariton_col", "fused-axis column pass"),
+        ("intensity_line", "fused-axis line pass"),
+        ("nonlocal_line", "fused-axis line pass"),
+        ("rk4_line", "fused-axis line pass"),
+        ("smooth_col", "fused-axis column pass"),
+        ("nonlocal_col", "fused-axis column pass"),
+        ("rk4_col", "fused-axis column pass"),
         (
             "entrypoint_nx2048_ny1_prec0_trp14_lyt0_twd0_eptx16_1_1_bpb1_mincta5",
             "transform",
@@ -243,13 +254,13 @@ def test_no_ratio_is_given_without_a_kernel_table(monkeypatch, capsys):
 
 
 @pytest.mark.parametrize("method", [Method.SPLIT_STEP, Method.RK4])
-def test_the_tracer_follows_a_cpu_run_step_by_step(method):
-    """The CPU transforms take ``normalize``, and a step asked is a step taken."""
-    _, _, recorder = trace_solvers.trace("NLSE", "CPU", TRACED_N, method, False)
-    assert recorder.calls[trace_solvers.STEP_KEY] == trace_solvers.STEPS
-    # complex64's split step transforms inside its linear increment.
-    inverse = recorder.calls["ifft"] + recorder.calls["linear_increment_step"]
-    assert recorder.calls["fft"] > 0 and inverse > 0
+@pytest.mark.parametrize("backend", list_available_backends())
+def test_the_tracer_follows_a_run_step_by_step(backend, method):
+    """A step asked is a step taken, and the tracer sees what each one calls."""
+    _, _, recorder = trace_solvers.trace("NLSE", backend, TRACED_N, method, False)
+    steps = recorder.calls[trace_solvers.STEP_KEY]
+    assert steps == trace_solvers.STEPS
+    assert recorder.calls.total() - steps >= trace_solvers.STEPS
 
 
 def test_the_tracer_refuses_a_run_whose_step_was_lowered(monkeypatch):

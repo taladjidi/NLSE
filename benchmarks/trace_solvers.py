@@ -69,6 +69,7 @@ PHASES = {
     "square_mod_rk4_nl_rhs_v": "RK4 rhs",
     "rk4_nl_rhs_c": "RK4 rhs",
     "rk4_nl_rhs_c_v": "RK4 rhs",
+    "linear_nonlinear_step": "whole step (fused)",
     "split_step_fused": "whole step (fused)",
     "split_step_coupled_fused": "whole step (fused)",
     "split_step_rk4_fused": "whole step (fused)",
@@ -189,9 +190,9 @@ def timed_method(recorder, key, real):
 def tracing(simu, nvtx=False):
     """Route a solver's kernels, transforms and steps through a recorder.
 
-    The steps run from Python (the base `execute_loop`): CUPY replays one
-    captured iteration as a CUDA graph, which shows a wrapper the capture and
-    nothing of the steps. The untraced total is timed apart, graph in use.
+    The steps run from Python (the base `open_segment` and `execute_loop`): a
+    native segment or a replayed CUDA graph shows a wrapper nothing of its steps.
+    The untraced total is timed apart, the backend's own way.
     """
     backend = simu._backend
     recorder = Recorder(backend, nvtx=nvtx)
@@ -208,6 +209,7 @@ def tracing(simu, nvtx=False):
         mock.patch.object(cls, "kernels", property(lambda self: traced)),
         mock.patch.object(cls, "fft", timed_fft),
         mock.patch.object(cls, "ifft", timed_ifft),
+        mock.patch.object(cls, "open_segment", Backend.open_segment),
         mock.patch.object(cls, "execute_loop", Backend.execute_loop),
         mock.patch.object(solver_cls, "_split_step", timed_step),
         mock.patch.object(solver_cls, "split_step_RK4", timed_rk4),
@@ -313,8 +315,8 @@ def report(
     print(
         f"  {STEPS} steps: {untraced * 1e3:.2f} ms untraced, "
         f"{traced * 1e3:.2f} ms traced "
-        f"({traced / untraced:.2f}x: synchronizing each call, and on CUPY "
-        f"also stepping from Python instead of replaying a CUDA graph)"
+        f"({traced / untraced:.2f}x: synchronizing each call, and stepping "
+        f"from Python instead of the backend's native loop or CUDA graph)"
     )
     print(f"  {'phase':<22} {'per step':>10} {'share':>7} {'calls/step':>11}")
     ordered = [p for p in PHASE_ORDER if p in by_phase]

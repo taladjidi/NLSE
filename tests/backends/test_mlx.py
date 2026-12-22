@@ -9,7 +9,7 @@ import pytest
 from NLSE import Splitting
 from NLSE.solvers.step_size import (
     CAPPED_STEP_FRACTION,
-    SPLIT_STEP_DISPERSION_PHASE_LIMIT,
+    SPLIT_STEP_PUMPED_PHASE_LIMIT,
 )
 from NLSE.utils import __MLX_AVAILABLE__
 
@@ -24,9 +24,10 @@ FACTORS_REMAINDER = 0.5
 FACTORS_BATCH = 3
 FACTORS_SEED = 0  # of the white-noise field, which fills every wavenumber
 # Phase per step on the grid's shortest wave, in rad: under the limit past which
-# out_field lowers the step (SPLIT_STEP_DISPERSION_PHASE_LIMIT, step_size.py), by
+# out_field lowers the step (SPLIT_STEP_PUMPED_PHASE_LIMIT, step_size.py, under the
+# limit with these cases' interaction and without it), by
 # its own margin. A factor off by a part in a thousand is then far past round-off.
-LINEAR_PHASE = CAPPED_STEP_FRACTION * SPLIT_STEP_DISPERSION_PHASE_LIMIT
+LINEAR_PHASE = CAPPED_STEP_FRACTION * SPLIT_STEP_PUMPED_PHASE_LIMIT
 # Roundings between one application by the factors and one by the grid: each
 # factor, their product, the grid's exponential. Its float32 argument adds
 # the largest phase, in eps. Measured 0.24 of the bound at most.

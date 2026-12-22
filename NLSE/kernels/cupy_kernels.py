@@ -13,7 +13,7 @@ from pathlib import Path
 import cupy as cp
 import numpy as np
 
-from ..backends.backend import INCREMENT_WEIGHT, Splitting
+from ..backends.backend import INCREMENT_WEIGHT, Splitting, multiplier_of
 from . import moments, templating
 from .batching import (
     RESERVOIR_FIELDS,
@@ -56,6 +56,29 @@ _SHARED_KERNELS = {}
 
 
 _KERNEL_NAMES: list = []
+
+
+def callback_steps(A, V_scaled, constants):
+    """Whether cuFFT's store callback can take a field's nonlinear step.
+
+    It reads the field and the potential by one flat offset, the potential at the
+    field's width, and constants that are numbers.
+
+    Args:
+        A (cp.ndarray): Field.
+        V_scaled (cp.ndarray or None): Pre-scaled potential, or None.
+        constants (tuple): ``(alpha, g, Isat)``.
+
+    Returns:
+        bool: False where the step stays a kernel's.
+    """
+    if batch_depth(constants, A.shape) or not A.flags.c_contiguous:
+        return False
+    return V_scaled is None or (
+        V_scaled.shape == A.shape
+        and V_scaled.flags.c_contiguous
+        and V_scaled.dtype in (A.dtype, np.finfo(A.dtype).dtype)
+    )
 
 
 def _kernel_names():
@@ -373,8 +396,10 @@ class CUDAKernels:
         )
         return A
 
-    @per_member(fields=(0, 1, 2), grids=(5,), params=(4, 6, 7, 8, 9))
-    def nl_prop_c(self, A1, A_sq_1, A_sq_2, dz, alpha, V, g11, g12, Isat1, Isat2):
+    @per_member(fields=(0, 1, 2), grids=(5,), params=(4, 6, 7, 8, 9, 10))
+    def nl_prop_c(
+        self, A1, A_sq_1, A_sq_2, dz, alpha, V, g11, g12, Isat1, Isat2, alpha2
+    ):
         """Coupled nonlinear propagation with potential.
 
         Args:
@@ -382,19 +407,20 @@ class CUDAKernels:
             A_sq_1 (cp.ndarray): Intensity of component 1
             A_sq_2 (cp.ndarray): Intensity of component 2
             dz (float): Propagation step
-            alpha (float): Loss coefficient
+            alpha (float): Loss coefficient (component 1)
             V (cp.ndarray): Potential array
             g11 (float): Self-interaction strength
             g12 (float): Cross-interaction strength
             Isat1 (float): Saturation intensity (component 1)
             Isat2 (float): Saturation intensity (component 2)
+            alpha2 (float): Loss coefficient (component 2)
 
         Returns:
             cp.ndarray: The modified field array A1.
         """
         kernels = self._get_kernels(A1.dtype)
         N = int(A1.size)
-        params = self._cast(A1.dtype, dz, alpha, g11, g12, Isat1, Isat2)
+        params = self._cast(A1.dtype, dz, alpha, g11, g12, Isat1, Isat2, alpha2)
         self._launch(
             self._v_kernel(kernels, "nl_prop_c", V),
             N,
@@ -407,9 +433,9 @@ class CUDAKernels:
         )
         return A1
 
-    @per_member(fields=(0, 1, 2), params=(4, 5, 6, 7, 8))
+    @per_member(fields=(0, 1, 2), params=(4, 5, 6, 7, 8, 9))
     def nl_prop_without_V_c(
-        self, A1, A_sq_1, A_sq_2, dz, alpha, g11, g12, Isat1, Isat2
+        self, A1, A_sq_1, A_sq_2, dz, alpha, g11, g12, Isat1, Isat2, alpha2
     ):
         """Coupled nonlinear propagation without potential.
 
@@ -418,18 +444,19 @@ class CUDAKernels:
             A_sq_1 (cp.ndarray): Intensity of component 1
             A_sq_2 (cp.ndarray): Intensity of component 2
             dz (float): Propagation step
-            alpha (float): Loss coefficient
+            alpha (float): Loss coefficient (component 1)
             g11 (float): Self-interaction strength
             g12 (float): Cross-interaction strength
             Isat1 (float): Saturation intensity (component 1)
             Isat2 (float): Saturation intensity (component 2)
+            alpha2 (float): Loss coefficient (component 2)
 
         Returns:
             cp.ndarray: The modified field array A1.
         """
         kernels = self._get_kernels(A1.dtype)
         N = int(A1.size)
-        params = self._cast(A1.dtype, dz, alpha, g11, g12, Isat1, Isat2)
+        params = self._cast(A1.dtype, dz, alpha, g11, g12, Isat1, Isat2, alpha2)
         self._launch(
             kernels["nl_prop_c"],
             N,
@@ -483,19 +510,21 @@ class CUDAKernels:
         self._grid_launch("nl_prop", (A, A_sq), (dz,), (alpha, g, Isat), None)
         return A
 
-    @per_member(fields=(0, 1, 2), grids=(4, 5, 6, 7, 8, 9))
-    def grid_nl_prop_c(self, A1, A_sq_1, A_sq_2, dz, alpha, V, g11, g12, Isat1, Isat2):
+    @per_member(fields=(0, 1, 2), grids=(4, 5, 6, 7, 8, 9, 10))
+    def grid_nl_prop_c(
+        self, A1, A_sq_1, A_sq_2, dz, alpha, V, g11, g12, Isat1, Isat2, alpha2
+    ):
         """``nl_prop_c`` with every medium term a grid."""
-        medium = (alpha, g11, g12, Isat1, Isat2)
+        medium = (alpha, g11, g12, Isat1, Isat2, alpha2)
         self._grid_launch("nl_prop_c", (A1, A_sq_1, A_sq_2), (dz,), medium, V)
         return A1
 
-    @per_member(fields=(0, 1, 2), grids=(4, 5, 6, 7, 8))
+    @per_member(fields=(0, 1, 2), grids=(4, 5, 6, 7, 8, 9))
     def grid_nl_prop_without_V_c(
-        self, A1, A_sq_1, A_sq_2, dz, alpha, g11, g12, Isat1, Isat2
+        self, A1, A_sq_1, A_sq_2, dz, alpha, g11, g12, Isat1, Isat2, alpha2
     ):
         """``nl_prop_without_V_c`` with every medium term a grid."""
-        medium = (alpha, g11, g12, Isat1, Isat2)
+        medium = (alpha, g11, g12, Isat1, Isat2, alpha2)
         self._grid_launch("nl_prop_c", (A1, A_sq_1, A_sq_2), (dz,), medium, None)
         return A1
 
@@ -885,9 +914,9 @@ class CUDAKernels:
 
         Args:
             A (cp.ndarray): Field, modified in place.
-            propagator (cp.ndarray):
+            propagator (StepPropagator or cp.ndarray):
                 Propagator pre-divided by the transform size: the inverse
-                transform here does not normalize.
+                transform here does not normalize. Read where factors has none.
             plan (_CuFFTPlan): Pre-built FFT plan.
             V_scaled (cp.ndarray or None): Pre-scaled potential, or None.
             dz (float): Distance the nonlinear step advances by.
@@ -905,15 +934,15 @@ class CUDAKernels:
             bool: Whether it happened. ``False`` leaves ``A`` untouched, and the
                 caller owes both steps.
         """
-        if batch_depth((alpha, g, Isat), A.shape):
+        if not callback_steps(A, V_scaled, (alpha, g, Isat)):
             return False
         alpha, g, Isat = (scalar_value(v) for v in (alpha, g, Isat))
-        if not plan.ifft_nonlinear_ready(A, V_scaled):
+        if not plan.ifft_nonlinear_ready(A.shape, A.dtype, V_scaled):
             return False
         built = None if factors is None else factors()
         out = plan.increment if A.dtype == np.complex64 else A
         if built is None or not plan.fft_propagate_separable(A, out, *built):
-            self.fft_propagate(plan, A, out, propagator)
+            self.fft_propagate(plan, A, out, multiplier_of(propagator))
         plan.ifft_nonlinear(out, A, V_scaled, dz, alpha, g, Isat)
         return True
 
@@ -1648,7 +1677,7 @@ class CUDAKernels:
         closing = RabiPlacement.NONE if omega is None else RabiPlacement.AFTER
 
         if splitting is Splitting.STRANG:
-            self._coupled_nonlinear(
+            self.coupled_nonlinear_step(
                 A, V1_scaled, V2_scaled, dz, physics, opening, plan.grid_rank
             )
 
@@ -1657,12 +1686,12 @@ class CUDAKernels:
         else:
             self.linear_step(A, propagator, plan, unnorm_ifft)
 
-        self._coupled_nonlinear(
+        self.coupled_nonlinear_step(
             A, V1_scaled, V2_scaled, dz, physics, closing, plan.grid_rank
         )
         return A
 
-    def _coupled_nonlinear(self, A, V1, V2, dz, physics, placement, grid_rank):
+    def coupled_nonlinear_step(self, A, V1, V2, dz, physics, placement, grid_rank):
         """Launch the interleaved nonlinear step and its Rabi rotation, per member.
 
         Args:

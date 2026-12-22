@@ -117,16 +117,9 @@ class GPE(NLSE):
         """Return what the GPE dispersion operator depends on: ``(NX, NY, m)``."""
         return (self.NX, self.NY, float(self.m))
 
-    def _compute_propagator_rk4(self) -> np.ndarray:
-        """Compute the raw GPE dispersion operator for RK4."""
-        return -1j * 0.5 * hbar * (self.Kxx**2 + self.Kyy**2) / self.m
-
-    def _dispersion_operator(self) -> np.ndarray:
-        """Return the GPE dispersion eigenvalues.
-
-        The GPE dispersion operator is hbar*K^2/(2m), unlike NLSE's K^2/(2k).
-        """
-        return 0.5 * hbar * (self.Kxx**2 + self.Kyy**2) / self.m
+    def _diffraction_rates(self) -> tuple[float, ...]:
+        """Return ``hbar / (2 m)``, unlike NLSE's ``1 / (2 k)``."""
+        return (0.5 * hbar / self.m,)
 
     def _step_constants(self) -> dict[str, Any]:
         """Return the per-step constants, with V and g|psi|^2 as rates.

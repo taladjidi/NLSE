@@ -25,10 +25,49 @@ inline {{FP_TYPE}} nlse_loss_factor(const {{FP_TYPE}} sat, const {{FP_TYPE}} u) 
     return P;
 }
 
+// (1 - exp(-v)) / v, the mean of exp(-v t) over t in [0, 1], to v^3 as
+// nlse_loss_factor is.
+inline {{FP_TYPE}} nlse_mean_decay(const {{FP_TYPE}} v) {
+    {{FP_TYPE}} series = 1.0{{FP_SUFFIX}} - 0.25{{FP_SUFFIX}} * v;
+    series = 1.0{{FP_SUFFIX}} - v * series / 3.0{{FP_SUFFIX}};
+    return 1.0{{FP_SUFFIX}} - 0.5{{FP_SUFFIX}} * v * series;
+}
+
+// nlse_loss_factor for two components, of intensities x Isat and losses u =
+// 2*alpha*dz: the mean P of the saturation over the step, and the mean decay q
+// of each one's intensity. P solves P (1 + x1 q1 + x2 q2) = 1: one Newton pass, its
+// slope's inverse to first order in u, from a guess exact to u, leaves an error
+// in u^4. Derivation in docs/numerical_methods.md.
+inline {{FP_TYPE}} nlse_pair_loss(
+    const {{FP_TYPE}} sat,
+    const {{FP_TYPE}} x1,
+    const {{FP_TYPE}} x2,
+    const {{FP_TYPE}} u1,
+    const {{FP_TYPE}} u2,
+    {{FP_TYPE}}* q1,
+    {{FP_TYPE}}* q2
+) {
+    {{FP_TYPE}} lost = x1 * u1 + x2 * u2;
+    {{FP_TYPE}} P = sat * (1.0{{FP_SUFFIX}} + 0.5{{FP_SUFFIX}} * sat * sat * lost);
+    {{FP_TYPE}} spent = 1.0{{FP_SUFFIX}} + x1 * nlse_mean_decay(P * u1) + x2 * nlse_mean_decay(P * u2);
+    P -= fma(P, spent, -1.0{{FP_SUFFIX}}) * sat * (1.0{{FP_SUFFIX}} + sat * P * lost);
+    *q1 = nlse_mean_decay(P * u1);
+    *q2 = nlse_mean_decay(P * u2);
+    return P;
+}
+
 // Largest |u| = |2*alpha*dz| the iteration is used at: past it the iteration
 // stops contracting and the kernels use the frozen step. A propagation stays
 // under a quarter of it (LOSS_PER_STEP_LIMIT in solvers/step_size.py).
 #define NLSE_LOSS_SOLVED_LIMIT 0.1
+
+// Whether a coupled step is solved: a loss at least, and none past the limit.
+// Without loss the frozen step is exact, and unchanged to the bit.
+inline bool nlse_pair_solved(const {{FP_TYPE}} u1, const {{FP_TYPE}} u2) {
+    const {{FP_TYPE}} limit = ({{FP_TYPE}})NLSE_LOSS_SOLVED_LIMIT;
+    return (u1 != 0.0{{FP_SUFFIX}} || u2 != 0.0{{FP_SUFFIX}})
+        && u1 <= limit && u1 >= -limit && u2 <= limit && u2 >= -limit;
+}
 
 // a * exp(i phase) as a + a*(cos phase - 1 + i sin phase): the half angle gives
 // cos - 1 to its own precision, so |a| is rounded once, in the final add, and a
@@ -39,6 +78,12 @@ inline {{FP2_TYPE}} nlse_rotate(const {{FP2_TYPE}} a, const {{FP_TYPE}} phase) {
     {{FP_TYPE}} cm1 = -2.0{{FP_SUFFIX}} * sh * sh;
     {{FP_TYPE}} s = 2.0{{FP_SUFFIX}} * sh * ch;
     return ({{FP2_TYPE}})(a.x + fma(a.x, cm1, -(a.y * s)), a.y + fma(a.x, s, a.y * cm1));
+}
+
+// a * sqrt(1 - lost), as square_mod_nl_prop's d times a added to a.
+inline {{FP2_TYPE}} nlse_lose(const {{FP2_TYPE}} a, const {{FP_TYPE}} lost) {
+    {{FP_TYPE}} d = -lost / (1.0{{FP_SUFFIX}} + sqrt(1.0{{FP_SUFFIX}} - lost));
+    return ({{FP2_TYPE}})(fma(a.x, d, a.x), fma(a.y, d, a.y));
 }
 
 // FUSED: square_mod + nl_prop
@@ -102,6 +147,38 @@ __kernel void apply_propagator(
     );
 }
 
+// P - 1 = (rows[y] + offsets[x]) * columns[x] into plane z of the grid, the
+// launch's global offset: y runs over the grid's first axis, x over the others,
+// raveled. The factors are double where the device has it, so P - 1 rounds once.
+__kernel void increment_grid(
+    __global {{FP2_TYPE}}* grid,
+    __global const {{FACTOR2_TYPE}}* rows,
+    __global const {{FACTOR2_TYPE}}* columns,
+    __global const {{FACTOR2_TYPE}}* offsets
+) {
+    int y = get_global_id(1);
+    int x = get_global_id(2);
+    int row = (int)get_global_id(0) * (int)get_global_size(1) + y;
+    {{FACTOR2_TYPE}} sum = rows[y] + offsets[x];
+    {{FACTOR2_TYPE}} column = columns[x];
+    grid[row * (int)get_global_size(2) + x] = convert_{{FP2_TYPE}}(
+        ({{FACTOR2_TYPE}})(
+            sum.x * column.x - sum.y * column.y,
+            sum.x * column.y + sum.y * column.x
+        )
+    );
+}
+
+// Each grid of A times its own real factor, into out.
+__kernel void scaled_field(
+    __global {{FP2_TYPE}}* out,
+    __global const {{FP2_TYPE}}* A,
+    __global const {{FP_TYPE}}* factors
+) {
+    size_t idx = get_global_id(1) * get_global_size(0) + get_global_id(0);
+    out[idx] = A[idx] * factors[get_global_id(1)];
+}
+
 // SEPARATE KERNELS (required when nl_length > 0 or for coupled solvers)
 // Convolution between square_mod and nl_prop requires separate kernel calls
 
@@ -150,7 +227,7 @@ __kernel void nl_prop(
 // {{END_GRID_BLOCK}}
 
 // Coupled nonlinear propagation (for CNLSE, DDGPE)
-// {{GRID_BLOCK}} alpha g11 g12 Isat1 Isat2
+// {{GRID_BLOCK}} alpha g11 g12 Isat1 Isat2 alpha2
 // {{VBLOCK}}
 __kernel void nl_prop_c(
     __global {{FP2_TYPE}}* A1,
@@ -162,13 +239,29 @@ __kernel void nl_prop_c(
     const {{FP_TYPE}} g11,
     const {{FP_TYPE}} g12,
     const {{FP_TYPE}} Isat1,
-    const {{FP_TYPE}} Isat2
+    const {{FP_TYPE}} Isat2,
+    const {{FP_TYPE}} alpha2
 ) {
     int idx = get_global_id(0);
-    {{FP_TYPE}} sat = 1.0{{FP_SUFFIX}} / (1.0{{FP_SUFFIX}} + A_sq_1[idx] / Isat1 + A_sq_2[idx] / Isat2);
-    {{FP_TYPE}} arg_real = -(alpha * sat V_LOSS(V, idx - (int)get_global_offset(0))) * dz;
-    {{FP_TYPE}} arg_imag = (g11 * A_sq_1[idx] * sat + g12 * A_sq_2[idx] * sat V_PHASE(V, idx - (int)get_global_offset(0))) * dz;
-    A1[idx] = exp(arg_real) * nlse_rotate(A1[idx], arg_imag);
+    // coupled_nl_prop_c's step, of this component alone
+    {{FP_TYPE}} u1 = 2.0{{FP_SUFFIX}} * alpha * dz;
+    {{FP_TYPE}} u2 = 2.0{{FP_SUFFIX}} * alpha2 * dz;
+    bool solved = nlse_pair_solved(u1, u2);
+    {{FP_TYPE}} alpha_left = solved ? 0.0{{FP_SUFFIX}} : alpha;
+    {{FP_TYPE}} q1 = 1.0{{FP_SUFFIX}};
+    {{FP_TYPE}} q2 = 1.0{{FP_SUFFIX}};
+    {{FP_TYPE}} sq1 = A_sq_1[idx];
+    {{FP_TYPE}} sq2 = A_sq_2[idx];
+    {{FP_TYPE}} sat = 1.0{{FP_SUFFIX}} / (1.0{{FP_SUFFIX}} + sq1 / Isat1 + sq2 / Isat2);
+    if (solved) {
+        sat = nlse_pair_loss(sat, sq1 / Isat1, sq2 / Isat2, u1, u2, &q1, &q2);
+        sq1 *= q1;
+        sq2 *= q2;
+    }
+    {{FP_TYPE}} arg_real = -(alpha_left * sat V_LOSS(V, idx - (int)get_global_offset(0))) * dz;
+    {{FP_TYPE}} arg_imag = (g11 * sq1 * sat + g12 * sq2 * sat V_PHASE(V, idx - (int)get_global_offset(0))) * dz;
+    {{FP2_TYPE}} out = exp(arg_real) * nlse_rotate(A1[idx], arg_imag);
+    A1[idx] = solved ? nlse_lose(out, sat * u1 * q1) : out;
 }
 // {{END_VBLOCK}}
 // {{END_GRID_BLOCK}}
@@ -506,26 +599,37 @@ __kernel void rabi_slope(
     k2[idx] += ({{FP2_TYPE}})(omega * a1.y, -omega * a1.x);
 }
 
-// One component of a coupled field (members, 2, size) += scale * profile. The
-// scale is scales[member] (per_member != 0) or the launch's (scale_r, scale_i);
-// the profile one grid of size points shared by every member (shared != 0) or
-// one per member.
+// One component of a coupled field (members, 2, size) += scale * profile, scales
+// [member] (per_member != 0) or (scale_r, scale_i). The profile broadcasts as
+// numpy's: block_stride 0 where every member shares it, row_stride and col_stride
+// 0 where that axis holds one value, blocks where batch axes broadcast partly.
 __kernel void add_to_component(
     __global {{FP2_TYPE}}* A,
     __global const {{FP2_TYPE}}* profile,
     __global const {{FP2_TYPE}}* scales,
+    __global const int* blocks,
     const {{FP_TYPE}} scale_r,
     const {{FP_TYPE}} scale_i,
     const int size,
     const int component,
-    const int shared,
+    const int nx,
+    const int block_stride,
+    const int row_stride,
+    const int col_stride,
+    const int indexed,
     const int per_member
 ) {
     int idx = get_global_id(0);
     int member = idx / size;
     int point = idx - member * size;
+    int block = indexed ? blocks[member] : member;
+    int at = point;  // a whole grid
+    if (row_stride != nx || col_stride != 1) {
+        int row = point / nx;
+        at = row * row_stride + (point - row * nx) * col_stride;
+    }
     {{FP2_TYPE}} s = per_member ? scales[member] : ({{FP2_TYPE}})(scale_r, scale_i);
-    {{FP2_TYPE}} p = profile[shared ? point : idx];
+    {{FP2_TYPE}} p = profile[block * block_stride + at];
     A[(2 * member + component) * size + point] +=
         ({{FP2_TYPE}})(s.x * p.x - s.y * p.y, s.x * p.y + s.y * p.x);
 }
@@ -533,7 +637,8 @@ __kernel void add_to_component(
 // ── Interleaved coupled kernels ─────────────────────────────────────────────
 // These process both components from a (2, N_sq) layout in a single kernel.
 // Each thread at idx processes A[idx] (comp 1) and A[idx + N_sq] (comp 2).
-// The saturation factor 1/(1 + |A1|^2/Isat1 + |A2|^2/Isat2) is computed once.
+// The saturation factor 1/(1 + |A1|^2/Isat1 + |A2|^2/Isat2) is computed once,
+// and where nlse_pair_solved, its mean over the step with the intensities'.
 
 // Coupled NL propagation on interleaved (2, N_sq) array. placement (a
 // RabiPlacement, templating.py) puts the Rabi rotation in the same pass.
@@ -566,19 +671,33 @@ __kernel void coupled_nl_prop_c(
     INCREMENT_ADD(a1, idx)
     INCREMENT_ADD(a2, idx + N_sq)
     if (placement == RABI_BEFORE) rabi_rotate(&a1, &a2, cosm1_val, sin_val);
+    {{FP_TYPE}} u1 = 2.0{{FP_SUFFIX}} * alpha1 * dz;
+    {{FP_TYPE}} u2 = 2.0{{FP_SUFFIX}} * alpha2 * dz;
+    bool solved = nlse_pair_solved(u1, u2);
+    {{FP_TYPE}} alpha1_left = solved ? 0.0{{FP_SUFFIX}} : alpha1;
+    {{FP_TYPE}} alpha2_left = solved ? 0.0{{FP_SUFFIX}} : alpha2;
+    {{FP_TYPE}} q1 = 1.0{{FP_SUFFIX}};
+    {{FP_TYPE}} q2 = 1.0{{FP_SUFFIX}};
     {{FP_TYPE}} sq1 = a1.x * a1.x + a1.y * a1.y;
     {{FP_TYPE}} sq2 = a2.x * a2.x + a2.y * a2.y;
     {{FP_TYPE}} sat = 1.0{{FP_SUFFIX}} / (1.0{{FP_SUFFIX}} + sq1 / Isat1 + sq2 / Isat2);
+    if (solved) {
+        sat = nlse_pair_loss(sat, sq1 / Isat1, sq2 / Isat2, u1, u2, &q1, &q2);
+        sq1 *= q1;
+        sq2 *= q2;
+    }
 
     // Component 1
-    {{FP_TYPE}} r1 = -(alpha1 * sat V_LOSS(V1, idx - (int)get_global_offset(0))) * dz;
+    {{FP_TYPE}} r1 = -(alpha1_left * sat V_LOSS(V1, idx - (int)get_global_offset(0))) * dz;
     {{FP_TYPE}} i1 = (g11 * sq1 * sat + g12 * sq2 * sat V_PHASE(V1, idx - (int)get_global_offset(0))) * dz;
     {{FP2_TYPE}} out1 = exp(r1) * nlse_rotate(a1, i1);
+    if (solved) out1 = nlse_lose(out1, sat * u1 * q1);
 
     // Component 2
-    {{FP_TYPE}} r2 = -(alpha2 * sat V_LOSS(V2, idx - (int)get_global_offset(0))) * dz;
+    {{FP_TYPE}} r2 = -(alpha2_left * sat V_LOSS(V2, idx - (int)get_global_offset(0))) * dz;
     {{FP_TYPE}} i2 = (g22 * sq2 * sat + g21 * sq1 * sat V_PHASE(V2, idx - (int)get_global_offset(0))) * dz;
     {{FP2_TYPE}} out2 = exp(r2) * nlse_rotate(a2, i2);
+    if (solved) out2 = nlse_lose(out2, sat * u2 * q2);
     if (placement == RABI_AFTER) rabi_rotate(&out1, &out2, cosm1_val, sin_val);
     A[idx] = out1;
     A[idx + N_sq] = out2;

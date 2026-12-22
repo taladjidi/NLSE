@@ -144,6 +144,8 @@ class NLSE_radial(NLSE_1d):
             wvl=wvl,
             backend=backend,
         )
+        # m^2, the mean node: _field_sums weighs by area over it.
+        self._norm_grid_factor = float(self.node_area.mean())
 
     def _build_grid(self) -> None:
         """Build the Hankel grid on the disc of diameter ``window[0]``.
@@ -160,10 +162,6 @@ class NLSE_radial(NLSE_1d):
     def _relative_area(self) -> np.ndarray:
         """Return the nodes' areas over their mean: the weights of a sum over nodes."""
         return self.node_area / self.node_area.mean()
-
-    def _node_area(self) -> np.ndarray:
-        """Return the nodes' areas in m^2, as `_grid_on_device` builds them."""
-        return self.node_area
 
     def _can_fuse(self) -> bool:
         """Whether the fused kernels serve the run: never, they transform by FFT.
@@ -184,10 +182,9 @@ class NLSE_radial(NLSE_1d):
         """
         return []
 
-    def _update_propagator_fft(self) -> None:
-        """Keep no twin carrying 1/N: the Hankel transform has none to skip."""
-        self._propagator_fft = None
-        self._propagator_fft_origin = None
+    def _unnormalized_points(self, shape: tuple) -> int | None:
+        """Return None: the Hankel transform has no 1/N to leave out."""
+        return None
 
     def _hankel_on_device(self, dtype: np.dtype) -> tuple[Any, Any]:
         """Return T and the scale s at the field's real width, on the backend.
@@ -276,8 +273,9 @@ class NLSE_radial(NLSE_1d):
         Returns:
             Any: The propagated field.
         """
+        prop, _ = self._fused_propagator(propagator)
         return self._radial_multiply(
-            A, propagator, self._steps_by_increment(self._field_dtype(A))
+            A, prop, self._steps_by_increment(self._field_dtype(A))
         )
 
     def _apply_dispersion(self, A: Any, operator: Any, plans: list) -> Any:
@@ -291,7 +289,7 @@ class NLSE_radial(NLSE_1d):
         Returns:
             Any: The result.
         """
-        return self._radial_multiply(A, operator, False)
+        return self._radial_multiply(A, self._fused_propagator(operator)[0], False)
 
     def _multiply_in_fourier_space(
         self, A: Any, multiplier: Any, plans: list, unnorm: bool
@@ -322,36 +320,20 @@ class NLSE_radial(NLSE_1d):
         response = np.ascontiguousarray(self._nonlocal_response(), dtype=dtype)
         return self._backend.from_numpy(response)
 
-    def _power_density(self, E_in: Any) -> Any:
-        """Return a field's power per node over ``c epsilon_0 / 2``, where it is.
-
-        Args:
-            E_in (Any): The field, ``(*batch, NX)``, on the host or the backend.
-
-        Returns:
-            Any: ``|E_in|^2`` times the node's area, at the field's real width.
-        """
-        density = (E_in * E_in.conj()).real
-        if isinstance(E_in, np.ndarray):
-            return density * self.node_area.astype(density.dtype)
-        else:
-            real = self._real_dtype(self._field_dtype(E_in))
-            area = self._grid_on_device("area", self._node_area, real, E_in.shape)
-            return density * area
-
-    def _field_norm(self, A: Any) -> float:
-        """Return ``sum |A|^2`` over the nodes, each weighed by its relative area.
+    def _field_sums(self, A: Any, members: int) -> np.ndarray:
+        """Return ``sum |A|^2`` of each member, each node weighed by its relative area.
 
         Args:
             A (Any): The field, where the backend keeps it.
+            members (int): Equal contiguous blocks A is cut into.
 
         Returns:
-            float: The sum, which the linear step conserves.
+            np.ndarray: One sum per member, which the linear step conserves.
         """
         real = self._real_dtype(self._field_dtype(A))
         weights = self._grid_on_device("weights", self._relative_area, real, A.shape)
-        rows = self._backend.kernels.intensity_moments(A, 1, first=weights)
-        return float(rows[0, moments.FIRST])
+        rows = self._backend.kernels.intensity_moments(A, members, first=weights)
+        return rows[:, moments.FIRST]
 
     def _kinetic_rate(self, A: Any) -> float:
         """Return the dispersion's rate over the field's Hankel spectrum, on the host.

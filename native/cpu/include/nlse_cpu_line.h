@@ -23,7 +23,8 @@ extern "C" {
 typedef struct nlse_cpu_line_plan nlse_cpu_line_plan;
 
 // One line's medium: the nonlinear step of nlse_cpu_square_mod_nl_prop(_v), or,
-// of a pair, nlse_cpu_nl_prop_c's, g12 and isat2 the other component's.
+// of a pair, nlse_cpu_nl_prop_c's, g12 and isat2 the other component's, whose own
+// alpha is read as alpha2.
 typedef struct {
     const void *potential;  // nx elements at the field's width, null for none
     int complex_potential;

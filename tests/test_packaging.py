@@ -43,7 +43,7 @@ REQUIRED_DATA_FILES = [
     "NLSE/kernels/cl_source/kernels.cl",
     "NLSE/kernels/cl_source/noise.cl",
     "NLSE/kernels/cuda_source/fft_callbacks.cu",
-    "NLSE/kernels/cuda_source/fused_axis.cu",
+    "NLSE/kernels/shared_source/fused_axis.h",
     "NLSE/kernels/cuda_source/kernels.cu",
     "NLSE/kernels/cuda_source/noise.cu",
     "NLSE/kernels/cuda_source/nonlinear_step.cuh",
@@ -71,6 +71,7 @@ METAL_SOURCES = [
         "CMakeLists.txt",
         "abi.cpp",
         "exports.txt",
+        "fused_axis.metal",
         "include/nlse_metal.h",
         "kernels.metal",
         "kernels_source.h.in",
@@ -532,10 +533,11 @@ def test_import_loads_scipy_linalg_alone_of_the_slow_modules():
     scipy.linalg is the exception: its first load in one thread and another SciPy
     submodule's in a second one deadlock.
 
-    The CPU backend, so that a GPU package's own imports do not decide it.
+    CuPy hidden and the CPU backend, so that a GPU package's own imports do not
+    decide it.
     """
     script = (
-        "import sys, NLSE; "
+        "import sys; sys.modules['cupy'] = None; import NLSE; "
         "print([name for name in ('matplotlib.pyplot', 'scipy.interpolate', "
         "'scipy.special', 'scipy.linalg', 'scipy.fft') if name in sys.modules])"
     )

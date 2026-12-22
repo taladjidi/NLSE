@@ -13,7 +13,7 @@ from NLSE.backends.cpu import CPUBackend, SpectralStepper
 from NLSE.kernels import cpu as kernels, cpu_spectral
 from NLSE.kernels.cpu_blocked import BlockedStep
 from NLSE.kernels.cpu_spectral import Program, RK4Program, SpectralStep
-from NLSE.solvers.nlse import _increment_factors
+from NLSE.solvers.propagator import _increment_factors
 
 from .test_cpu_native_kernels import available_isas
 
@@ -571,8 +571,11 @@ def test_the_solver_s_rk4_runs_natively_to_the_host_result(
 
 
 def ask_steps(simu, A, z, i):
-    """Ask for half the step for two calls, then the whole one, and so on."""
-    return SOLVER_STEP / (2 if i % 4 < 2 else 1)
+    """Ask for an eighth of the step for two calls, then a quarter, and so on.
+
+    Both under RK4's limit, 3.4e-5 m here: an asked step is not lowered to it.
+    """
+    return SOLVER_STEP / (8 if i % 4 < 2 else 4)
 
 
 def edit_field(simu, A, z, i):
@@ -700,8 +703,8 @@ def test_an_rk4_operator_of_no_two_terms_is_the_solver_s(stepping, monkeypatch, 
         assert not CountingStepper.runs, "the stepper took it"
     else:
         simu.propagator = np.zeros((N, N), np.complex64)
-        (linear,) = simu._rk4_linear_steps(SOLVER_STEP, simu.propagator)
-        assert linear.terms is None
+        (linear,) = simu._rk4_linear_steps(SOLVER_STEP)
+        assert linear.increments() is None
 
 
 def declined_solver(case):
@@ -720,6 +723,7 @@ def declined_solver(case):
         response = CHI / (1 + intensity / 1e4)
         simu.chi = ChiTable.from_arrays(intensity, response, CHI)
         simu.n2 = simu.alpha = 0  # the table's
+        simu.I_sat = np.inf
     return simu, field
 
 

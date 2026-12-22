@@ -144,21 +144,21 @@ int nl_prop(T *field, const T *sq, const T *potential, int complex_potential,
 template <class T>
 int nl_prop_c(T *field, const T *sq1, const T *sq2, const T *potential,
               int complex_potential, std::size_t count, double dz, double alpha,
-              double g11, double g12, double isat1, double isat2) {
+              double g11, double g12, double isat1, double isat2, double alpha2) {
     if ((field == nullptr || sq1 == nullptr || sq2 == nullptr) && count != 0) {
         return NLSE_CPU_BAD_ARGUMENT;
     } else {
         Job<T *, const T *, const T *, const T *, bool, Scalars<T>> job{
             table<T>().step_coupled,
             {field, sq1, sq2, potential, complex_potential != 0,
-             at_width<T>(dz, alpha, g11, isat1, g12, isat2)},
+             at_width<T>(dz, alpha, g11, isat1, g12, isat2, alpha2)},
             count, SPAN};
         return run(job);
     }
 }
 
 // A grid medium's terms are all there: alpha, g and isat, and the other
-// component's g12 and isat2 exactly where sq2 is.
+// component's g12 and isat2 exactly where sq2 is (a step's alpha2 too).
 template <class T>
 bool medium_complete(const Medium<T> &m, const T *sq2) {
     bool coupled = sq2 != nullptr;
@@ -169,7 +169,8 @@ bool medium_complete(const Medium<T> &m, const T *sq2) {
 template <class T>
 int grid_nl_prop(T *field, const T *sq1, const T *sq2, const T *potential,
                  int complex_potential, std::size_t count, double dz, Medium<T> medium) {
-    if ((field == nullptr || sq1 == nullptr || !medium_complete(medium, sq2)) &&
+    if ((field == nullptr || sq1 == nullptr || !medium_complete(medium, sq2) ||
+         (medium.alpha2 != nullptr) != (sq2 != nullptr)) &&
         count != 0) {
         return NLSE_CPU_BAD_ARGUMENT;
     } else {
@@ -275,6 +276,45 @@ int apply_propagator(T *field, const T *propagator, std::size_t count) {
     } else {
         Job<T *, const T *> job{table<T>().propagate, {field, propagator}, count,
                                 grain(NLSE_CPU_GRAIN_PROPAGATOR)};
+        return run(job);
+    }
+}
+
+// The rows [start, stop) of the increment grid. The product is written on the
+// parts: std::complex's NaN handling blocks vectorization.
+void increment_rows(float *grid, const double *rows, const double *columns,
+                    const double *offsets, std::size_t n_columns,
+                    std::size_t start, std::size_t stop) {
+    for (std::size_t y = start; y < stop; ++y) {
+        float *out = grid + 2 * y * n_columns;
+        const double row_re = rows[2 * y];
+        const double row_im = rows[2 * y + 1];
+        for (std::size_t x = 0; x < n_columns; ++x) {
+            const double re = row_re + offsets[2 * x];
+            const double im = row_im + offsets[2 * x + 1];
+            const double col_re = columns[2 * x];
+            const double col_im = columns[2 * x + 1];
+            out[2 * x] = static_cast<float>(re * col_re - im * col_im);
+            out[2 * x + 1] = static_cast<float>(re * col_im + im * col_re);
+        }
+    }
+}
+
+int increment_grid(float *grid, const double *rows, const double *columns,
+                   const double *offsets, std::size_t n_rows,
+                   std::size_t n_columns) {
+    if ((grid == nullptr || rows == nullptr || columns == nullptr ||
+         offsets == nullptr) &&
+        n_rows * n_columns != 0) {
+        return NLSE_CPU_BAD_ARGUMENT;
+    } else {
+        const std::size_t rows_per_task = std::max<std::size_t>(
+            1, SPAN / std::max<std::size_t>(1, n_columns));
+        Job<float *, const double *, const double *, const double *, std::size_t>
+            job{increment_rows,
+                {grid, rows, columns, offsets, n_columns},
+                n_rows,
+                rows_per_task};
         return run(job);
     }
 }
@@ -601,32 +641,35 @@ int nlse_cpu_nl_prop_c128(double *field, const double *sq, const double *potenti
 int nlse_cpu_nl_prop_c_c64(float *field, const float *sq1, const float *sq2,
                            const float *potential, int complex_potential,
                            size_t count, double dz, double alpha, double g11,
-                           double g12, double isat1, double isat2) {
+                           double g12, double isat1, double isat2,
+                           double alpha2) {
     return nl_prop_c(field, sq1, sq2, potential, complex_potential, count, dz, alpha,
-                     g11, g12, isat1, isat2);
+                     g11, g12, isat1, isat2, alpha2);
 }
 int nlse_cpu_nl_prop_c_c128(double *field, const double *sq1, const double *sq2,
                             const double *potential, int complex_potential,
                             size_t count, double dz, double alpha, double g11,
-                            double g12, double isat1, double isat2) {
+                            double g12, double isat1, double isat2,
+                            double alpha2) {
     return nl_prop_c(field, sq1, sq2, potential, complex_potential, count, dz, alpha,
-                     g11, g12, isat1, isat2);
+                     g11, g12, isat1, isat2, alpha2);
 }
 int nlse_cpu_grid_nl_prop_c64(float *field, const float *sq1, const float *sq2,
                               const float *potential, int complex_potential,
                               size_t count, double dz, const float *alpha,
                               const float *g11, const float *g12, const float *isat1,
-                              const float *isat2) {
+                              const float *isat2, const float *alpha2) {
     return grid_nl_prop(field, sq1, sq2, potential, complex_potential, count, dz,
-                        Medium<float>{alpha, g11, isat1, g12, isat2});
+                        Medium<float>{alpha, g11, isat1, g12, isat2, alpha2});
 }
 int nlse_cpu_grid_nl_prop_c128(double *field, const double *sq1, const double *sq2,
                                const double *potential, int complex_potential,
                                size_t count, double dz, const double *alpha,
                                const double *g11, const double *g12,
-                               const double *isat1, const double *isat2) {
+                               const double *isat1, const double *isat2,
+                               const double *alpha2) {
     return grid_nl_prop(field, sq1, sq2, potential, complex_potential, count, dz,
-                        Medium<double>{alpha, g11, isat1, g12, isat2});
+                        Medium<double>{alpha, g11, isat1, g12, isat2, alpha2});
 }
 int nlse_cpu_grid_rk4_nl_rhs_c64(float *k, const float *field, const float *sq1,
                                  const float *sq2, const float *potential,
@@ -635,7 +678,7 @@ int nlse_cpu_grid_rk4_nl_rhs_c64(float *k, const float *field, const float *sq1,
                                  const float *g12, const float *isat1,
                                  const float *isat2) {
     return grid_rk4_nl_rhs(k, field, sq1, sq2, potential, complex_potential, count,
-                           Medium<float>{alpha, g11, isat1, g12, isat2});
+                           Medium<float>{alpha, g11, isat1, g12, isat2, nullptr});
 }
 int nlse_cpu_grid_rk4_nl_rhs_c128(double *k, const double *field, const double *sq1,
                                   const double *sq2, const double *potential,
@@ -644,7 +687,7 @@ int nlse_cpu_grid_rk4_nl_rhs_c128(double *k, const double *field, const double *
                                   const double *g12, const double *isat1,
                                   const double *isat2) {
     return grid_rk4_nl_rhs(k, field, sq1, sq2, potential, complex_potential, count,
-                           Medium<double>{alpha, g11, isat1, g12, isat2});
+                           Medium<double>{alpha, g11, isat1, g12, isat2, nullptr});
 }
 int nlse_cpu_square_mod_c64(const float *field, float *sq, size_t count) {
     return square_mod(field, sq, count);
@@ -701,6 +744,12 @@ int nlse_cpu_apply_propagator_c64(float *field, const float *propagator,
 int nlse_cpu_apply_propagator_c128(double *field, const double *propagator,
                                    size_t count) {
     return apply_propagator(field, propagator, count);
+}
+
+int nlse_cpu_increment_grid_c64(float *grid, const double *rows,
+                                const double *columns, const double *offsets,
+                                size_t n_rows, size_t n_columns) {
+    return increment_grid(grid, rows, columns, offsets, n_rows, n_columns);
 }
 
 int nlse_cpu_linear_increment_c64(float *field, float *scratch, const float *multiplier,

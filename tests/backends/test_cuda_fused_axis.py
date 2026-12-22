@@ -2,28 +2,41 @@
 
 import dataclasses
 import functools
-import json
 import math
 import warnings
 
 import numpy as np
 import pytest
-from NLSE import NLSE, ChiTable, Method, NLSE_1d, Splitting
+from helpers import stub_tuner
+from NLSE import (
+    NLSE,
+    ChiTable,
+    Method,
+    NLSE_1d,
+    Splitting,
+)
 from NLSE.backends import get_backend, list_available_backends
-from NLSE.backends.backend import Coupling, LinearStep, Segment
+from NLSE.backends.backend import Coupling, Drive, LinearStep, Segment
 
 if "CUPY" not in list_available_backends():
     pytest.skip("the fused-axis step is a CUPY path", allow_module_level=True)
 
 import cupy as cp
-from NLSE.backends import cuda_tuning, cupy_backend
+from NLSE.backends import cupy_backend, fused_axis, pass_tuning
 from NLSE.backends.cupy_backend import CUPYBackend
+from NLSE.backends.steady_step import StepKind
 from NLSE.kernels import cupy_fused_axis
+from NLSE.kernels.fused_axis import (
+    LENGTHS,
+    FusedAxisMedium,
+    KerrMedium,
+    PassShape,
+)
 
 LINES = 4  # lines of a 1D batch: any count is served
 COLUMN_GRIDS = 2  # grids of the col_pass checks: one launch spans them
 COLUMN_AXIS = -2  # the axis col_pass transforms, down each column
-N = 256  # the shortest of cupy_fused_axis.LENGTHS
+N = 256  # the shortest of LENGTHS
 # Steps per segment: execute_loop captures a graph from 3, and a closing run
 # loops n - 1 of them.
 STEPS = 5
@@ -147,11 +160,10 @@ GRID_MEDIA = {
 }
 CUPY = get_backend("CUPY")
 SERVE = CUPYBackend.open_segment  # before any test hands it over
-BUILD = cupy_fused_axis.FusedAxisKernels  # before any test counts its builds
-MODULE = cupy_fused_axis._module  # before any test refuses a build
+BUILD = cupy_fused_axis.FusedAxisKernels._build  # before any test refuses a build
 # Runs of a segment whose passes fail to build: more than SLOTS has kernels,
 # each built at most once, and a run after all failed.
-FAILED_RUNS = 2 * len(cuda_tuning.SLOTS)
+FAILED_RUNS = 2 * len(pass_tuning.SLOTS)
 
 
 def random_field(shape):
@@ -161,7 +173,7 @@ def random_field(shape):
 
 
 def phases(n):
-    """Return n complex64 unit phases, uniform in [0, 2 pi)."""
+    """Return n (or a shape of) complex64 unit phases, uniform in [0, 2 pi)."""
     return cp.asarray(np.exp(1j * RNG.uniform(0, 2 * np.pi, n)).astype(np.complex64))
 
 
@@ -220,40 +232,40 @@ def relative_l2(got, expected):
     return float(cp.linalg.norm(got - expected) / cp.linalg.norm(expected))
 
 
-def built(n, slots, tile=None):
-    """Return the kernels of length n, slots and tile, skipping where the device has none."""
-    k = cupy_fused_axis.kernels(n, slots, tile)
-    if k is None:
-        pytest.skip(f"no kernels of {n} points at {slots} a thread, tile {tile}, here")
-    return k
+def built(n, slots, tile=1):
+    """Return a shape's kernels, skipping where this device does not take them."""
+    shape = PassShape(n, slots, tile)
+    if not cupy_fused_axis.fits(shape):
+        pytest.skip(f"{shape} is past this device's limits")
+    return cupy_fused_axis.kernels(shape)
 
 
-@pytest.mark.parametrize("slots", cuda_tuning.SLOTS)
-@pytest.mark.parametrize("n", cupy_fused_axis.LENGTHS)
+@pytest.mark.parametrize("slots", pass_tuning.SLOTS)
+@pytest.mark.parametrize("n", LENGTHS)
 def test_line_pass_is_the_transform(n, slots):
     """line_pass's forward and inverse transforms are cupy.fft's, unnormalized."""
     k = built(n, slots)
     x = random_field((LINES, n))
     forward, inverse = cp.empty_like(x), cp.empty_like(x)
-    vacuum = cupy_fused_axis.kerr_medium(None, VACUUM)
+    vacuum = KerrMedium(None, np.array([VACUUM], np.float32))
     k.line_pass(x, forward, None, vacuum, fwd_first=True)
     k.line_pass(x, inverse, None, vacuum, inv=True)
     assert relative_l2(forward, cp.fft.fft(x, axis=-1)) < FFT_RTOL
     assert relative_l2(inverse, n * cp.fft.ifft(x, axis=-1)) < FFT_RTOL
 
 
-@pytest.mark.parametrize("slots", cuda_tuning.SLOTS)
-@pytest.mark.parametrize("n", cupy_fused_axis.LENGTHS)
+@pytest.mark.parametrize("slots", pass_tuning.SLOTS)
+@pytest.mark.parametrize("n", LENGTHS)
 def test_col_pass_propagates_each_column(n, slots):
     """col_pass is ifft(fft(.) x rows) down each column, of each grid."""
     check_col_pass(built(n, slots), n)
 
 
-@pytest.mark.parametrize("tile", cupy_fused_axis.COLUMN_TILES)
-@pytest.mark.parametrize("n", cupy_fused_axis.LENGTHS)
+@pytest.mark.parametrize("tile", CUPY._fused_axis.tiles)
+@pytest.mark.parametrize("n", LENGTHS)
 def test_col_pass_propagates_each_column_at_each_tile(n, tile):
     """Each tile the tuner may choose gives the same columns, at the most slots."""
-    check_col_pass(built(n, max(cuda_tuning.SLOTS), tile), n)
+    check_col_pass(built(n, max(pass_tuning.SLOTS), tile), n)
 
 
 def check_col_pass(k, n):
@@ -703,14 +715,12 @@ def declined_cases():
             chi=chi_arguments(1),
             coupling=Coupling(0.0, 0.0, np.inf, None, 0.0, 0.0, 0.0),
         ),
-        # Shared constants, which the passes would step as two fields apart.
-        "a Kerr pair": dataclasses.replace(
-            grid,
-            field=random_field((2, N, N)),
-            coupling=Coupling(0.0, KERR, np.inf, None, KERR, KERR, 0.0),
-        ),
         "chi tables of other members": dataclasses.replace(
             line, chi=chi_arguments(LINES + 1)
+        ),
+        # Only the polariton passes add a drive.
+        "a driven field": dataclasses.replace(
+            grid, drive=Drive((), np.zeros((STEPS, 0)), np.zeros((STEPS, 0)), add=None)
         ),
     }
 
@@ -735,8 +745,8 @@ DECLINED = (
     "a non-local response",
     "no steps",
     "a chi pair",
-    "a Kerr pair",
     "chi tables of other members",
+    "a driven field",
 )
 
 
@@ -748,7 +758,7 @@ def test_what_it_does_not_serve_is_handed_back(case):
 
 def solver_runs(make_solver, field, splitting, monkeypatch):
     """Return (native, cuFFT) fields of STEPS steps, the native one checked taken."""
-    monkeypatch.setattr(cupy_backend, "_warn_fused_axis_failure", fail_on_hand_back)
+    monkeypatch.setattr(fused_axis, "_warn_fused_axis_failure", fail_on_hand_back)
     taken = []
     results = []
     for hook in (functools.partialmethod(spy, taken=taken), hand_back):
@@ -1082,97 +1092,9 @@ def test_a_callback_set_medium_reopens_a_chi_run_in_the_passes(monkeypatch):
     assert relative_l2(*results) < MAIN_RTOL
 
 
-def test_the_tuned_slots_are_measured_once(tmp_path, monkeypatch):
-    """The first run measures and caches the slots and tile; the next reads them back.
-
-    The narrowest tile is timed fastest, so the tile returned is the measured
-    one, not the widest kernels() defaults to.
-    """
-    monkeypatch.setenv("NLSE_CACHE_DIR", str(tmp_path))
-    monkeypatch.delenv("NLSE_FORCE_TUNING", raising=False)
-    monkeypatch.setattr(cuda_tuning, "_time_column", narrowest_tile_wins)
-    narrowest = cupy_fused_axis.COLUMN_TILES[-1]
-    first = cuda_tuning.slots((COLUMN_GRIDS, N, N), 2, CUPY)
-    assert set(first[:2]) <= set(cuda_tuning.SLOTS) and first[3] is True
-    assert first[2] == narrowest != cupy_fused_axis.column_tiles(N, first[1])[0]
-    entries = json.loads((tmp_path / "cuda_tuning.json").read_text())["entries"]
-    assert [e["tile"] for e in entries.values()] == [narrowest]
-    cuda_tuning._SETTLED.clear()  # as a new process
-    monkeypatch.setattr(cuda_tuning, "_measured", refuse_to_measure)
-    assert cuda_tuning.slots((COLUMN_GRIDS, N, N), 2, CUPY) == first
-
-
-@pytest.mark.parametrize("stale", ["no tile", "version 1", "a tile past the device"])
-def test_a_grid_entry_without_a_fitting_tile_is_measured_again(
-    stale, tmp_path, monkeypatch
-):
-    """A plane's entry of an older version, with no tile or one that no longer fits.
-
-    Each is measured over, and the tile chosen is one the device fits.
-    """
-    monkeypatch.setenv("NLSE_CACHE_DIR", str(tmp_path))
-    monkeypatch.delenv("NLSE_FORCE_TUNING", raising=False)
-    shape = (COLUMN_GRIDS, N, N)
-    key = cuda_tuning._cache_key(shape, 2, potential=False)
-    widest = cupy_fused_axis.COLUMN_TILES[0]
-    untuned = cuda_tuning.UNTUNED
-    entry = cuda_tuning._entry((untuned, untuned, widest, True))
-    version = cuda_tuning.CACHE_VERSION
-    if stale == "no tile":
-        del entry["tile"]
-    elif stale == "version 1":
-        version = "1"
-    else:  # and no kernels kept from before, of the widest tile
-        monkeypatch.setattr(cupy_fused_axis, "_KERNELS", {})
-        monkeypatch.setattr(
-            cupy_fused_axis,
-            "column_tiles",
-            functools.partial(but_the_widest, tiles=cupy_fused_axis.column_tiles),
-        )
-    (tmp_path / "cuda_tuning.json").write_text(
-        json.dumps({"version": version, "entries": {key: entry}})
-    )
-    measured = []
-    monkeypatch.setattr(
-        cuda_tuning,
-        "_measured",
-        functools.partial(counted, calls=measured, measure=cuda_tuning._measured),
-    )
-    _, column, tile, serve = cuda_tuning.slots(shape, 2, CUPY)
-    assert measured == [shape]
-    assert tile in cupy_fused_axis.column_tiles(N, column) and serve is True
-
-
-def test_a_malformed_entry_is_measured_again(tmp_path, monkeypatch):
-    """An entry ``_entry`` could not have made is measured over."""
-    monkeypatch.setenv("NLSE_CACHE_DIR", str(tmp_path))
-    monkeypatch.delenv("NLSE_FORCE_TUNING", raising=False)
-    shape = (LINES, N)
-    key = cuda_tuning._cache_key(shape, 1, potential=False)
-    entry = {
-        "line": 3,
-        "column": None,
-        "serve": True,
-        "timestamp": "2026-01-01T00:00:00",
-    }
-    (tmp_path / "cuda_tuning.json").write_text(
-        json.dumps({"version": cuda_tuning.CACHE_VERSION, "entries": {key: entry}})
-    )
-    measured = []
-    monkeypatch.setattr(
-        cuda_tuning,
-        "_measured",
-        functools.partial(counted, calls=measured, measure=cuda_tuning._measured),
-    )
-    line, column, tile, serve = cuda_tuning.slots(shape, 1, CUPY)
-    assert measured == [shape]
-    assert line in cuda_tuning.SLOTS and column is None and tile is None
-    assert type(serve) is bool
-
-
 def test_a_shape_cufft_steps_faster_is_handed_back(monkeypatch):
     """Where the tuner found cuFFT's path faster, run_segment returns None."""
-    monkeypatch.setattr(cuda_tuning, "slots", cufft_wins)
+    monkeypatch.setattr(pass_tuning, "choice", cufft_wins)
     ones = cp.ones(N, cp.complex64)
     seg = line_segment(ones / N, random_field((LINES, N)))
     assert CUPY.run_segment(seg) is None
@@ -1185,7 +1107,7 @@ def test_a_pass_that_fails_to_build_is_warned_once_and_handed_back(
     monkeypatch.setenv("NLSE_CACHE_DIR", str(tmp_path))
     monkeypatch.setattr(cupy_fused_axis, "NVRTC_OPTIONS", ("--no-such-option",))
     monkeypatch.setattr(cupy_fused_axis, "_KERNELS", {})
-    monkeypatch.setattr(cupy_backend, "_WARNED", set())
+    monkeypatch.setattr(fused_axis, "_WARNED", set())
     ones = cp.ones(N, cp.complex64)
     seg = line_segment(ones / N, random_field((LINES, N)))
     with pytest.warns(UserWarning, match="fused-axis passes failed"):
@@ -1197,9 +1119,9 @@ def test_a_pass_that_fails_to_build_is_warned_once_and_handed_back(
 
 def test_a_run_out_of_memory_is_warned_once_and_handed_back(monkeypatch):
     """A pass that cannot allocate leaves the run to cuFFT, the field exact."""
-    monkeypatch.setattr(cuda_tuning, "slots", fused_wins)
+    stub_tuner(monkeypatch)
     monkeypatch.setattr(cupy_fused_axis.FusedAxisKernels, "line_pass", out_of_memory)
-    monkeypatch.setattr(cupy_backend, "_WARNED", set())
+    monkeypatch.setattr(fused_axis, "_WARNED", set())
     field = random_field(N).get()
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
@@ -1218,9 +1140,9 @@ def test_a_pass_that_fails_to_build_is_built_once(tmp_path, monkeypatch):
     monkeypatch.setattr(cupy_fused_axis, "_KERNELS", {})
     attempts = []
     monkeypatch.setattr(
-        cupy_fused_axis,
-        "FusedAxisKernels",
-        functools.partial(attempted, attempts=attempts),
+        cupy_fused_axis.FusedAxisKernels,
+        "_build",
+        functools.partialmethod(attempted, attempts=attempts),
     )
     ones = cp.ones(N, cp.complex64)
     seg = line_segment(ones / N, random_field((LINES, N)))
@@ -1232,27 +1154,37 @@ def test_a_pass_that_fails_to_build_is_built_once(tmp_path, monkeypatch):
     assert len(attempts) == len(set(attempts)), attempts
 
 
-def refusing_late_builds(code, defines, attempts, define):
-    """Build a module as _module does, the one with ``define`` refused and counted."""
-    if defines.get(define):
-        attempts.append(tuple(sorted(defines.items())))
-        raise RuntimeError(f"no build with {define}")
+def refusing_late_builds(kernels, name, defines, *, attempts, refused):
+    """Build a kernel, the one of the ``refused`` define refused and counted."""
+    define, value = refused
+    if defines.get(define) == value:
+        attempts.append((name, *defines.items()))
+        raise RuntimeError(f"no build of {define} {value!r}")
     else:
-        return MODULE(code, defines)
+        return BUILD(kernels, name, defines)
 
 
-@pytest.mark.parametrize("define", ["SWEEP_", "GRID_"])
-def test_a_late_build_that_fails_is_built_once(define, monkeypatch):
-    """A sweep or grid medium whose line_pass does not build goes to cuFFT, asked once."""
+# A kernel built late, by the define and value that tell it.
+LATE_BUILDS = {
+    "a sweep": ("MEDIUM_", FusedAxisMedium.SWEEP),
+    "a grid medium": ("MEDIUM_", FusedAxisMedium.GRID),
+}
+
+
+@pytest.mark.parametrize("late", LATE_BUILDS)
+def test_a_late_build_that_fails_is_built_once(late, monkeypatch):
+    """A run whose own pass does not build goes to cuFFT, asked once."""
     attempts = []
-    monkeypatch.setattr(cuda_tuning, "slots", fused_wins)
+    stub_tuner(monkeypatch)
     monkeypatch.setattr(cupy_fused_axis, "_KERNELS", {})
     monkeypatch.setattr(
-        cupy_fused_axis,
-        "_module",
-        functools.partial(refusing_late_builds, attempts=attempts, define=define),
+        cupy_fused_axis.FusedAxisKernels,
+        "_build",
+        functools.partialmethod(
+            refusing_late_builds, attempts=attempts, refused=LATE_BUILDS[late]
+        ),
     )
-    if define == "SWEEP_":
+    if late == "a sweep":
         shape, axes, shapes = SWEEPS["lines"]
         seg = sweep_segment(random_field(shape), axes, False, **swept_values(shapes))
     else:
@@ -1265,65 +1197,18 @@ def test_a_late_build_that_fails_is_built_once(define, monkeypatch):
     assert len(attempts) == len(set(attempts)), attempts
 
 
-@pytest.mark.parametrize("potential", [False, True], ids=["no V", "a potential"])
-def test_a_plane_and_a_batch_of_lines_of_one_shape_keep_apart(
-    potential, tmp_path, monkeypatch
-):
-    """(n, N) as a plane and as n lines of N are two entries, each read back.
-
-    So is the same shape with a potential, which the passes read every step.
-    """
-    monkeypatch.setenv("NLSE_CACHE_DIR", str(tmp_path))
-    monkeypatch.delenv("NLSE_FORCE_TUNING", raising=False)
-    shape = (N, N)
-    asked = ((2, False), (1, False), (1, potential))
-    chosen = [cuda_tuning.slots(shape, a, CUPY, potential=v) for a, v in asked]
-    assert chosen[0][1] in cuda_tuning.SLOTS and chosen[1][1] is None
-    entries = json.loads((tmp_path / "cuda_tuning.json").read_text())["entries"]
-    assert len(entries) == len(set(asked))
-    cuda_tuning._SETTLED.clear()  # as a new process
-    monkeypatch.setattr(cuda_tuning, "_measured", refuse_to_measure)
-    again = [cuda_tuning.slots(shape, a, CUPY, potential=v) for a, v in asked]
-    assert again == chosen
-
-
-@pytest.mark.parametrize("why", ["forced", "uncached"])
-def test_a_shape_is_measured_once_a_process(why, tmp_path, monkeypatch):
-    """Forced or with no cache file, a shape is measured once, not every run."""
-    monkeypatch.setenv("NLSE_CACHE_DIR", str(tmp_path))
-    if why == "forced":
-        monkeypatch.setenv("NLSE_FORCE_TUNING", "1")
-    else:
-        monkeypatch.setattr(cuda_tuning.tuning_cache, "cache_path", no_cache_path)
-    measured = []
-    monkeypatch.setattr(
-        cuda_tuning,
-        "_measured",
-        functools.partial(counted, calls=measured, measure=cuda_tuning._measured),
-    )
-    first = cuda_tuning.slots((LINES, N), 1, CUPY)
-    assert cuda_tuning.slots((LINES, N), 1, CUPY) == first
-    assert measured == [(LINES, N)]
-
-
-def cufft_wins(shape, axes, backend, *, potential):
+def cufft_wins(kind, device):
     """Stand for a tuner that found cuFFT's path faster."""
-    return cuda_tuning.UNTUNED, None, None, False
+    return pass_tuning.LIBRARY
 
 
-def fused_wins(shape, axes, backend, *, potential):
-    """Stand for a tuner that found the fused-axis passes faster."""
-    return cuda_tuning.UNTUNED, None, None, True
-
-
-def narrowest_tile_wins(kernels, field):
-    """Time the narrowest tile's column pass fastest, every other one alike."""
-    return 0.0 if kernels.tile == cupy_fused_axis.COLUMN_TILES[-1] else 1.0
-
-
-def but_the_widest(n, slots, *, tiles):
-    """Stand for a device the widest tile no longer fits."""
-    return tiles(n, slots)[1:]
+def test_the_tuner_frees_cufft_s_buffer(tmp_path, monkeypatch):
+    """The race leaves no field-sized buffer on the plan the solver takes next."""
+    monkeypatch.setenv("NLSE_CACHE_DIR", str(tmp_path))
+    kind = StepKind((N, N), 2, fused=True)
+    assert pass_tuning.choice(kind, CUPY._fused_axis) is not None
+    plan = CUPY.build_fft((N, N), (-2, -1), np.complex64)[0]
+    assert plan._increment is None
 
 
 def out_of_memory(*args, **kwargs):
@@ -1331,26 +1216,33 @@ def out_of_memory(*args, **kwargs):
     raise cp.cuda.memory.OutOfMemoryError(OOM_BYTES, 0, 0)
 
 
-def attempted(n, slots, tile, min_blocks, *, attempts):
+def test_a_callback_short_of_memory_is_tried_again_in_the_next_run(monkeypatch):
+    """The run does its work apart; the race of the tuner does not count."""
+    CUPY.clear_fft_plans()  # another test's may hold the callback
+    plan = CUPY.build_fft((N, N), (-2, -1), np.complex64)[0]
+    field = random_field((N, N))
+    with monkeypatch.context() as short:
+        short.setattr(cupy_backend._CuFFTPlan, "_build_callback_plan", out_of_memory)
+        assert not plan.ifft_nonlinear_ready(field.shape, field.dtype, None)
+        assert plan._starved and not plan._refused
+        P = cp.zeros((N, N), np.complex64)
+        device = CUPY._fused_axis
+        step = device.library_step(field, None, P, plan, fused=True)
+        race = device.checked(step, plan)
+        with pytest.raises(RuntimeError, match="no memory"):
+            race()
+    again = plan.ifft_nonlinear_ready(field.shape, field.dtype, None)
+    assert not again, "tried again within the run"
+    CUPY.release_run_buffers([plan])
+    ready = plan.ifft_nonlinear_ready(field.shape, field.dtype, None)
+    assert not plan._starved
+    assert ready or plan._refused  # a cuFFT that links no callback
+
+
+def attempted(kernels, name, defines, *, attempts):
     """Note the kernel, then build it."""
-    attempts.append((n, slots, tile))
-    return BUILD(n, slots, tile, min_blocks)
-
-
-def counted(shape, axes, backend, *, potential, calls, measure):
-    """Note the shape, then measure it."""
-    calls.append(shape)
-    return measure(shape, axes, backend, potential=potential)
-
-
-def no_cache_path(get_path, label):
-    """Stand for a cache directory that cannot be made."""
-    return None
-
-
-def refuse_to_measure(shape, axes, backend, *, potential):
-    """Fail where the cache should have answered."""
-    raise AssertionError(f"measured {shape} again")
+    attempts.append((name, *defines.items()))
+    return BUILD(kernels, name, defines)
 
 
 def test_runs_of_a_segment_match_one_run():
@@ -1428,7 +1320,7 @@ def test_a_retargeted_stepper_matches_one_opened_on_the_new_step():
     assert cp.array_equal(back, CUPY.run_segment(first))
 
 
-def fail_on_rebuilt_medium(segment):
+def fail_on_rebuilt_medium(*_):
     """Fail the test where a retarget builds a medium again."""
     raise AssertionError("a retarget rebuilt the medium")
 
@@ -1439,7 +1331,7 @@ def test_a_retarget_keeps_the_medium_of_the_opening(monkeypatch):
     seg = grid_segment(ones / N**2, ones, random_field((N, N)), g=KERR, n_steps=3)
     stepper = CUPY.open_segment(seg)
     other = dataclasses.replace(seg, delta_z=seg.delta_z / 2)
-    monkeypatch.setattr(cupy_backend, "_medium", fail_on_rebuilt_medium)
+    monkeypatch.setattr(fused_axis, "_medium", fail_on_rebuilt_medium)
     stepper.retarget(other)
     assert stepper.advance(seg.field, 1, opening=True, closing=True) is not None
 
@@ -1460,6 +1352,6 @@ def test_a_retarget_no_pass_serves_is_declined(monkeypatch):
     seg = grid_segment(ones / N**2, ones, random_field((N, N)), g=KERR, n_steps=3)
     stepper = CUPY.open_segment(seg)
     other = dataclasses.replace(seg, delta_z=seg.delta_z / 2)
-    monkeypatch.setattr(cupy_backend, "_fused_axis_args", lambda *_: None)
+    monkeypatch.setattr(fused_axis, "_sub_steps", lambda *_, **__: None)
     stepper.retarget(other)
     assert stepper.advance(seg.field, 1, opening=True, closing=True) is None
