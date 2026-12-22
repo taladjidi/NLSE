@@ -7,7 +7,8 @@ import numpy as np
 import numpy.typing as npt
 
 from ..utils import __PYOPENCL_AVAILABLE__
-from .backend import Backend
+from .backend import Backend, Segment
+from .fused_axis import FusedAxisDevice, FusedAxisStepper, open_segment
 
 if not __PYOPENCL_AVAILABLE__:
     raise ImportError("PyOpenCL is not available - cannot import OpenCLBackend")
@@ -16,6 +17,9 @@ import pyopencl as cl
 import pyopencl.clmath as clmath
 from pyopencl import array as cla
 from pyvkfft.opencl import VkFFTApp
+
+from ..kernels.cl_fused_axis import OpenCLPasses
+from ..kernels.fused_axis import PassShape
 
 
 class _VkFFTPlan:
@@ -81,6 +85,80 @@ class _VkFFTPlan:
         return self._app_unnorm.ifft(a, out)
 
 
+class OpenCLFusedAxis(FusedAxisDevice):
+    """The arrays and kernels the fused-axis passes run on, on an OpenCL queue."""
+
+    library = "VkFFT"
+    # RuntimeError: a build refused or that failed before; OSError: the tuner's
+    # cache failed; cl.Error: the driver did, out of memory included.
+    errors = (cl.Error, RuntimeError, OSError)
+
+    def __init__(self, backend: "OpenCLBackend") -> None:
+        """Take the backend whose queue the passes are launched on."""
+        super().__init__(backend)
+        self._queue = backend.queue
+        self._passes: dict = {}
+
+    def holds(self, array: Any) -> bool:
+        """Whether an array is this device's."""
+        return isinstance(array, cla.Array)
+
+    def empty(self, shape: tuple) -> Any:
+        """Return an uninitialized complex64 array."""
+        return cla.empty(self._queue, shape, np.complex64)
+
+    def upload(self, host: np.ndarray) -> Any:
+        """Return a host array on the device."""
+        return cla.to_device(self._queue, host)
+
+    def copy(self, field: Any, out: Any) -> None:
+        """Copy a field into ``out``, of its shape."""
+        out[...] = field
+
+    def readable(self, field: Any) -> Any:
+        """Return a field as a pass reads it: at the start of its buffer."""
+        return field.copy() if field.offset else field
+
+    def flat(self, array: Any, dtype: type) -> Any:
+        """Return an array flat, contiguous and of a dtype, copied only if need be."""
+        typed = array if array.dtype == dtype else array.astype(dtype)
+        return self.readable(typed).reshape(-1)
+
+    def spread(self, array: Any, shape: tuple, axes: int) -> Any:
+        """Return a map broadcast over a field's batch, or None where it cannot be."""
+        if array.shape[-axes:] != shape[-axes:]:
+            return None
+        try:
+            return self.backend.broadcast_field(array, shape[:-axes], axes)
+        except ValueError:
+            return None
+
+    def built(self, shape: PassShape) -> OpenCLPasses:
+        """Return a shape's passes, made once a backend."""
+        if shape not in self._passes:
+            self._passes[shape] = OpenCLPasses(self._queue, shape)
+        return self._passes[shape]
+
+    def passes(self, shape: tuple, axes: int, *, potential: bool) -> tuple | None:
+        """Return a shape's ``(line passes, column passes or None)``, or None.
+
+        None where VkFFT's path stepped it faster, or the tuner has no choice.
+
+        Args:
+            shape (tuple): The field's.
+            axes (int): Transformed axes, 1 or 2.
+            potential (bool): Whether the run applies a potential.
+        """
+        # Loaded here: through cpu_tuning, it loads libnlse_cpu.
+        from . import cl_tuning
+
+        choice = cl_tuning.choice(shape, axes, self, potential=potential)
+        if choice is None or choice.line is None:
+            return None
+        else:
+            return self.built(choice.line), choice.column and self.built(choice.column)
+
+
 class OpenCLBackend(Backend):
     """OpenCL backend using PyOpenCL and VkFFT.
 
@@ -95,12 +173,17 @@ class OpenCLBackend(Backend):
     has_fused_rk4_stage = True
     has_fused_rk4_stage_update = True
     has_fused_coupled_split_step = True
+    takes_chi_segments = True
 
     def __init__(self):
         super().__init__()
         self._context = cl.create_some_context(interactive=False)
         self._queue = cl.CommandQueue(self._context)
         self._kernels = None
+        # A GPU's alone: PoCL 6.0 can lose a thread's registers across the
+        # passes' barriers (docs/optimization-log.md, OpenCL).
+        on_gpu = self._context.devices[0].type & cl.device_type.GPU
+        self._fused_axis = OpenCLFusedAxis(self) if on_gpu else None
 
     @property
     def name(self) -> str:
@@ -342,6 +425,20 @@ class OpenCLBackend(Backend):
     def exp(self, array: Any) -> Any:
         """Exponentiate without leaving this backend."""
         return clmath.exp(array)
+
+    def open_segment(self, segment: Segment) -> FusedAxisStepper | None:
+        """Open a segment in the fused-axis passes, where they serve it; else None.
+
+        Args:
+            segment (Segment): The steps, and everything they read.
+
+        Returns:
+            FusedAxisStepper or None: The stepper, or None where VkFFT steps.
+        """
+        if self._fused_axis is None:
+            return None
+        else:
+            return open_segment(self._fused_axis, segment)
 
     @property
     def kernels(self) -> Any:

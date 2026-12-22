@@ -34,6 +34,8 @@ created when first needed.
 | `cpu_kernels.lock` | The process measuring `cpu_kernels.json` | While it measures |
 | `cuda_tuning.json` | The CUDA fused-axis passes' points per thread and column tile, per device and grid | By the first CUPY run on a grid the passes serve |
 | `cuda_tuning.lock` | The process measuring `cuda_tuning.json` | While it measures |
+| `cl_tuning.json` | The OpenCL fused-axis passes' shapes, or that VkFFT is faster, per device and grid | By the first OpenCL run on a GPU of a grid the passes serve |
+| `cl_tuning.lock` | The process measuring `cl_tuning.json` | While it measures |
 | `metal_tuning.json` | The Metal step's VkFFT settings per grid, and which matrix product steps NLSE_radial | By the first run of the native Metal step on a grid, or the first `NLSE_radial` run on MLX |
 | `metal_tuning.lock` | The process measuring `metal_tuning.json` | While it measures |
 | `fftw_wisdom/` | FFTW's wisdom: one file per FFTW version, dtype, thread count and machine, and per row length for the blocked step's row plans | By the first CPU transform of a grid on a machine, at `FFTW_MEASURE` |
@@ -97,6 +99,17 @@ runtime's version. An entry is `{"line": int, "column": int | null, "tile": int 
 line and along a column, the columns a col_pass block takes (both null for a
 batch of lines), and, for a batch of lines, whether the passes serve it rather
 than cuFFT. A file of another version is measured again.
+
+`cl_tuning.json` is `{"version": "1", "entries": {key: entry}}`, the key
+`<platform> <device> <shape> <axes>D[ V] driver <version>`, read as
+`cuda_tuning.json`'s. An entry is `{"line": shape | null, "column": shape |
+null, "timestamp": ISO 8601}`, a shape being `[length, points per work-item,
+columns per group, planes, pad shift]`: planes is 2 where the real and
+imaginary parts cross local memory at once, 1 in turn; the pad shift is s for
+one float of padding every 2^s, 0 for none. `line` is null where VkFFT's step
+was the faster, `column` also for a batch of lines. A shape past the device's
+limits, a file of another version or an entry older than 30 days is measured
+again.
 
 `metal_tuning.json` is `{"version": "5", "entries": {key: entry}}`, the key
 `<device> <grid> VkFFT <version>`: the GPU's name, the grid of the Metal step
