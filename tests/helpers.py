@@ -17,7 +17,8 @@ from NLSE import (
     NLSE_radial,
     Splitting,
 )
-from NLSE.backends import get_backend, list_available_backends
+from NLSE.backends import get_backend, list_available_backends, pass_tuning
+from NLSE.kernels.fused_axis import GRID_AXES, PassShape
 from NLSE.solvers.parameter import GridAttribute
 from scipy.constants import atomic_mass, c, epsilon_0
 
@@ -44,6 +45,29 @@ INJECTED_PASS = "injected by nlse_metal_fail_next_passes"
 # MLX's error for a failed command buffer (its CommandEncoder::commit's completed
 # handler), as the tests' stand-in for it raises it.
 MLX_FAILURE = "[METAL] Command buffer execution failed: injected."
+# Points a thread the stood-for fused-axis tuner runs with: any gives the same field.
+TUNER_SLOTS = 8
+
+
+def fixed_choice(shape, axes, device, *, potential, stepped):
+    """Stand for the tuner: the passes serve, TUNER_SLOTS points a thread, no tile."""
+    column = None
+    if axes == GRID_AXES:
+        column = PassShape(shape[-2], TUNER_SLOTS, pad_shift=0)
+    line = PassShape(shape[-1], TUNER_SLOTS, stepped.lines, pad_shift=0)
+    return pass_tuning.Choice(pass_tuning.Step.PASSES, line, column)
+
+
+def stub_tuner(monkeypatch):
+    """Stand for the fused-axis passes' tuner, CUPY's and CL's: nothing is measured."""
+    monkeypatch.setattr(pass_tuning, "choice", fixed_choice)
+
+
+def spy_open_segment(backend, seg, *, serve, taken):
+    """Open the segment in the passes, noting whether they took it."""
+    stepper = serve(backend, seg)
+    taken.append(stepper is not None)
+    return stepper
 
 
 class Ahead:

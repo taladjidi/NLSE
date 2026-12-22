@@ -34,6 +34,10 @@ _WARNED: set = set()
 FUSED_AXIS_FAILURE = "fused-axis failure"
 # A grid's increment, (rows + offsets) columns: NLSE._separable_factors' three.
 GRID_FACTORS = 3
+# Share of a step's nonlinear part (dimensionless) that opens a merged Strang run.
+HALF_STEP = 0.5
+# The Rabi rotation takes omega / 2 (dimensionless).
+HALF_OMEGA = 0.5
 # Warning stacklevels (frames, the warning's own included), to the line in
 # NLSE/solvers/: nlse.py's, past open_segment and the backend's method.
 OPEN_STACKLEVEL = 4
@@ -176,12 +180,13 @@ def open_segment(device: FusedAxisDevice, segment: Segment) -> Any:
         if args is None:
             return None
         _line, _column, ops, *_ = args
-        if segment.coupling is None:
-            stepper = FusedAxisStepper
-        elif isinstance(ops[0], fa.PolaritonStep):
-            stepper = PolaritonStepper
-        else:
-            stepper = PairStepper
+        match segment.coupling, ops[0]:
+            case None, _:
+                stepper = FusedAxisStepper
+            case _, fa.PolaritonStep():
+                stepper = PolaritonStepper
+            case _:
+                stepper = PairStepper
         return stepper(device, segment, args)
     except device.errors as e:
         _warn_fused_axis_failure(e, device.library, OPEN_STACKLEVEL)
@@ -240,7 +245,7 @@ class FusedAxisStepper:
         nexts = (*lengths[1:], lengths[0])
         joins = tuple(self._join(after * a, before * b) for a, b in zip(lengths, nexts))
         # merged Strang: N(dz/2) opens the run and N(-dz/2) closes it
-        half = segment.delta_z / 2 if segment.merged else 0.0
+        half = HALF_STEP * segment.delta_z if segment.merged else 0.0
         closing = (*joins[:-1], self._join(after * lengths[-1], -half))
         # one of the two is 0: a merged run's body is Lie
         opening = half + before * lengths[0]
@@ -387,14 +392,14 @@ class PairStepper(FusedAxisStepper):
         self._potentials = (segment.V_scaled, pair.V_scaled)
         # half the Rabi frequency, per pair and in float64; None for no coupling
         self._half_omega = (
-            np.asarray(_per_pair(segment, pair.omega)) / 2
+            HALF_OMEGA * np.asarray(_per_pair(segment, pair.omega))
             if np.any(pair.omega)
             else None
         )
         # as the kernels' split_step_coupled_fused takes them
         self._physics = (
             *_pair_constants(segment, pair),
-            None if self._half_omega is None else pair.omega / 2,
+            None if self._half_omega is None else HALF_OMEGA * pair.omega,
         )
         super().__init__(device, segment, args)
 

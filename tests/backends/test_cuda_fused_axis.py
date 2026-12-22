@@ -7,6 +7,7 @@ import warnings
 
 import numpy as np
 import pytest
+from helpers import stub_tuner
 from NLSE import (
     NLSE,
     ChiTable,
@@ -1118,7 +1119,7 @@ def test_a_pass_that_fails_to_build_is_warned_once_and_handed_back(
 
 def test_a_run_out_of_memory_is_warned_once_and_handed_back(monkeypatch):
     """A pass that cannot allocate leaves the run to cuFFT, the field exact."""
-    monkeypatch.setattr(pass_tuning, "choice", fused_wins)
+    stub_tuner(monkeypatch)
     monkeypatch.setattr(cupy_fused_axis.FusedAxisKernels, "line_pass", out_of_memory)
     monkeypatch.setattr(fused_axis, "_WARNED", set())
     field = random_field(N).get()
@@ -1174,7 +1175,7 @@ LATE_BUILDS = {
 def test_a_late_build_that_fails_is_built_once(late, monkeypatch):
     """A run whose own pass does not build goes to cuFFT, asked once."""
     attempts = []
-    monkeypatch.setattr(pass_tuning, "choice", fused_wins)
+    stub_tuner(monkeypatch)
     monkeypatch.setattr(cupy_fused_axis, "_KERNELS", {})
     monkeypatch.setattr(
         cupy_fused_axis.FusedAxisKernels,
@@ -1199,13 +1200,6 @@ def test_a_late_build_that_fails_is_built_once(late, monkeypatch):
 def cufft_wins(shape, axes, device, *, potential, stepped):
     """Stand for a tuner that found cuFFT's path faster."""
     return pass_tuning.LIBRARY
-
-
-def fused_wins(shape, axes, device, *, potential, stepped):
-    """Stand for a tuner that found the fused-axis passes faster."""
-    column = PassShape(shape[-2], 8) if axes == 2 else None
-    line = PassShape(shape[-1], 8, stepped.lines)
-    return pass_tuning.Choice(pass_tuning.Step.PASSES, line, column)
 
 
 def test_the_tuner_frees_cufft_s_buffer(tmp_path, monkeypatch):

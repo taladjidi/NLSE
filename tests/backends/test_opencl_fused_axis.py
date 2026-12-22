@@ -9,6 +9,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from helpers import stub_tuner
 from NLSE import NLSE, ChiTable, Method, NLSE_1d, Splitting
 from NLSE.backends import get_backend, list_available_backends
 
@@ -81,13 +82,6 @@ def passes_of(shape):
     return cl_fused_axis.OpenCLPasses(CL.queue, shape)
 
 
-def fixed_choice(shape, axes, device, *, potential, stepped):
-    """Stand for the tuner: 8 points a thread, one column a group, the passes serve."""
-    column = PassShape(shape[-2], 8, pad_shift=0) if axes == 2 else None
-    line = PassShape(shape[-1], 8, stepped.lines, pad_shift=0)
-    return pass_tuning.Choice(pass_tuning.Step.PASSES, line, column)
-
-
 def count_opened(backend, opened, segment):
     """Open a segment in the passes, noting whether they took it."""
     stepper = SERVE(backend, segment)
@@ -100,7 +94,7 @@ def served(monkeypatch):
     """Serve every segment without measuring, and count those the passes stepped."""
     opened = []
     counting = functools.partialmethod(count_opened, opened)
-    monkeypatch.setattr(pass_tuning, "choice", fixed_choice)
+    stub_tuner(monkeypatch)
     monkeypatch.setattr(OpenCLBackend, "open_segment", counting)
     monkeypatch.setattr(fused_axis, "_WARNED", set())
     return opened
@@ -469,7 +463,7 @@ def test_a_failure_s_warning_points_at_the_solver(
 ):
     """The warning names the solver's line that called, not the backend's."""
     monkeypatch.setattr(CL, "_fused_axis", OpenCLFusedAxis(CL))
-    monkeypatch.setattr(pass_tuning, "choice", fixed_choice)
+    stub_tuner(monkeypatch)
     monkeypatch.setattr(target, name, stand_in)
     monkeypatch.setattr(fused_axis, "_WARNED", set())
     simu, field = solver_case("a grid")

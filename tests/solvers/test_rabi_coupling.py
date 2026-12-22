@@ -1,10 +1,11 @@
 """The Rabi coupling, under every splitting and RK4."""
 
+import functools
 import warnings
 
 import numpy as np
 import pytest
-from helpers import ORDERS
+from helpers import ORDERS, spy_open_segment, stub_tuner
 from NLSE import CNLSE, DDGPE, CNLSE_1d, Method, Splitting
 from scipy.linalg import expm
 
@@ -303,7 +304,7 @@ def set_omega(simu, A, z, i, value):
 @pytest.mark.parametrize("splitting", list(Splitting))
 @pytest.mark.parametrize("cls", [CNLSE, CNLSE_1d, DDGPE])
 def test_a_coupling_set_in_a_callback_counts_from_the_next_step(
-    cls, splitting, turned_on, backend
+    cls, splitting, turned_on, backend, monkeypatch
 ):
     """The second component's share is sin(omega z_on / 2)**2, z_on coupled."""
     rate, length = (OMEGA_DD, T_DD) if cls is DDGPE else (OMEGA, Z)
@@ -321,7 +322,18 @@ def test_a_coupling_set_in_a_callback_counts_from_the_next_step(
         options |= {"callback": set_omega, "callback_args": (after,)}
         options |= {"normalize": False}
     simu.omega = before
-    out = np.asarray(simu._backend.to_numpy(simu.out_field(field, length, **options)))
+    # The GPUs' tuners may give the run to the FFT library: stood for, so the
+    # passes' own handling is what runs.
+    gpu, taken = simu._backend, []
+    passes = backend in ("CUPY", "CL") and gpu._fused_axis is not None
+    if passes:
+        stub_tuner(monkeypatch)
+        spy = functools.partialmethod(
+            spy_open_segment, serve=type(gpu).open_segment, taken=taken
+        )
+        monkeypatch.setattr(type(gpu), "open_segment", spy)
+    out = np.asarray(gpu.to_numpy(simu.out_field(field, length, **options)))
+    assert not passes or (taken and all(taken)), "the passes did not step it"
     powers = np.sum(np.abs(out) ** 2, axis=tuple(range(1, out.ndim)))
     steps_on = SWITCH_STEPS - SWITCH_AT if turned_on else SWITCH_AT
     expected = np.sin(rate * length * steps_on / SWITCH_STEPS / 2) ** 2
