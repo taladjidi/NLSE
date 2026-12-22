@@ -660,7 +660,8 @@ class StepSize:
     def _peak_and_rates(self, A: np.ndarray) -> tuple[float, dict[str, float]]:
         """Return ``_max_interaction_rate`` and ``_real_space_rates`` of A, reduced once.
 
-        The first leaves out the chi(I) table's phase, which the second's ``peak`` holds.
+        The first leaves out the chi(I) table's phase, which the second's ``peak``
+        holds. ``NLSE_radial`` reduces on the host: its peak differs by round-off.
         """
         blocks = self._field_moments(A, self._field_ndim)
         peaks = self._peak_interaction_rates(blocks[..., moments.PEAK])
