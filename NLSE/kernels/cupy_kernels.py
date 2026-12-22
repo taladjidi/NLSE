@@ -48,11 +48,9 @@ NOISE_OPTIONS = ("--fmad=false",)
 # Module-level cache: complex dtype name -> the add_noise kernel
 _NOISE_KERNELS = {}
 
-# Module-level cache: (device id, complex dtype name, kernel name) -> a
-# shared_source kernel and its group size (intensity_moments, pair_peak,
-# chi_medium): a
-# RawModule loads on the device current when it compiles, and the size is that
-# device's.
+# Module-level cache: (device id, complex dtype name, kernel name) -> a shared_source
+# kernel and its group size (intensity_moments, pair_peak, chi_medium): a RawModule
+# loads on the device current when it compiles, and the size is that device's.
 _SHARED_KERNELS = {}
 
 
