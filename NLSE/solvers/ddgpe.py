@@ -49,7 +49,7 @@ RESERVOIR_COEFFICIENTS = 5
 AMPLITUDE_PER_DENSITY = 0.5
 
 # What makes the exciton's propagator flat over the grid; a subclass's own may not.
-FLAT_EXCITON = ("_branches", "_compute_propagator_rk4")
+FLAT_EXCITON = ("_branches", "_branches_at", "_compute_propagator_rk4")
 
 
 def checked_seed(seed: int) -> int:
@@ -662,7 +662,11 @@ class DDGPE(CNLSE):
             np.ndarray: ``(..., 2, NY, NX)``, the exciton's flat; the leading
                 axes are a batched omega_pump's.
         """
-        cavity = self.omega_cav * np.sqrt(1 + (self.Kxx**2 + self.Kyy**2) / self.k_z**2)
+        return self._branches_at(self.Kxx**2 + self.Kyy**2)
+
+    def _branches_at(self, K2: np.ndarray) -> np.ndarray:
+        """Return ``_branches`` at squared in-plane wavenumbers, a 2D array."""
+        cavity = self.omega_cav * np.sqrt(1 + K2 / self.k_z**2)
         exciton = np.full_like(cavity, self.omega_exc)
         return np.array([exciton, cavity]) - self.omega_pump
 
@@ -682,8 +686,8 @@ class DDGPE(CNLSE):
             and self._factored_step(prop, unnorm) is not None
             and all(getattr(type(self), n) is getattr(DDGPE, n) for n in FLAT_EXCITON)
         ):
-            detuning = self.omega_exc - np.ravel(self.omega_pump)
-            factors = ((np.expm1(-1j * detuning * delta_z),), None)
+            exciton = np.ravel(self._branches_at(np.zeros((1, 1)))[..., 0, 0, 0])
+            factors = ((np.expm1(-1j * exciton * delta_z),), None)
         else:
             factors = None
         return LinearStep(delta_z, prop, unnorm, factors)
