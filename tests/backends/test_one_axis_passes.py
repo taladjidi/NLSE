@@ -734,7 +734,7 @@ def test_a_volume_follows_an_adapted_step(backend, runs):
     options = {"callback": adapt_delta_z}
     out = volume_stepped("a well", backend, z, callback_args=(1, taken), **options)
     reference = on_the_cpu("a well", z, callback_args=(1, expected), **options)
-    assert runs and taken[0] != pytest.approx(DZ)
+    assert runs and taken[1] != pytest.approx(DZ)
     assert taken == pytest.approx(expected)
     assert relative_l2(out, reference) < RUN_RTOL
 
