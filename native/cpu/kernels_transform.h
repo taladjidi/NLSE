@@ -12,6 +12,7 @@
 
 namespace nlse::kernels::NLSE_ISA {
 
+constexpr double SQRT_HALF_HIGH = 181.0 / 256;  // the first 8 bits of sqrt(1/2)
 constexpr std::size_t BIT_REVERSED_8[8] = {0, 4, 2, 6, 1, 5, 3, 7};
 
 template <class F>
@@ -155,10 +156,17 @@ void inverse4(const T *in, std::size_t in_step, T *out, std::size_t out_step,
     }
 }
 
+// x / sqrt(2). In two terms: the nearest float is 1.7e-8 low, always the same way,
+// which every transform with a radix-8 level would take off the norm.
+template <class F>
+F over_sqrt2(F x) {
+    using T = typename F::Scalar;
+    return mad(F(T(SQRT_HALF_HIGH)), x, F(T(SQRT_HALF - SQRT_HALF_HIGH)) * x);
+}
+
 // The transforms of 8, 4, 2 and 1 points, natural order in and out.
 template <class F>
 void dft(Complex<F> (&x)[8]) {
-    const F h(static_cast<typename F::Scalar>(SQRT_HALF));
     const Complex<F> a0 = x[0] + x[4], a1 = x[0] - x[4], a2 = x[2] + x[6], a3 = x[2] - x[6];
     const Complex<F> b0 = x[1] + x[5], b1 = x[1] - x[5], b2 = x[3] + x[7], b3 = x[3] - x[7];
     const Complex<F> e0 = a0 + a2, e2 = a0 - a2, e1 = minus_i(a1, a3), e3 = plus_i(a1, a3);
@@ -167,12 +175,12 @@ void dft(Complex<F> (&x)[8]) {
     x[4] = e0 - o0;
     x[2] = minus_i(e2, o2);
     x[6] = plus_i(e2, o2);
-    const F p1 = o1.re + o1.im, m1 = o1.im - o1.re;
-    x[1] = {mad(h, p1, e1.re), mad(h, m1, e1.im)};
-    x[5] = {nmad(h, p1, e1.re), nmad(h, m1, e1.im)};
-    const F p3 = o3.re + o3.im, m3 = o3.im - o3.re;
-    x[3] = {mad(h, m3, e3.re), nmad(h, p3, e3.im)};
-    x[7] = {nmad(h, m3, e3.re), mad(h, p3, e3.im)};
+    const F p1 = over_sqrt2(o1.re + o1.im), m1 = over_sqrt2(o1.im - o1.re);
+    x[1] = {e1.re + p1, e1.im + m1};
+    x[5] = {e1.re - p1, e1.im - m1};
+    const F p3 = over_sqrt2(o3.re + o3.im), m3 = over_sqrt2(o3.im - o3.re);
+    x[3] = {e3.re + m3, e3.im - p3};
+    x[7] = {e3.re - m3, e3.im + p3};
 }
 template <class F>
 void dft(Complex<F> (&x)[4]) {

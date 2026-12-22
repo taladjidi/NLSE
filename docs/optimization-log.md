@@ -4560,6 +4560,41 @@ Not done: RK4 on a line, which needs a loop over the stages, three more arrays a
 thread and an entry of its own, about 100 lines; and one long line split over
 threads.
 
+### Twiddles that keep the norm (2026-12-22)
+
+A lossless `complex64` run of the mixed-domain step lost 2 to 3.5e-8 of its norm a
+step under a nonlinearity, always the same way, where the unblocked step loses under
+1e-9. Each step adds the transform of what the medium changed, `F(N(x) - x)`. A
+rounded twiddle has `|w|² = 1 + e`, so the transform and its inverse multiply a
+frequency by `1 + e(k)`: the norm moves by `e(k) (1 - cos φ)` a step, φ the step's
+nonlinear phase, and the phase by an error that grows as the square of the steps.
+Two constants did it, and the step's arithmetic is unchanged by the fix:
+
+- **The twiddles.** Each was rounded to nearest. Now the three of a radix-4
+  butterfly (or those of one lane of the level across lanes) are rounded together,
+  each to the neighbour that brings the sum of their excesses nearest 0
+  (`put_turns`, `native/cpu/twiddles.h`). A butterfly's mean excess falls from
+  1.5e-8 to 3.6e-9 rms, and a twiddle's own error grows from 2.1e-8 to 3.1e-8.
+- **1/√2**, in the radix-8 level of the lengths that are no power of 4 (128, 512,
+  2048; with AVX2, of every length). The nearest float32's square is 3.4e-8 low. It is
+  now applied as two terms, 181/256 and the rest, which needs no fused
+  multiply-add. That costs 8 operations in an 8-point butterfly.
+
+A plane wave in a Kerr medium turning it by 1 rad a step, neon, change of its modulus
+a step, for the waves (1, 0), (0, 1), (3, 5) and (7, 2) of the grid:
+
+| grid | before | after |
+|---|---|---|
+| 64² | -2.4e-8, -1.5e-9, -2.1e-8, -2.3e-8 | -4.1e-9, -2.2e-9, -1.8e-9, -1.8e-9 |
+| 128² | -3.1e-8, -8.9e-9, -2.4e-8, -3.0e-8 | -4.8e-9, -1.4e-9, -1.0e-9, -2.8e-10 |
+| 256² | -3.4e-8, -1.5e-9, -3.2e-8, -2.6e-8 | +2.1e-9, -1.4e-9, -1.4e-9, -2.0e-9 |
+
+The step's time is unchanged: 0.98 to 1.01 of the old for `NLSE` and `CNLSE`, lossless
+Lie, `complex64` at 512², 1024² and 2048² and `complex128` at 512² and 2048² (M3 Max,
+medians of 7 interleaved rounds). The Ryzen is not timed. The fused-axis passes of
+CUDA and OpenCL lose 1.5e-9 a step at 256² whichever way their table is rounded
+(OpenCL, M3 Max), so theirs is left alone.
+
 ## OpenCL (PyOpenCL + VkFFT)
 
 **Native OpenCL C kernels instead of PyOpenCL array expressions — deployed.**
