@@ -1,11 +1,10 @@
 from typing import ClassVar
 
-import matplotlib.pyplot as plt
 import numpy as np
 
 from ..utils import __BACKEND__
 from .cnlse import CNLSE
-from .nlse import LINE_ROWS, MM_PER_M, show_if_possible
+from .nlse import LINE_ROWS, MM_PER_M, panels, show_if_possible
 from .nlse_1d import LineGrid
 from .units import Unit, in_units
 
@@ -87,19 +86,9 @@ class CNLSE_1d(LineGrid, CNLSE):
             backend=backend,
         )
 
-    def _dispersion_operator(self) -> np.ndarray:
-        """Return the 1D coupled dispersion eigenvalues, on the line's Fourier grid."""
-        return 0.5 * self.Kx**2 / min(self.k, self.k2)
-
     def _operator_key(self) -> tuple:
         """Return what the 1D coupled operator depends on: ``(NX, k, k2)``."""
         return (self.NX, float(self.k), float(self.k2))
-
-    def _compute_propagator_rk4(self) -> np.ndarray:
-        """Compute the raw 1D coupled dispersion operators for RK4."""
-        prop1 = -1j * 0.5 * self.Kx**2 / self.k
-        prop2 = -1j * 0.5 * self.Kx**2 / self.k2
-        return np.array([prop1, prop2])
 
     def plot_field(self, A_plot: np.ndarray, z: float) -> None:
         """Plot a field for monitoring.
@@ -109,29 +98,20 @@ class CNLSE_1d(LineGrid, CNLSE):
             z (float): Propagation distance in m.
         """
         A_plot = self._to_plot_array(A_plot, 2)
-        A_1_plot = A_plot[0]
-        A_2_plot = A_plot[1]
-        fig, ax = plt.subplots(2, 2, layout="constrained", figsize=(10, 10))
+        fig, ax = panels(2, 2, (10, 10))
         fig.suptitle(rf"Field at $z$ = {z:.2e} m")
         # plot amplitudes and phases
-        ax[0, 0].plot(
-            self.X * MM_PER_M, self._plot_density_scale * np.abs(A_1_plot) ** 2
-        )
-        ax[0, 0].set_title(r"$|\psi_1|^2$")
-        ax[0, 0].set_xlabel("x in mm")
-        ax[0, 0].set_ylabel(r"Intensity $\frac{\epsilon_0 c}{2}|\psi_1|^2$ in W/cm$^2$")
-        ax[0, 1].plot(self.X * MM_PER_M, np.unwrap(np.angle(A_1_plot)))
-        ax[0, 1].set_title(r"$\mathrm{arg}(\psi_1)$")
-        ax[0, 1].set_xlabel("x in mm")
-        ax[0, 1].set_ylabel(r"Phase in rad")
-        ax[1, 0].plot(
-            self.X * MM_PER_M, self._plot_density_scale * np.abs(A_2_plot) ** 2
-        )
-        ax[1, 0].set_title(r"$|\psi_2|^2$")
-        ax[1, 0].set_xlabel("x in mm")
-        ax[1, 0].set_ylabel(r"Intensity $\frac{\epsilon_0 c}{2}|\psi_2|^2$ in W/cm$^2$")
-        ax[1, 1].plot(self.X * MM_PER_M, np.unwrap(np.angle(A_2_plot)))
-        ax[1, 1].set_title(r"$\mathrm{arg}(\psi_2)$")
-        ax[1, 1].set_xlabel("x in mm")
-        ax[1, 1].set_ylabel(r"Phase in rad")
+        for row, name in enumerate((r"\psi_1", r"\psi_2")):
+            ax[row, 0].plot(
+                self.X * MM_PER_M, self._plot_density_scale * np.abs(A_plot[row]) ** 2
+            )
+            ax[row, 0].set_title(rf"$|{name}|^2$")
+            ax[row, 0].set_ylabel(
+                rf"Intensity $\frac{{\epsilon_0 c}}{{2}}|{name}|^2$ in W/cm$^2$"
+            )
+            ax[row, 1].plot(self.X * MM_PER_M, np.unwrap(np.angle(A_plot[row])))
+            ax[row, 1].set_title(rf"$\mathrm{{arg}}({name})$")
+            ax[row, 1].set_ylabel(r"Phase in rad")
+        for a in ax.flat:
+            a.set_xlabel("x in mm")
         show_if_possible()

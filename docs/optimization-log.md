@@ -25,10 +25,11 @@ step times of each machine are in [Performance](performance.md).
 | [Solving the lossy real-space step](#solving-the-lossy-real-space-step) | the lossy step in closed form | all | 2026-08-01 |
 | [Cross-cutting](#cross-cutting) | DDGPE noise, NonlocalChi, batched rates | all | 2026-07-31 to 2026-12-08 |
 | [CPU (native kernels and FFTW)](#cpu-native-kernels-and-fftw) | native CPU kernels, FFTW, tuning; numba and scipy.fft before them | CPU | 2026-07-31 to 2026-12-04 |
-| [OpenCL (PyOpenCL + VkFFT)](#opencl-pyopencl--vkfft) | CL kernels and VkFFT | OpenCL | 2026-11-28 to 2026-12-04 |
+| [OpenCL (PyOpenCL + VkFFT)](#opencl-pyopencl--vkfft) | CL kernels, VkFFT, fused-axis passes | OpenCL | 2026-11-28 to 2026-12-22 |
 | [MLX (Metal)](#mlx-metal) | MLX and the native Metal step | MLX | 2026-07-31 to 2026-12-04 |
-| [CUDA (CuPy)](#cuda-cupy) | cuFFT callbacks, fused-axis passes | CUPY | 2026-08-01 to 2026-12-04 |
-| [Open](#open) | what is measured and not built | all | 2026-12-04 to 2026-12-08 |
+| [CUDA (CuPy)](#cuda-cupy) | cuFFT callbacks, fused-axis passes | CUPY | 2026-08-01 to 2026-12-22 |
+| [NLSE_radial](#nlse_radial) | the radial solver's Hankel product and step | all | 2026-12-12 to 2026-12-18 |
+| [Open](#open) | what is measured and not built | all | 2026-12-04 to 2026-12-18 |
 
 ## How to measure
 
@@ -1621,6 +1622,11 @@ Gaussian's L2 is the same at f = 2 and 4, 1e-4: a floor that does not depend
 on f, not measured here. alkalichi sees one on chi (3.7e-5 of the contrast at
 f = 2, 4 and 8 alike at tolerance 1e-5, 5.1e-6 with both solves at 1e-8) and
 puts it on the solve's tolerance.
+
+The vortex pair remeasured at alkalichi 8e939f0 (2026-12-18; 1024², CPU solve,
+pair 200 µm apart, cores 50 µm, against f = 1): the output is 1.2e-5 / 1.6e-3
+rad (L2 / phase) off at f = 2 and 7.1e-4 / 2.4e-2 rad at f = 4. The machine and
+the run's output were not recorded.
 
 The overview's solve times are `run 128 1` and `run 256 1`, `first_solve_s`:
 0.080 s and 0.384 s for the z = 0 solve, from a zero start (boxes of 288² and
@@ -4618,6 +4624,114 @@ The complex128 hashes came from a script not kept, which printed a SHA-256 of
 each solver's complex128 OpenCL output (Lie, Strang, RK4), run twice on each
 tree on PoCL.
 
+### Fused-axis passes on OpenCL (2026-12-22)
+
+**A complex64 step takes the CUDA backend's fused-axis passes on an OpenCL
+GPU — deployed** (2026-12-22). OpenCL stepped a grid with VkFFT's transforms
+and two kernels between them, 112 bytes a point; CUPY's passes move 40
+([Performance](performance.md#what-a-step-moves)). `fused_axis.cu` is now
+`kernels/shared_source/fused_axis.h`, which `templating.fused_axis_source`
+turns into CUDA C or OpenCL C, and `backends/fused_axis.py` steps both. The
+passes take what they took on CUDA: complex64, axes of 256 to 4096 points that
+are powers of two, one or two of them, Lie, Strang and Yoshida, batches, a real
+potential, a medium per member or on a grid. RK4, complex128, the
+coupled solvers and 3D keep VkFFT.
+
+`benchmarks/profile_backends.py`'s case is lossless; this one is the lossy,
+saturable step (alpha 20 /m, Isat 1e5 W/m²), base (6680d443) and patch
+alternating as processes, ms a step, median of 5 rounds [min-max], 1500, 400
+and 250 steps a run, RTX 3050 and Ryzen 3 4100, driver 620.70.10, load 1 to 3:
+
+| grid | CL before | CL after | gain | CUPY before | CUPY after |
+|---|---|---|---|---|---|
+| 1024² | 0.633 [0.633-0.634] | 0.258 [0.258-0.258] | 2.45x | 0.262 [0.262-0.262] | 0.259 [0.259-0.260] |
+| 2048² | 3.507 [3.454-3.508] | 1.052 [1.046-1.054] | 3.33x | 1.163 [1.148-1.167] | 1.152 [1.151-1.157] |
+| 4096² | 19.37 [19.14-19.56] | 5.69 [5.49-5.72] | 3.40x | 5.656 [5.612-5.685] | 5.591 [5.562-5.615] |
+
+The other cases, with the passes off and on in one process, ms a step, median
+of 5 interleaved rounds, load 1 to 3 on the RTX 3050 and 2 to 19 on the M3 Max:
+
+| case | RTX 3050 VkFFT | passes | gain | M3 Max VkFFT | passes | gain |
+|---|---|---|---|---|---|---|
+| 1024² | 0.633 | 0.258 | 2.45x | 0.213 | 0.141 | 1.51x |
+| 2048² | 3.507 | 1.052 | 3.33x | 1.290 | 0.593 | 2.17x |
+| 4096² | 19.37 | 5.69 | 3.40x | 6.582 | 2.832 | 2.32x |
+| 256² | 0.0659 | 0.0249 | 2.64x | 0.0392 | 0.0261 | 1.50x |
+| 512² | 0.141 | 0.0665 | 2.12x | 0.0589 | 0.0491 | 1.20x |
+| 512 x 2048 | 0.610 | 0.241 | 2.53x | 0.174 | 0.133 | 1.31x |
+| 1024², V | 0.653 | 0.268 | 2.44x | 0.220 | 0.151 | 1.46x |
+| 1024², Strang | 0.633 | 0.259 | 2.45x | 0.213 | 0.141 | 1.50x |
+| 1024², Yoshida | 2.147 | 0.778 | 2.76x | 0.756 | 0.415 | 1.82x |
+| 1024², 4 fields | 2.522 | 0.986 | 2.56x | 1.319 | 0.480 | 2.74x |
+| 512², 8 fields | 1.173 | 0.436 | 2.69x | 0.491 | 0.199 | 2.47x |
+| 256², 32 fields | 1.509 | 0.411 | 3.67x | 0.924 | 0.180 | 5.14x |
+| line of 1024 | 0.0551 | 0.0144 | 3.82x | 0.0254 | 0.0162 | 1.56x |
+| line of 4096 | 0.0571 | 0.0144 | 3.96x | 0.0303 | 0.0311 | 0.97x, VkFFT kept |
+| 64 lines of 4096 | 2.77 | 0.0450 | 62x | 1.162 | 0.0333 | 35x |
+| 512 lines of 1024 | 21.06 | 0.0528 | 399x | 8.960 | 0.0363 | 247x |
+
+(The first three RTX 3050 rows are the table above's.) The last two gains are
+not the transforms': VkFFT's path launches its kernels once per member where a
+grid is shared by the batch (`_member_launches`), 41 us a line on the RTX
+3050, and the passes take the batch in one launch. What stays on VkFFT keeps
+that cost.
+
+**Error**, relative L2 against the complex128 CPU field after 200 steps of the
+same 16 cases: the passes are at 0.85 to 1.01 times VkFFT's on the RTX 3050
+(7.1e-7 to 1.4e-6 against 8.0e-7 to 1.7e-6), and at 0.84 to 1.05 on the M3
+Max, the most on lines of 4096 (8.4e-7 against 8.0e-7). That one is scatter:
+over 36 more lines (four waists, three amplitudes, 50, 200 and 800 steps) the
+ratio runs from 0.95 to 1.09 with a median of 0.99. CUPY's error with the
+shared source is the old source's to 1e-9 at the three grids.
+
+**The shapes are measured.** A pass is built with the points a work-item
+holds, the columns a group takes, whether the real and imaginary parts cross
+local memory together or in turn, and a padding of the local array
+(`kernels/fused_axis.PassShape`). Local memory (49152 B on the RTX 3050, 32768
+on the M3 Max) and the device's group size (1024, 256 work-items) rule shapes
+out; `backends/cl_tuning.py` races the rest, then the winners against VkFFT's
+step, once per device, driver, field shape and potential, and keeps the choice
+in `cl_tuning.json`. Chosen, as (points an item, columns, planes, padding
+shift):
+
+| length | RTX 3050 line | column | M3 Max line | column |
+|---|---|---|---|---|
+| 1024 | 8, 1, 1, 4 | 16, 4, 2, 4 | 4, 1, 2, 0 | 8, 2, 2, 0 |
+| 2048 | 8, 1, 2, 4 | 16, 4, 1, 4 | 8, 1, 2, 0 | 16, 2, 2, 0 |
+| 4096 | 8, 1, 2, 4 | 16, 2, 1, 4 | 16, 1, 1, 0 | 16, 1, 2, 0 |
+
+Tuning a grid takes 9 to 20 s on the RTX 3050 with the driver's build cache
+empty, 0.1 to 1.5 s once it holds the kernels, and 1 to 7 s on the M3 Max.
+These, and every table here, predate the last race's longer timings (below),
+which add up to about 0.4 s.
+
+**Rejected:**
+
+- Refusing a group larger than `CL_KERNEL_WORK_GROUP_SIZE`. NVIDIA's driver
+  answers 256 for every one of these kernels and runs groups of 512 and 1024
+  correctly under `reqd_work_group_size`; kept to 256, the 4096² passes take
+  7.30 ms against 5.52. A driver that cannot run a size must refuse the launch
+  ([clEnqueueNDRangeKernel](https://registry.khronos.org/OpenCL/sdk/3.0/docs/man/html/clEnqueueNDRangeKernel.html)),
+  as Apple's does (`INVALID_WORK_ITEM_SIZE`), and the tuner drops the shape.
+- Serving the passes on any win of a 20-launch race. On the M3 Max a line of
+  4096 takes 27.9 us a step in the passes and 27.2 on VkFFT over 3000 steps,
+  but 44.8 and 46.8 over 20, the GPU's clock still rising: the tuner kept the
+  passes, 3% slower. The last race's timings now last 0.1 s and the passes must
+  take under 95% of VkFFT's time, so what gains less stays on VkFFT.
+- Racing the planes before the padding: the tuner then kept the slower planes at
+  2048 and 4096. Slots, planes and padding are raced together.
+- Other shapes on the RTX 3050, a column pass of 2048 in us, best 520: 8 points
+  an item 690, 4 points 895, 16 points in tiles of two 583. A line pass of
+  4096, best 2420: planes together at 16 points 3312, no padding 2739.
+- `-cl-nv-maxrregcount=80`: 520 us against 522.
+- The column index in 64 bits: CUDA's column pass at 1024² took 105 us against
+  100 with the old source, and 99 in 32 bits.
+- A bound of one launch in flight on CUDA's line pass: 626 us against 554 at
+  2048², 3283 against 2648 at 4096².
+- CPU devices: PoCL's barriers are not trusted here (above, 2026-12-03).
+
+The scripts were not kept.
+
 ## MLX (Metal)
 
 **A coupled batch with one potential per pair on the Metal step — deployed**
@@ -7172,10 +7286,6 @@ exponential entirely — the branch `_nl_prop_without_V` and `_square_mod_nl_pro
 already have. Closed on CPU since: those numba functions are gone, and the
 native kernels take a lossless real potential as a rotation alone
 (`SolvedV<false>` with `mul_cis`, `native/cpu/kernels_isa.cpp`).
-
-**The linear step as an increment, `A + ifft((P - 1) fft(A))`.** Built: see
-"The complex64 linear step adds its change" under CPU, OpenCL and MLX, each
-with its measured error and cost.
 
 **RK4's copy before each CPU transform.** A slope starts with `k[:] = A_in`
 (`_RK4_rhs` in `solvers/nlse.py`), a single-threaded numpy copy, because the

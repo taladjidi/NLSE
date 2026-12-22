@@ -19,7 +19,7 @@
 /* What every kernel returns. */
 #define NLSE_CPU_OK 0
 #define NLSE_CPU_NO_THREADS (-1) /* the pool could not start: nothing ran */
-#define NLSE_CPU_BAD_ARGUMENT (-2) /* a null array or a bad size: start > stop, say */
+#define NLSE_CPU_BAD_ARGUMENT (-2) /* a null array or a bad size: no rows, say */
 #define NLSE_CPU_TRANSFORM_FAILED (-3) /* a transform of the blocked or increment step */
 
 #ifdef __cplusplus

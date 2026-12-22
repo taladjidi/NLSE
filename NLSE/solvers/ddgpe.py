@@ -7,6 +7,9 @@ from collections.abc import Callable, Generator
 from typing import Any, ClassVar
 
 import numpy as np
+
+# Loaded with the package: a first load here and one of another SciPy submodule
+# in a second thread deadlock.
 from scipy.linalg import expm
 
 from ..backends.backend import HALF_KICK, Drive, Method, Splitting
@@ -963,6 +966,17 @@ class DDGPE(CNLSE):
             kicks=kicks,
             add=lambda A, row: self._add_drive(A, zip(profiles, row)),
         )
+
+    def _density_is_pumped(self, *, backward: bool = False) -> bool:
+        """Return True: out_field always drives the cavity with an excitation.
+
+        Args:
+            backward (bool): The direction of the run, which changes nothing.
+
+        Returns:
+            bool: True.
+        """
+        return True
 
     def _default_delta_z(
         self,

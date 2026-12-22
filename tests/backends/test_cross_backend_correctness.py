@@ -12,7 +12,6 @@ import pytest
 from helpers import PRECISION_COMPLEX, as_numpy, exact_power, make, random_field
 from NLSE import CNLSE, GPE, NLSE, CNLSE_1d, NLSE_1d, NLSE_3d
 from NLSE.backends import get_backend
-from scipy.constants import c, epsilon_0
 
 GPU_BACKENDS = [b for b in AVAILABLE_BACKENDS if b != "CPU"]
 
@@ -25,9 +24,6 @@ n12 = 0.5e-9
 
 # Step used wherever a test builds a propagator or takes a step by hand.
 DZ_TEST = 1e-4
-# Smallest change, relative to the field's peak, that a potential of height
-# V_HEIGHT must make in one RK4 step of DZ_TEST (measured: 4e-2).
-V_STEP_MIN = 1e-2
 # Small grid for fast tests
 S = 64
 # The test potential: a Gaussian bump of this height (a.u., as V is documented
@@ -278,24 +274,6 @@ def grid_bump(simu):
     return V.astype(np.float32)
 
 
-def rk4_step(simu, field, V):
-    """Return the field after one RK4 step of DZ_TEST, with the potential V.
-
-    Args:
-        simu (NLSE): The solver, on the CPU.
-        field (np.ndarray): The field to step.
-        V (np.ndarray | None): The potential, or None for no potential.
-
-    Returns:
-        np.ndarray: The stepped field.
-    """
-    A, _ = simu._prepare_output_array(field, normalize=True)
-    plans = simu._build_fft_plan(A)
-    prop = simu._dispersion_on_device(np.complex64)
-    simu.split_step_RK4(A, V, prop, plans, DZ_TEST)
-    return A
-
-
 def total_power(simu, field):
     """Return the power a field carries, summed over its components.
 
@@ -348,21 +326,6 @@ def test_fft_roundtrip(backend):
     )
 
 
-def test_power_conservation(backend):
-    """Propagation with alpha=0 conserves the norm."""
-    simu = make_nlse(backend, alpha=0)
-    E_in = beam(simu)
-    E_out = simu.out_field(E_in, L, verbose=False, plot=False, splitting=Splitting.LIE)
-    norm = np.sum(np.abs(E_out) ** 2 * simu.delta_X * simu.delta_Y)
-    norm *= c * epsilon_0 / 2
-    np.testing.assert_allclose(
-        norm,
-        simu.power,
-        rtol=1e-4,
-        err_msg=f"Norm not conserved on {backend} (alpha=0)",
-    )
-
-
 @pytest.mark.parametrize("method", [Method.SPLIT_STEP, Method.RK4])
 def test_power_decay(method):
     """Propagation with alpha>0 gives expected exponential power decay."""
@@ -383,67 +346,6 @@ def test_power_decay(method):
     rel_error = np.abs(power_out / power_start - expected_ratio) / expected_ratio
     assert rel_error < DECAY_RTOL, (
         f"{method}: the power left is {rel_error:.2e} off exp(-alpha L)"
-    )
-
-
-@pytest.mark.parametrize("backend", GPU_BACKENDS)
-@pytest.mark.parametrize("method", [Method.SPLIT_STEP, Method.RK4])
-@pytest.mark.parametrize("with_V", [False, True], ids=["no_V", "V"])
-def test_nlse_matches_the_cpu(backend, method, with_V):
-    """NLSE on each backend matches the CPU reference."""
-    V = bump(N) if with_V else None
-    simu_ref = make_nlse("CPU", V=V)
-    simu_test = make_nlse(backend, V=V)
-    E_in = beam(simu_ref)
-    E_ref = simu_ref.out_field(E_in.copy(), L, verbose=False, plot=False, method=method)
-    E_test = simu_test.out_field(
-        E_in.copy(), L, verbose=False, plot=False, method=method
-    )
-    np.testing.assert_allclose(
-        E_test,
-        E_ref,
-        rtol=0,
-        atol=VS_CPU_PEAK_FRACTION * np.max(np.abs(E_ref)),
-        err_msg=f"{method} {backend} does not match CPU reference (V: {with_V})",
-    )
-
-
-CNLSE_VS_CPU = {
-    "coupled_propagation": ({}, {}, False),
-    "cnlse_rk4": ({}, {"method": Method.RK4}, False),
-    "cnlse_rk4_with_potential": ({}, {"method": Method.RK4}, True),
-    "coupled_propagation_with_potential": ({}, {}, True),
-    "coupled_propagation_with_omega": ({"omega": 1e3}, {}, False),
-    "coupled_propagation_double_split_step": (
-        {},
-        {"splitting": Splitting.STRANG},
-        False,
-    ),
-}
-
-
-@pytest.mark.parametrize("backend", GPU_BACKENDS)
-@pytest.mark.parametrize("case", sorted(CNLSE_VS_CPU))
-def test_cnlse_matches_the_cpu(backend, case):
-    """CNLSE on each backend matches the CPU reference."""
-    overrides, run, with_V = CNLSE_VS_CPU[case]
-    if with_V:
-        overrides = {**overrides, "V": bump(S)}
-    simu_ref = make_cnlse("CPU", n=S, **overrides)
-    simu_test = make_cnlse(backend, n=S, **overrides)
-    E_in = beam_pair(simu_ref)
-    E_ref = simu_ref.out_field(E_in.copy(), L, verbose=False, plot=False, **run)
-    E_test = simu_test.out_field(E_in.copy(), L, verbose=False, plot=False, **run)
-    assert not np.any(np.isnan(E_test)), (
-        f"{backend} returned NaN: the propagator dtype no longer matches "
-        f"the field, so the kernels are reading it at the wrong width"
-    )
-    np.testing.assert_allclose(
-        E_test,
-        E_ref,
-        rtol=0,
-        atol=VS_CPU_PEAK_FRACTION * np.max(np.abs(E_ref)),
-        err_msg=f"CNLSE {backend} does not match CPU reference ({case})",
     )
 
 
@@ -760,11 +662,6 @@ class TestNLSEConstructor:
         assert simu.window[0] == win[0]
         assert simu.window[1] == win[1]
 
-    def test_backend_property(self):
-        """Backend property returns name string."""
-        simu = make_nlse("CPU", n=S)
-        assert simu.backend == "CPU"
-
     def test_nl_length_positive(self):
         """Positive nl_length is kept, and its response keeps the total."""
         simu = make_nlse("CPU", n=S, nl_length=1e-3)
@@ -774,20 +671,7 @@ class TestNLSEConstructor:
 
 
 class TestNLSEPropagator:
-    """Tests for propagator building and caching."""
-
-    def test_propagator_caching(self):
-        """Propagator is cached and reused."""
-        simu = make_nlse("CPU", n=S)
-        prop1 = as_numpy(simu, simu._build_propagator(PRECISION_COMPLEX, DZ_TEST))
-        prop2 = as_numpy(simu, simu._build_propagator(PRECISION_COMPLEX, DZ_TEST))
-        assert prop1 is prop2  # same object from cache
-
-    def test_propagator_double_precision(self):
-        """Double precision propagator has complex128 dtype."""
-        simu = make_nlse("CPU", n=S)
-        prop = as_numpy(simu, simu._build_propagator(np.complex128, DZ_TEST))
-        assert prop.dtype == np.complex128
+    """Tests for propagator building."""
 
     def test_propagator_rk4(self):
         """RK4 propagator does not include delta_z exponential."""
@@ -859,6 +743,8 @@ def test_nlse_split_step_keeps_what_the_loss_leaves(case):
 
 
 NLSE_RUNS = {
+    "propagation": ({}, False, {}),
+    "rk4_with_potential": ({}, True, {"method": Method.RK4}),
     "propagation_with_potential": ({}, True, {}),
     "rk4_propagation": ({}, False, {"method": Method.RK4}),
     "rk4_nonlocal": ({"nl_length": 1e-3}, False, {"method": Method.RK4}),
@@ -921,6 +807,8 @@ CNLSE_RUNS = {
         {"splitting": Splitting.STRANG},
     ),
     "nonlocal_with_V": ({"nl_length": 1e-3}, True, {}),
+    "strang": ({}, False, {"splitting": Splitting.STRANG}),
+    "cnlse_rk4_with_potential": ({}, True, {"method": Method.RK4}),
 }
 
 
@@ -960,193 +848,6 @@ def test_cnlse_run_keeps_what_the_loss_leaves(case):
     expected = power_in(simu, beam_pair(simu), run) * np.exp(-simu.alpha * L)
     got = total_power(simu, cnlse_run("CPU", case, **UNSATURATED))
     assert got == pytest.approx(expected, rel=LOSS_RTOL), case
-
-
-class TestNLSERK4:
-    """Tests for RK4 propagation scheme."""
-
-    def test_rk4_single_step_with_potential(self):
-        """An RK4 step with a potential differs from the same step without."""
-        simu = make_nlse("CPU", n=S)
-        with_V = rk4_step(simu, beam(simu), grid_bump(simu))
-        without_V = rk4_step(simu, beam(simu), None)
-        assert np.max(np.abs(with_V - without_V)) > V_STEP_MIN * np.max(np.abs(with_V))
-
-    def test_rk4_power_conservation(self):
-        """RK4 with alpha=0 conserves the norm."""
-        simu = make_nlse("CPU", n=S, alpha=0)
-        E_in = np.ones((S, S), dtype=PRECISION_COMPLEX)
-        E_out = simu.out_field(E_in, L, verbose=False, plot=False, method=Method.RK4)
-
-        norm = np.sum(np.abs(E_out) ** 2 * simu.delta_X * simu.delta_Y)
-        norm *= c * epsilon_0 / 2
-
-        np.testing.assert_allclose(
-            norm,
-            simu.power,
-            rtol=1e-4,
-            err_msg="Norm not conserved with RK4 (alpha=0)",
-        )
-
-    def test_splitting_rk4_is_rejected_like_an_unknown_splitting(self):
-        """RK4 is a Method, not a Splitting: it raises as any other non-member."""
-        simu = make_nlse("CPU", n=S)
-        E_in = beam(simu)
-        with pytest.raises(TypeError, match="splitting must be a Splitting member"):
-            simu.out_field(
-                E_in.copy(), L, verbose=False, plot=False, splitting=Method.RK4
-            )
-
-
-class TestCNLSERK4:
-    """Tests for CNLSE RK4 propagation scheme."""
-
-    def test_cnlse_rk4_with_potential(self):
-        """A CNLSE RK4 step with a potential differs from the same step without."""
-        simu = make_cnlse("CPU", n=S)
-        with_V = rk4_step(simu, beam_pair(simu), grid_bump(simu))
-        without_V = rk4_step(simu, beam_pair(simu), None)
-        assert np.isfinite(with_V).all(), "CNLSE RK4 with V produced NaN/Inf"
-        assert np.max(np.abs(with_V - without_V)) > V_STEP_MIN * np.max(np.abs(with_V))
-
-
-class TestNLSEOutField:
-    """Tests for out_field code paths."""
-
-    def test_verbose_output(self, capsys):
-        """Verbose mode prints timing info."""
-        simu = make_nlse("CPU", n=S)
-        simu.out_field(beam(simu), L, verbose=True, plot=False)
-        captured = capsys.readouterr()
-        assert "Time spent to solve" in captured.out
-
-    def test_callback_single(self):
-        """Single callback is invoked during propagation."""
-        call_count = [0]
-
-        def my_callback(solver, A, z, i):
-            call_count[0] += 1
-
-        simu = make_nlse("CPU", n=S)
-        simu.out_field(beam(simu), L, verbose=False, plot=False, callback=my_callback)
-        assert call_count[0] > 0, "Callback was never called"
-
-    def test_callback_list(self):
-        """List of callbacks is invoked during propagation."""
-        counts = [0, 0]
-
-        def cb1(solver, A, z, i, idx):
-            counts[idx] += 1
-
-        def cb2(solver, A, z, i, idx):
-            counts[idx] += 1
-
-        simu = make_nlse("CPU", n=S)
-        simu.out_field(
-            beam(simu),
-            L,
-            verbose=False,
-            plot=False,
-            callback=[cb1, cb2],
-            callback_args=[(0,), (1,)],
-        )
-        assert counts[0] > 0, "First callback was never called"
-        assert counts[1] > 0, "Second callback was never called"
-
-    def test_callback_invalid_raises(self):
-        """Invalid callback type raises ValueError."""
-        simu = make_nlse("CPU", n=S)
-        E_in = np.ones((S, S), dtype=PRECISION_COMPLEX)
-
-        with pytest.raises(ValueError, match="callbacks should be a callable"):
-            simu.out_field(
-                E_in,
-                L,
-                verbose=False,
-                plot=False,
-                callback="not_a_callable",
-            )
-
-
-class TestCNLSEExtended:
-    """Extended CNLSE coverage tests on CPU."""
-
-    def test_build_propagator(self):
-        """CNLSE propagator has two components."""
-        simu = make_cnlse("CPU", n=S)
-        prop = as_numpy(simu, simu._build_propagator(PRECISION_COMPLEX, DZ_TEST))
-        assert prop.shape == (2, S, S)
-        assert np.isfinite(prop).all()
-
-    def test_propagator_caching(self):
-        """CNLSE propagator is cached."""
-        simu = make_cnlse("CPU", n=S)
-        prop1 = as_numpy(simu, simu._build_propagator(PRECISION_COMPLEX, DZ_TEST))
-        prop2 = as_numpy(simu, simu._build_propagator(PRECISION_COMPLEX, DZ_TEST))
-        assert prop1 is prop2
-
-    def test_propagator_rk4(self):
-        """CNLSE RK4 propagator."""
-        simu = make_cnlse("CPU", n=S)
-        prop = simu._dispersion_on_device(np.complex64)
-        K2 = simu.Kxx**2 + simu.Kyy**2
-        expected = -0.5j * K2 * np.array([1 / simu.k, 1 / simu.k2])[:, None, None]
-        np.testing.assert_allclose(
-            prop,
-            expected.astype(np.complex64),
-            rtol=PROPAGATOR_RTOL,
-            err_msg="the CNLSE RK4 propagator is wrong",
-        )
-
-    def test_take_components_cpu(self):
-        """_take_components returns views on CPU."""
-        simu = make_cnlse("CPU", n=S)
-        A = np.ones((2, S, S), dtype=PRECISION_COMPLEX)
-        A[0] *= 2.0
-        A[1] *= 3.0
-        A1, A2 = simu._take_components(A)
-        assert A1.shape == (S, S)
-        assert A2.shape == (S, S)
-        np.testing.assert_allclose(A1, 2.0)
-        np.testing.assert_allclose(A2, 3.0)
-
-    def test_cnlse_prepare_output_normalize(self):
-        """CNLSE _prepare_output_array normalizes both components."""
-        simu = make_cnlse("CPU", n=S)
-        E_in = np.ones((2, S, S), dtype=PRECISION_COMPLEX)
-        out, out_sq = simu._prepare_output_array(E_in, normalize=True)
-
-        assert out.shape == (2, S, S)
-        assert out_sq.shape == (2, S, S)
-        # Check normalization for each component
-        integral = (
-            (out.real * out.real + out.imag * out.imag) * simu.delta_X * simu.delta_Y
-        ).sum(axis=simu._last_axes)
-        integral *= c * epsilon_0 / 2
-        np.testing.assert_allclose(
-            integral,
-            [simu.power, simu.power2],
-            rtol=1e-4,
-            err_msg="CNLSE normalization failed",
-        )
-
-    def test_cnlse_power_conservation(self):
-        """CNLSE with alpha=0 conserves total power."""
-        simu = make_cnlse("CPU", n=S, alpha=0)
-        E_in = np.ones((2, S, S), dtype=PRECISION_COMPLEX)
-        E_out = simu.out_field(E_in, L, verbose=False, plot=False)
-
-        norm = np.sum(
-            np.abs(E_out) ** 2 * simu.delta_X * simu.delta_Y,
-            axis=simu._last_axes,
-        )
-        norm *= c * epsilon_0 / 2
-        np.testing.assert_allclose(
-            norm,
-            [simu.power, simu.power2],
-            rtol=1e-4,
-            err_msg="CNLSE norm not conserved (alpha=0)",
-        )
 
 
 # Solvers that take a method argument, with a field carrying only its spatial

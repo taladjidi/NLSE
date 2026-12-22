@@ -2,8 +2,26 @@
 
 ## Unreleased
 
+### Added
+
+- **A callback may skip steps.** An optional `steps_ahead(simu, z)` says how
+  many steps pass before it acts next, and the run may take them in one launch
+  ([Callbacks](docs/callbacks.md#skipping-steps-steps_ahead)).
+
 ### Changed
 
+- **`NLSE_radial` on MLX steps in libnlse_metal** where that is faster (2048
+  nodes, one row: 0.120 to 0.070 ms a Lie step, M3 Max). libnlse_metal ABI 22.
+- **OpenCL steps in fused-axis passes on a GPU**, as CUPY does: a complex64
+  Lie, Strang or Yoshida step of a line or a grid of 256 to 4096 points per
+  axis runs in one or two passes from real space to real space instead of
+  VkFFT's separate transforms (2.5, 3.3 and 3.4 times faster at 1024², 2048²
+  and 4096² on an RTX 3050, 1.5, 2.2 and 2.3 on an M3 Max). One source serves
+  both (`kernels/shared_source/fused_axis.h`, in place of
+  `cuda_source/fused_axis.cu`); CUPY's step takes the time it did. The first
+  run on a grid measures the passes against VkFFT's step and keeps the faster
+  in `cl_tuning.json` (`docs/optimization-log.md`, "Fused-axis passes on
+  OpenCL").
 - **The phase-front page's scan runs its points side by side on Metal**
   (`SCAN_THREADS = 4`; serial on CPU, where four attempts oversubscribe
   FFTW's and alkalichi's thread pools, and on CuPy, whose workers have no
@@ -22,6 +40,15 @@
 
 ### Fixed
 
+- **A failed Metal command buffer raises `NLSE.backends.DeviceError`** (not a
+  `RuntimeError`) instead of returning a wrong field.
+- **The solved lossy step adds its change too**, on every backend, so a lossy
+  `complex64` field no longer drifts from that rounding.
+- **A process forked while a thread steps an `NLSE_radial` on the CPU can step
+  in the child.** The matrix product held a lock across its passes, which the
+  child inherited locked; each calling thread now has its own scratch.
+- **The Fourier panel of `plot_field` is labelled as the amplitude it draws**,
+  not an intensity.
 - **A `complex64` field no longer drifts in amplitude on the GPU backends.**
   The rotation by the nonlinear phase, the Rabi turn and the chi(I) step add
   the field's change instead of multiplying by `cos + i sin`, whose cosine

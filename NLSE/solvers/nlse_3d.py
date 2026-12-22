@@ -1,6 +1,5 @@
 from typing import Any, ClassVar
 
-import matplotlib.pyplot as plt
 import numpy as np
 
 from ..utils import __BACKEND__
@@ -9,6 +8,7 @@ from .nlse import (
     NLSE,
     PHASE_STYLE,
     XY_MM_LABELS,
+    panels,
     per_member,
     plot_panel,
     show_if_possible,
@@ -66,14 +66,15 @@ class NLSE_3d(NLSE):
         D0/2 d2/dt2 psi: docs/physics_problem.md has the whole equation.
 
         Args:
-            alpha (float): alpha.
+            alpha (float): Intensity loss in 1/m: I = I0 exp(-alpha z).
             energy (float): Total energy in J.
             window (np.ndarray): Computational window in the transverse plane
                 (index 0) in m and longitudinal direction (index 1) in s.
                 Can also be window = [window_x, window_y, window_t].
             n2 (float): Non linear coeff in m^2/W.
             D0 (float): Dispersion in s^2/m.
-            vg (float): Group velocity in m/s.
+            vg (float): Group velocity in m/s. Kept as simu.vg; no term of
+                the equation reads it.
             V (np.ndarray):
                 Potential, dimensionless as in `NLSE`: twice the local change of
                 the refractive index.
@@ -145,22 +146,15 @@ class NLSE_3d(NLSE):
         """
         return (self.NX, self.NY, self.NZ, float(self.k), float(self.D0))
 
-    def _compute_propagator_rk4(self) -> np.ndarray:
-        """Compute the raw 3D dispersion operator for RK4."""
-        prop_spatial = super()._compute_propagator_rk4()
-        # The documented i dE/dz = (D0/2) d2E/dt2 is dE/dz = +i (D0/2) w^2 E.
-        prop_temporal = 1j * self.D0 / 2 * self.Omega**2
-        return prop_spatial + prop_temporal
+    def _axis_rates(self) -> tuple[tuple[np.ndarray, ...], ...]:
+        """Return NLSE's axis terms, with the temporal one in ``D0 / 2 * Omega^2``.
 
-    def _dispersion_operator(self) -> np.ndarray:
-        """Return the 3D dispersion eigenvalues.
-
-        Include both spatial K^2/(2k) and temporal D0/2*Omega^2 dispersion.
+        Returns:
+            tuple[tuple[np.ndarray, ...], ...]: Per component, along y, x and t.
         """
-        return (
-            0.5 * (self.Kxx**2 + self.Kyy**2) / self.k
-            + abs(self.D0) / 2 * self.Omega**2
-        )
+        # The documented i dE/dz = (D0/2) d2E/dt2 is dE/dz = +i (D0/2) w^2 E.
+        temporal = -0.5 * float(self.D0) * self.Omega[0, 0] ** 2
+        return tuple((*axes, temporal) for axes in super()._axis_rates())
 
     def _norm_target(self, integral_ndim: int) -> Any:
         """Return the energy a pulse is normalized to rather than a power.
@@ -181,7 +175,7 @@ class NLSE_3d(NLSE):
             z (float): Propagation distance in m.
         """
         A_plot = self._to_plot_array(A_plot, 3)
-        fig, ax = plt.subplots(2, 2, layout="constrained", figsize=(10, 10))
+        fig, ax = panels(2, 2, (10, 10))
         fig.suptitle(rf"Field at $z$ = {z:.2e} m")
         ext_real = [
             np.min(self.X) * MM_PER_M,
@@ -210,7 +204,7 @@ class NLSE_3d(NLSE):
             ext_real,
             r"Intensity in $xy$ plane at $t$=0",
             XY_MM_LABELS,
-            r"Intensity (W/cm$^2$)",
+            self._plot_density_label,
         )
         plot_panel(
             fig,
@@ -229,7 +223,7 @@ class NLSE_3d(NLSE):
             ext_time,
             r"Intensity in $xt$ plane at $y$=0",
             time_labels,
-            r"Intensity (W/cm$^2$)",
+            self._plot_density_label,
             aspect="auto",
         )
         plot_panel(

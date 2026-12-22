@@ -239,55 +239,10 @@ Three things bound the tolerance it can meet:
 
 Pass `min_step` to stop it shrinking past a step you know is enough.
 
-### `track_vortices` -- Record the vortices
+### Vortices
 
-NLSE has no vortex code; [PhaseUtils](https://taladjidi.github.io/PhaseUtils/) detects them. This callback, which
-you write once in your script, appends `(z, positions, charges, planes)` to a
-list every `save_every` steps; `planes` tells a batch's members and a coupled
-solver's components apart, a flat index into the field's `shape[:-2]`:
-
-```python
-from PhaseUtils.vortices import classify_vortices, detect_vortices
-
-def track_vortices(simu, A, z, i, save_every, found, smoothing, floor=0.1):
-    """Save the vortices of the field every save_every steps (a callback)."""
-    if i % save_every == 0:
-        width, height = (float(e) for e in simu.window)
-        field = simu.to_numpy(A)
-        found.append(
-            (
-                z,
-                *detect_vortices(
-                    field,
-                    smoothing,
-                    floor,
-                    spacing=(width / simu.NX, height / simu.NY),
-                    origin=(-width / 2, -height / 2),
-                    periodic=True,
-                ),
-            )
-        )
-
-
-found = []
-E_out = simu.out_field(
-    E_in, L,
-    callback=track_vortices,
-    # save_every, list, smoothing in m; an optional floor (default 0.1) follows
-    callback_args=(10, found, 4 * healing_length),
-)
-z, positions, charges, planes = found[-1]
-clusters = classify_vortices(positions[planes == 0], charges[planes == 0])
-```
-
-[How to find the vortices of a field](how-to/find-vortices.md) runs a complete example.
-
-A vortex is a plaquette of four neighbouring points round which the phase
-winds, kept where `|A|^2`, averaged over a square box of half side `smoothing`
-(in m) about it, is at least `floor` (default 0.1) times the plane's mean
-intensity. The rule, `classify_vortices` (Reeves et al.,
-[arXiv:1209.5824](https://arxiv.org/abs/1209.5824)) and the cost are in
-[PhaseUtils' documentation](https://taladjidi.github.io/PhaseUtils/).
+NLSE has no vortex code. [How to find the vortices of a field](how-to/find-vortices.md)
+writes a `track_vortices` callback on PhaseUtils.
 
 ### `LossNoise` -- the noise of a chi table's loss
 

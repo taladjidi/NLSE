@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from itertools import pairwise
@@ -105,12 +106,21 @@ PROBE_REST = 7  # floats past the last whole block, which it leaves alone
 # Elements of the vector-body test: a whole number of vectors on every ISA
 # (8 lanes at most, native/cpu/kernels_simd.h), so no tail.
 BODY = 64
+FORKS = 8  # children forked in turn while another thread steps the radial solver
+# Copies of the operands' field in that thread's batch: its step is then nearly all
+# native code and outlasts what the forking thread runs before it forks.
+FORK_BATCH = 2**16
 FORK_TIMEOUT = 60  # s a forked child gets for one kernel call
 POOL_NAP = 2e-3  # s, past the 300 us a worker polls before it sleeps (pool.cpp)
 POOL_JOBS = 300  # jobs per pool size, back to back: a late worker meets the next
 POOL_NAP_EVERY = 50  # jobs between two naps
 POOL_TASKS = (2, 5, 200)  # tasks a job is cut in: fewer than the workers, and more
 CALLER_THREADS = 4  # Python threads calling the kernels at once
+# Two node counts, so concurrent radial products lay their shared buffer out
+# differently: one tile of 256 nodes, then two. Sets and rows: for calls to overlap.
+CONCURRENT_RADIAL_NODES = (96, 320)
+CONCURRENT_RADIAL_SETS = 16
+CONCURRENT_RADIAL_TILES = 64  # copies of the RADIAL_ROWS rows of each field
 REAL = {np.complex64: np.float32, np.complex128: np.float64}
 SIZE_MAX = 2**64 - 1  # the largest grain a size_t holds
 NESTING = 100_000  # open brackets: past json's recursion limit (1000 by default)
@@ -1184,6 +1194,74 @@ def test_a_forked_child_runs_the_kernels():
     assert np.array_equal(got, expected)
 
 
+def radial_step(field, multiplier, matrix, scale):
+    """Return one radial step of a copy of the field."""
+    return cpu.radial_multiply(field.copy(), multiplier, matrix, scale, False)
+
+
+def radial_steps_until(stop, field, multiplier, matrix, scale):
+    """Take radial steps of copies of the field until the event is set."""
+    while not stop.is_set():
+        radial_step(field, multiplier, matrix, scale)
+
+
+def radial_step_in_child(queue, field, multiplier, matrix, scale):
+    """Take one radial step in a forked child and report its result."""
+    queue.put(radial_step(field, multiplier, matrix, scale))
+
+
+@pytest.mark.untraced
+@pytest.mark.skipif(os.name != "posix", reason="fork is POSIX")
+# Python 3.12+ warns of any fork with threads running, the case under test
+@pytest.mark.filterwarnings("ignore:.*multi-threaded.*fork:DeprecationWarning")
+def test_a_fork_during_a_radial_step_leaves_the_child_able_to_step():
+    """A fork taken while another thread steps leaves no lock held in the child."""
+    matrix, scale, multiplier, field = radial_operands(0)
+    field = np.tile(field, (FORK_BATCH, 1))
+    operands = (field, multiplier, matrix, scale)
+    expected = radial_step(field, multiplier, matrix, scale)
+    context = multiprocessing.get_context("fork")
+    stop = threading.Event()
+    stepping = threading.Thread(target=radial_steps_until, args=(stop, *operands))
+    children = []
+    stepping.start()
+    try:
+        for _ in range(FORKS):
+            queue = context.Queue()
+            child = context.Process(
+                target=radial_step_in_child, args=(queue, *operands)
+            )
+            children.append(child)
+            child.start()
+            got = queue.get(timeout=FORK_TIMEOUT)
+            child.join(FORK_TIMEOUT)
+            assert child.exitcode == 0
+            assert np.array_equal(got, expected)
+    finally:
+        stop.set()
+        stepping.join()
+        for child in children:
+            if child.is_alive():
+                child.kill()
+                child.join()
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+def test_radial_steps_on_several_threads_each_get_their_step(dtype):
+    """Concurrent radial products share no scratch buffer: each gets its own result."""
+    operands = []
+    for seed in range(CONCURRENT_RADIAL_SETS):
+        nodes = CONCURRENT_RADIAL_NODES[seed % len(CONCURRENT_RADIAL_NODES)]
+        matrix, scale, multiplier, field = radial_operands(seed, nodes)
+        field = np.tile(field.astype(dtype), (CONCURRENT_RADIAL_TILES, 1))
+        operands.append((field, multiplier, matrix, scale))
+    expected = [radial_step(*operand) for operand in operands]
+    with ThreadPoolExecutor(CALLER_THREADS) as pool:
+        got = list(pool.map(radial_step, *zip(*operands, strict=True)))
+    for out, reference in zip(got, expected, strict=True):
+        assert np.array_equal(out, reference)
+
+
 def test_a_field_the_kernel_cannot_write_is_refused():
     """A strided, read-only or real field raises before the library is called."""
     field, _ = problem(np.complex64, "none")
@@ -1375,21 +1453,22 @@ RADIAL_CHURN = 50  # fresh matrices, each dead before the next is made
 RADIAL_STALE_TOL = 1e-9
 
 
-def radial_operands(seed):
-    """Return a random symmetric T, scale, multiplier and field of RADIAL_NODES nodes.
+def radial_operands(seed, nodes=RADIAL_NODES):
+    """Return a random symmetric T, scale, multiplier and field.
 
     Args:
         seed (int): Seed of the generator.
+        nodes (int): Number of radial nodes.
 
     Returns:
         tuple: ``(matrix, scale, multiplier, field)``, complex128 field.
     """
     rng = np.random.default_rng(seed)
-    entries = rng.standard_normal((RADIAL_NODES, RADIAL_NODES))
-    matrix = (entries + entries.T) / np.sqrt(2 * RADIAL_NODES)
-    scale = rng.uniform(0.5, 2, RADIAL_NODES)
-    multiplier = np.exp(1j * rng.uniform(0, 2 * np.pi, RADIAL_NODES))
-    shape = (RADIAL_ROWS, RADIAL_NODES)
+    entries = rng.standard_normal((nodes, nodes))
+    matrix = (entries + entries.T) / np.sqrt(2 * nodes)
+    scale = rng.uniform(0.5, 2, nodes)
+    multiplier = np.exp(1j * rng.uniform(0, 2 * np.pi, nodes))
+    shape = (RADIAL_ROWS, nodes)
     field = rng.standard_normal(shape) + 1j * rng.standard_normal(shape)
     return matrix, scale, multiplier, field
 

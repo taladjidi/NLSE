@@ -43,7 +43,7 @@ REQUIRED_DATA_FILES = [
     "NLSE/kernels/cl_source/kernels.cl",
     "NLSE/kernels/cl_source/noise.cl",
     "NLSE/kernels/cuda_source/fft_callbacks.cu",
-    "NLSE/kernels/cuda_source/fused_axis.cu",
+    "NLSE/kernels/shared_source/fused_axis.h",
     "NLSE/kernels/cuda_source/kernels.cu",
     "NLSE/kernels/cuda_source/noise.cu",
     "NLSE/kernels/cuda_source/nonlinear_step.cuh",
@@ -389,17 +389,6 @@ def test_the_wheel_publishes_only_the_user_extras(wheel_path):
     )
 
 
-def ignored_package_dirs() -> tuple[str, ...]:
-    """Return the .gitignore entries under NLSE/, which the build leaves out.
-
-    Returns:
-        tuple of str: Entries such as ``NLSE/kernels/metal/``, as written in .gitignore.
-    """
-    # shortcut: literal NLSE/ prefixes only; use pathspec if globs appear there.
-    lines = (PROJECT_ROOT / ".gitignore").read_text().splitlines()
-    return tuple(line.strip() for line in lines if line.startswith("NLSE/"))
-
-
 def test_every_source_module_is_packaged(wheel_contents):
     """Every source module is in the wheel, not only in the editable install."""
     source = {
@@ -407,7 +396,6 @@ def test_every_source_module_is_packaged(wheel_contents):
         for path in (PROJECT_ROOT / "NLSE").rglob("*.py")
         if "__pycache__" not in path.parts
     }
-    source = {name for name in source if not name.startswith(ignored_package_dirs())}
     missing = sorted(source - set(wheel_contents))
     assert not missing, f"left out of the wheel: {missing}"
 
@@ -536,3 +524,26 @@ def test_a_test_file_that_starts_a_child_python_marks_it_untraced():
 def test_the_untraced_mark_is_read_from_code_not_from_a_mention(text, marked):
     """A comment or a string that names the mark does not mark the file."""
     assert bool(UNTRACED_MARK.search(text)) is marked
+
+
+def test_import_loads_scipy_linalg_alone_of_the_slow_modules():
+    """Load scipy.linalg alone of pyplot and SciPy's slow submodules at import.
+
+    scipy.linalg is the exception: its first load in one thread and another SciPy
+    submodule's in a second one deadlock.
+
+    The CPU backend, so that a GPU package's own imports do not decide it.
+    """
+    script = (
+        "import sys, NLSE; "
+        "print([name for name in ('matplotlib.pyplot', 'scipy.interpolate', "
+        "'scipy.special', 'scipy.linalg', 'scipy.fft') if name in sys.modules])"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        env=os.environ | {"NLSE_BACKEND": "CPU", "NLSE_QUIET": "1"},
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "['scipy.linalg']"

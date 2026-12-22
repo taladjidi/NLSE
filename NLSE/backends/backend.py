@@ -350,11 +350,6 @@ class Backend(ABC):
     # matrix. Where False NLSE_radial steps on a HostStepper.
     takes_hankel_segments = False
 
-    # The field is normalized on the host: the reduction is done in numpy and
-    # the result sent back. For backends whose array type cannot do the
-    # reduction in place, or does it more slowly than the round trip costs.
-    normalizes_on_host = False
-
     def __init__(self) -> None:
         """Start with no FFT plan cached: ``build_fft`` adds them."""
         self._fft_plans: dict = {}
@@ -612,6 +607,7 @@ class Backend(ABC):
         """
         return float(np.linalg.norm(self.to_numpy(array)))
 
+    @abstractmethod
     def exp(self, array: Any) -> Any:
         """Return the element-wise exponential, where the array already is.
 
@@ -627,7 +623,6 @@ class Backend(ABC):
         Returns:
             Any: The exponential, on the same side as the input.
         """
-        return self.from_numpy(np.exp(self.to_numpy(array)))
 
     @abstractmethod
     def increment_grid(self, lead: tuple, planes: tuple, dtype: np.dtype) -> Any:
@@ -644,6 +639,20 @@ class Backend(ABC):
             Any: The grid on this backend, ``(*lead, *grid)``.
         """
 
+    def handed_over(self, array: Any) -> np.ndarray:
+        """Return as a NumPy array a device array its caller gives up.
+
+        ``to_numpy``, but free to share the array's memory: nothing else may read
+        or write the array afterwards.
+
+        Args:
+            array (Any): Array on this backend.
+
+        Returns:
+            np.ndarray: Its values on the host.
+        """
+        return self.to_numpy(array)
+
     def copy_field(self, array: Any) -> Any:
         """Return a duplicate of a field, without it leaving the device.
 
@@ -653,9 +662,20 @@ class Backend(ABC):
         Returns:
             Any: The copy, on the same side as the original.
         """
-        if hasattr(array, "copy"):
-            return array.copy()
-        return self.from_numpy(np.asarray(self.to_numpy(array)).copy())
+        return array.copy()
+
+    def scaled_field(self, array: Any, factors: np.ndarray) -> Any:
+        """Return ``factors * array`` as a new array of the array's width.
+
+        Args:
+            array (Any): Row-major field, ``(*lead, *grid)``, on this backend.
+            factors (np.ndarray): Host array of the field's real width,
+                ``(*lead, 1, ...)``: one factor per grid.
+
+        Returns:
+            Any: The scaled field.
+        """
+        return array * self.from_numpy(factors)
 
     @abstractmethod
     def broadcast_field(self, array: Any, batch: tuple, grid_rank: int) -> Any:

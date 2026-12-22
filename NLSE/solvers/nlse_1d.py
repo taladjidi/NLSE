@@ -1,10 +1,9 @@
 from typing import ClassVar
 
-import matplotlib.pyplot as plt
 import numpy as np
 
 from ..utils import __BACKEND__
-from .nlse import LINE_ROWS, MM_PER_M, NLSE, periodic_axis, show_if_possible
+from .nlse import LINE_ROWS, MM_PER_M, NLSE, panels, periodic_axis, show_if_possible
 from .units import Unit, in_units
 
 
@@ -107,14 +106,6 @@ class NLSE_1d(LineGrid):
         """Return what the 1D dispersion operator depends on: ``(NX, k)``."""
         return (self.NX, float(self.k))
 
-    def _compute_propagator_rk4(self) -> np.ndarray:
-        """Compute the raw 1D dispersion operator for RK4."""
-        return -1j * 0.5 * self.Kx**2 / self.k
-
-    def _dispersion_operator(self) -> np.ndarray:
-        """Return the 1D dispersion eigenvalues."""
-        return 0.5 * self.Kx**2 / self.k
-
     def plot_field(self, A_plot: np.ndarray, z: float) -> None:
         """Plot a field for monitoring.
 
@@ -124,20 +115,11 @@ class NLSE_1d(LineGrid):
         """
         # To the host first: np.abs on a CL array raises.
         A_plot = self._to_plot_array(A_plot, 2)
-        fig, ax = plt.subplots(1, 2, layout="constrained", figsize=(10, 5))
+        fig, ax = panels(1, 2, (10, 5))
         fig.suptitle(rf"Field at $z$ = {z:.2e} m")
-        if A_plot.ndim == 2:
-            for i in range(A_plot.shape[0]):
-                ax[0].plot(
-                    self.X * MM_PER_M,
-                    self._plot_density_scale * np.abs(A_plot[i, :]) ** 2,
-                )
-                ax[1].plot(self.X * MM_PER_M, np.unwrap(np.angle(A_plot[i, :])))
-        elif A_plot.ndim == 1:
-            ax[0].plot(
-                self.X * MM_PER_M, self._plot_density_scale * np.abs(A_plot) ** 2
-            )
-            ax[1].plot(self.X * MM_PER_M, np.unwrap(np.angle(A_plot)))
+        for line in np.atleast_2d(A_plot):
+            ax[0].plot(self.X * MM_PER_M, self._plot_density_scale * np.abs(line) ** 2)
+            ax[1].plot(self.X * MM_PER_M, np.unwrap(np.angle(line)))
         ax[0].set_title(r"$|\psi|^2$")
         ax[0].set_ylabel(r"Intensity $\frac{\epsilon_0 c}{2}|\psi|^2$ in W/cm$^2$")
         ax[1].set_title(r"Phase $\mathrm{arg}(\psi)$")

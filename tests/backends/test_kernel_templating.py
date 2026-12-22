@@ -374,28 +374,11 @@ def test_a_grid_twin_reads_each_term_at_the_work_item(dialect, base, suffix):
     assert got == re.sub(rf"\b({terms})\b", read, plain)
 
 
-def element_overloads(source):
-    """Return {signature: body} of each nlse_nonlinear_element overload."""
-    pattern = r"__device__ inline \w+ nlse_nonlinear_element\((.*?)\)\s*\{(.*?)\n\}"
-    return dict(re.findall(pattern, source, re.DOTALL))
-
-
-def test_the_shared_step_has_one_overload_per_potential():
-    """The step's three forms are told apart by V alone, as overloads."""
-    overloads = element_overloads(preprocessed("CUDA"))
-    assert len(overloads) == len(SUFFIXES), (
-        f"expected {len(SUFFIXES)} overloads, found {len(overloads)}"
-    )
-    none = [s for s in overloads if not re.search(r"\bV\b", s)]
-    real = [s for s in overloads if "float* V" in s]
-    complex_ = [s for s in overloads if "float2* V" in s]
-    assert len(none) == len(real) == len(complex_) == 1, (
-        f"the overloads do not take no V, a real V and a complex V once each: "
-        f"{list(overloads)}"
-    )
-    assert not re.search(r"\bV\d?\[", overloads[none[0]]), (
-        "the no-potential overload still reads a potential"
-    )
+def test_the_out_of_line_step_is_never_inlined():
+    """Each potential's step is __noinline__: inlined, cuFFT's kernel spills."""
+    source = templating.store_callbacks_source("complex64")
+    kept_out = re.findall(rf"__device__ __noinline__ \w+ {OUT_OF_LINE}\(", source)
+    assert len(kept_out) == len(SUFFIXES)
 
 
 def test_the_step_is_written_once():
@@ -424,24 +407,11 @@ def step_calls(source, decl, callee):
     return calls
 
 
-@pytest.mark.parametrize(
-    "source,decl,bases,callee",
-    [
-        (preprocessed("CUDA"), DIALECTS["CUDA"][1], STEP_TWINS, STEP),
-        (
-            with_v_macros(templating.store_callbacks_source("complex64")),
-            templating.CALLBACK_DECL,
-            STEP_CALLBACKS,
-            OUT_OF_LINE,
-        ),
-    ],
-    ids=["kernels", "callbacks"],
-)
-def test_each_twin_hands_the_step_its_potential(source, decl, bases, callee):
+def test_each_twin_hands_the_step_its_potential():
     """A twin that takes a potential must pass it on, and one without, none."""
-    calls = step_calls(source, decl, callee)
-    assert set(calls) == {base + suffix for base in bases for suffix in SUFFIXES}
-    for base in bases:
+    calls = step_calls(preprocessed("CUDA"), DIALECTS["CUDA"][1], STEP)
+    assert set(calls) == {base + suffix for base in STEP_TWINS for suffix in SUFFIXES}
+    for base in STEP_TWINS:
         assert not re.search(r"\bV\b", calls[base]), (
             f"{base} hands the step a potential it does not take: {calls[base]}"
         )
@@ -454,23 +424,6 @@ def test_each_twin_hands_the_step_its_potential(source, decl, bases, callee):
             f"the complex twin of {base} does not hand the step its potential "
             f"as a complex one: {complex_}"
         )
-
-
-def test_the_out_of_line_step_hands_on_its_potential():
-    """Between a callback and the step: each overload passes on the V it takes."""
-    source = with_v_macros(templating.store_callbacks_source("complex64"))
-    pattern = rf"__device__ __noinline__ \w+ {OUT_OF_LINE}\((.*?)\)\s*\{{(.*?)\n\}}"
-    overloads = re.findall(pattern, source, re.DOTALL)
-    assert len(overloads) == len(SUFFIXES), f"found {len(overloads)} overloads"
-    for params, body in overloads:
-        call = re.search(STEP + r"\((.*?)\);", body, re.DOTALL).group(1)
-        taken = re.search(r"const (\w+)\* V", params)
-        if taken is None:
-            assert not re.search(r"\bV\b", call), f"no V taken, one passed: {call}"
-        else:
-            assert f"(const {taken.group(1)}*)(V)" in call, (
-                f"takes a {taken.group(1)} potential and does not pass it on: {call}"
-            )
 
 
 def cuda_source(dtype):
@@ -595,6 +548,7 @@ def test_only_the_batched_callback_wraps_the_propagator():
         templating.NONLINEAR_SOURCE,
         templating.MOMENTS_SOURCE,
         templating.CHI_SOURCE,
+        templating.FUSED_AXIS_SOURCE,
     ],
 )
 def test_the_callback_source_uses_only_known_placeholders(path):

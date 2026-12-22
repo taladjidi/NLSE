@@ -1,6 +1,6 @@
 """Measure, once per device and field shape, the fused-axis passes' fastest slots.
 
-A thread of ``kernels/cuda_source/fused_axis.cu`` holds a few points of its
+A thread of ``kernels/shared_source/fused_axis.h`` holds a few points of its
 line. Few lines leave most of the GPU idle, and many threads per line, each
 holding 2 to 4 points, finish a line soonest; many lines fill it, and 8 to 16
 points per thread do the least work per point. Where the two meet differs by
@@ -31,6 +31,7 @@ import cupy as cp
 import numpy as np
 
 from ..kernels import cupy_fused_axis as fa
+from ..kernels.fused_axis import GRID_AXES, KerrMedium
 from ..utils import CACHE_DIR_ENV, get_cuda_tuning_cache_path, say
 from . import tuning_cache
 from .cupy_backend import _captured
@@ -41,8 +42,9 @@ SLOTS = (16, 8, 4, 2)
 # SLOTS gives the same field, only slower or faster, and so does either path.
 UNTUNED = 8
 # Bumped whenever a cached entry stops meaning what it meant: "3" times the
-# complex64 step by increment (NLSE._steps_by_increment).
-CACHE_VERSION = "3"
+# complex64 step by increment (NLSE._steps_by_increment); "4" the passes' source
+# moved to shared_source/fused_axis.h.
+CACHE_VERSION = "4"
 CACHE_NAME = "CUDA tuning"
 LOCK_NAME = "cuda_tuning.lock"
 LABEL = "CUDA"
@@ -132,7 +134,7 @@ def _usable(entry: Any, shape: tuple, axes: int) -> tuple | None:
     tile = entry.get("tile")
     if type(line) is not int or line not in SLOTS or type(serve) is not bool:
         return None
-    grid = axes == fa.GRID_AXES
+    grid = axes == GRID_AXES
     if grid and (type(column) is not int or column not in SLOTS):
         return None
     # A tile that no longer fits this device's limits is measured over.
@@ -198,7 +200,7 @@ def _measure_and_store(
                     "Another process is tuning the CUDA passes: this one keeps the "
                     "defaults."
                 )
-                return (UNTUNED, UNTUNED if axes == fa.GRID_AXES else None, None, True)
+                return (UNTUNED, UNTUNED if axes == GRID_AXES else None, None, True)
             best = _measured(shape, axes, backend, potential=potential)
             added = {key: _entry(best)}
             tuning_cache.store(path, added, CACHE_VERSION, CACHE_NAME, LABEL)
@@ -215,11 +217,11 @@ def _measured(shape: tuple, axes: int, backend: Any, *, potential: bool) -> tupl
     medium = (V, *TUNE_MEDIUM)
     n = shape[-1]
     # A grid's line pass also transforms the column pass's output.
-    part = cp.zeros_like(field) if axes == fa.GRID_AXES else None
+    part = cp.zeros_like(field) if axes == GRID_AXES else None
     timer = functools.partial(_time_line, medium=medium, part=part)
     line = _fastest(field, _by_slots(n), timer)
     column = tile = None
-    if axes == fa.GRID_AXES:
+    if axes == GRID_AXES:
         column = _fastest(field, _by_slots(shape[-2]), _time_column)
         tile = (
             None
@@ -228,12 +230,12 @@ def _measured(shape: tuple, axes: int, backend: Any, *, potential: bool) -> tupl
         )
     kernels = None if line is None else fa.kernels(n, line)
     # No slots built: cuFFT steps it, and _usable refuses the entry next process.
-    if kernels is None or (axes == fa.GRID_AXES and tile is None):
+    if kernels is None or (axes == GRID_AXES and tile is None):
         serve = False
     else:
         # 2D is not raced: two passes against cuFFT's four won 1.6x or more at
         # every length on an RTX 3050 (docs/optimization-log.md, CUDA).
-        serve = axes == fa.GRID_AXES or _beats_cufft(field, kernels, backend, medium)
+        serve = axes == GRID_AXES or _beats_cufft(field, kernels, backend, medium)
     say(
         f"CUDA passes on {name}: {line} points per thread a line, {column} a "
         f"column, {tile} columns a block; {'they' if serve else 'cuFFT'} step it."
@@ -242,13 +244,13 @@ def _measured(shape: tuple, axes: int, backend: Any, *, potential: bool) -> tupl
 
 
 def _by_slots(n: int) -> dict:
-    """Return the kernels of length n that fit and built, by ``SLOTS``, widest tile."""
+    """Return the kernels of length n that fit, by ``SLOTS``, widest tile."""
     built = {e: fa.kernels(n, e) for e in SLOTS if 1 < n // e}
     return {e: k for e, k in built.items() if k is not None}
 
 
 def _by_tile(n: int, slots: int) -> dict:
-    """Return the kernels of length n and slots that fit and built, by tile."""
+    """Return the kernels of length n and slots that fit, by tile."""
     built = {t: fa.kernels(n, slots, t) for t in fa.column_tiles(n, slots)}
     return {t: k for t, k in built.items() if k is not None}
 
@@ -303,7 +305,9 @@ def _line_step(
     P = cp.ones(kernels.n, cp.complex64)
     W = None if part is None else P
     V, *rest = medium
-    flat = fa.kerr_medium(None if V is None else V.reshape(-1), rest)
+    flat = KerrMedium(
+        None if V is None else V.reshape(-1), np.array([rest], np.float32)
+    )
     return functools.partial(
         kernels.line_pass,
         field,

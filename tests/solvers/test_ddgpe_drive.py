@@ -358,7 +358,7 @@ def test_a_drive_run_reduces_the_rates_once(backend, delta_z):
     """
     simu = pump_solver(backend)
     with mock.patch.object(
-        DDGPE, "_energy_rates", autospec=True, side_effect=DDGPE._energy_rates
+        DDGPE, "_real_space_rates", autospec=True, side_effect=DDGPE._real_space_rates
     ) as rates:
         run_pump(simu, T, PROFILE, delta_z)
     assert rates.call_count == 1, (

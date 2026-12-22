@@ -30,10 +30,10 @@ The `NLSE` class solves the 2D transverse equation ($\nabla_\perp^2 = \partial_x
 
 ### Non-local interactions
 
-The interaction term can be _non-local_, meaning $n_2 = n_2(\mathbf{r})$. The response is described as a convolution with a non-local kernel:
+The response can be _non-local_: the index change at a point depends on the intensity around it, not only there. Each nonlinear term then reads, in place of $I(\mathbf{r})$, its convolution with a kernel:
 
 $$
-n_2(\mathbf{r})|E|^2(\mathbf{r})=n_2\int_{\mathbb{R}^2}\mathrm{d}\mathbf{r}' K(\mathbf{r}-\mathbf{r}')|E|^2(\mathbf{r}'),
+I(\mathbf{r}) \to \int_{\mathbb{R}^2}\mathrm{d}\mathbf{r}'\, K(\mathbf{r}-\mathbf{r}')\, I(\mathbf{r}'),
 $$
 
 where $K(\mathbf{r})$ is a non-local kernel, typically the Green function of a diffusion equation. The solvers use that one, of length $\ell$ set by the `nl_length` parameter: $K_0(r/\ell)/(2\pi\ell^2)$ in 2D and $e^{-|x|/\ell}/(2\ell)$ in 1D. The convolution is applied in Fourier space on the periodic grid, as a multiplication by $1/(1+\ell^2 k_\perp^2)$, and runs on every backend. In 3D it acts across the beam only. The saturation $s$ reads the same smoothed intensity, so the saturated loss follows it; the field itself is not smoothed.

@@ -84,20 +84,7 @@ jobs:
               if: runner.os == 'Linux'
               uses: ./.github/actions/install-opencl
 
-            # FFTW is built from its tarball once per runner image and
-            # native/cpu/fftw.cmake (tarball SHA-256, options), kept here
-            # between runs; the packaging tests' wheels reuse it too.
-            - name: Choose where FFTW is kept
-              id: fftw
-              run: |
-                  echo "NLSE_FFTW_PREFIX=$RUNNER_TEMP/nlse-fftw" >> "$GITHUB_ENV"
-                  echo "key=fftw-$RUNNER_OS-$RUNNER_ARCH-$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
-
-            - name: Restore the built FFTW
-              uses: actions/cache@v6
-              with:
-                  path: ${{ runner.temp }}/nlse-fftw
-                  key: ${{ steps.fftw.outputs.key }}-${{ hashFiles('native/cpu/fftw.cmake') }}
+            - uses: ./.github/actions/fftw-cache
 
             # Builds the native library (native/) with the runner's C and C++
             # compilers, into the editable install the tests import. The
@@ -132,20 +119,7 @@ jobs:
             - name: Install ffmpeg
               run: sudo apt-get update && sudo apt-get install -y ffmpeg
 
-            # FFTW is built from its tarball once per runner image and
-            # native/cpu/fftw.cmake (tarball SHA-256, options), kept here
-            # between runs; the packaging tests' wheels reuse it too.
-            - name: Choose where FFTW is kept
-              id: fftw
-              run: |
-                  echo "NLSE_FFTW_PREFIX=$RUNNER_TEMP/nlse-fftw" >> "$GITHUB_ENV"
-                  echo "key=fftw-$RUNNER_OS-$RUNNER_ARCH-$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
-
-            - name: Restore the built FFTW
-              uses: actions/cache@v6
-              with:
-                  path: ${{ runner.temp }}/nlse-fftw
-                  key: ${{ steps.fftw.outputs.key }}-${{ hashFiles('native/cpu/fftw.cmake') }}
+            - uses: ./.github/actions/fftw-cache
 
             # With the package, native library included: the gallery runs the
             # examples, which import it.

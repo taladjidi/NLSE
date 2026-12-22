@@ -29,8 +29,12 @@ too.
 
 ## Long runs
 
-Every backend cuts a run without a callback into calls of about 0.1 s, and a
-run with one takes a step a call, so Ctrl-C stops it between two calls.
+Every backend cuts a run into calls of about 0.1 s, so Ctrl-C stops it between
+two calls. With a callback a call is one step, unless every callback says how
+many it can skip ([`steps_ahead`](callbacks.md#skipping-steps-steps_ahead)).
+With an excitation the run calls itself, a call is one step: a custom one, or
+`DDGPE`'s `laser_excitation` beside another callback or with time profiles that
+are not 1D NumPy arrays.
 
 ## NLSE_radial's transform
 
@@ -46,26 +50,18 @@ each backend its own way:
 - CUPY and CL: one hand kernel, `NLSE/kernels/shared_source/radial_product.h`,
   a group per output node. cuBLAS is faster from 2 rows at 2048 nodes, but
   CuPy refuses it inside the CUDA graph a run's steps are captured in.
-- MLX: `hankel_gemm` in libnlse_metal, a simdgroup 8x8 matrix product over
-  the real and imaginary parts as columns, inside the step's native run (a
-  chi table's too). MLX's own matrix product (`_radial_multiply`) steps
-  wherever `MLXBackend.open_segment` declines the segment:
-  - a drive: a line is uncoupled, and the native step takes a coupled pair's
-    alone;
-  - a grid term (alpha, n2 or Isat per node) that does not broadcast to the
-    field, or an Isat that is not positive;
-  - a non-local run of fewer than 2 nodes (`SMOOTHED_MIN_POINTS`);
-  - an RK4 run whose parameters batch wider than the field;
-  - rows and nodes at which the native product is not at least 5% faster
-    (`metal_tuning.NATIVE_MARGIN`) on this device:
-    `metal_tuning.hankel_product` times both once per device, rows, nodes,
-    non-locality, MLX version and libnlse_metal ABI
-    ([optimization log](optimization-log.md#which-product-steps-a-radial-line-2026-12-18)),
-    and caches the choice with the Metal tuning
-    (`NLSE_FORCE_TUNING=1` times again, MLX's product steps while another
-    process times);
-  - a subclass overriding `_radial_multiply`;
-  - libnlse_metal missing, or failing (warned once a process).
+- MLX: libnlse_metal's own matrix product, inside the step's native run (a chi
+  table's too). MLX's matrix product steps the line instead, within float32
+  precision of it, where the native step cannot take the run (a drive; an
+  alpha, n2 or Isat array that does not broadcast to the field, or a
+  non-positive Isat; a non-local run of one node; an RK4 run whose parameters
+  batch wider than the field; a subclass with its own product; libnlse_metal
+  missing or failing, warned once a process), and where the native product is
+  not at least 5 % faster on this device. That is timed once per device, rows,
+  nodes, non-locality, MLX version and libnlse_metal ABI and cached with the
+  Metal tuning; `NLSE_FORCE_TUNING=1` times again, and MLX's product steps
+  while another process times
+  ([optimization log](optimization-log.md#which-product-steps-a-radial-line-2026-12-18)).
 
   A complex128 field never reaches it: MLX has no float64, so the run moves
   to the CPU and says so.
@@ -173,7 +169,7 @@ complex64 increment's read included
 [optimization log](optimization-log.md#cuda-cupy)).
 :::
 
-A batch whose parameters differ between members, or that shares one potential, is launched one member at a time inside that graph; its transforms stay one batched plan. A local, undriven, one-component complex64 segment of 1D lines or 2D grids of 256 to 4096 points per axis, under Lie, Strang or Yoshida, with no potential or a real one that broadcasts to the field and alpha, n2 and Isat each shared by the batch or one per member, or all three on the grid, read from maps at each point, runs instead in CUPY's own fused-axis passes (`kernels/cuda_source/fused_axis.cu`, compiled by NVRTC like `kernels.cu`): the field stays in real space between steps, so a 2D step takes two passes, col_pass reading the field and writing the increment's buffer and line_pass reading both and writing the field, 40 B a point, and a 1D step one, against four sweeps through cuFFT. A driven run (`DDGPE.laser_excitation`) and a coupled pair step through cuFFT. A run opens with a pass of its own only for Strang's and Yoshida's opening half nonlinear step, so a run of one step, as each step is beside a callback, costs a Lie step no extra pass.
+A batch whose parameters differ between members, or that shares one potential, is launched one member at a time inside that graph; its transforms stay one batched plan. A local, undriven, one-component complex64 segment of 1D lines or 2D grids of 256 to 4096 points per axis, under Lie, Strang or Yoshida, with no potential or a real one that broadcasts to the field and alpha, n2 and Isat each shared by the batch or one per member, or all three on the grid, read from maps at each point, runs instead in CUPY's own fused-axis passes (`kernels/shared_source/fused_axis.h`, one source for CUDA and OpenCL, compiled by NVRTC like `kernels.cu`): the field stays in real space between steps, so a 2D step takes two passes, col_pass reading the field and writing the increment's buffer and line_pass reading both and writing the field, 40 B a point, and a 1D step one, against four sweeps through cuFFT. A driven run (`DDGPE.laser_excitation`) and a coupled pair step through cuFFT. A run opens with a pass of its own only for Strang's and Yoshida's opening half nonlinear step, so a run of one step, as each step is beside a callback, costs a Lie step no extra pass.
 
 :::{figure} img/performance/cupy-fused-axis.svg
 :alt: Above, a step through cuFFT as four sweeps of the field, two per transform. Below, the fused-axis step: from the field in real space, col_pass transforms each column along y, multiplies by the propagator's row factor and transforms back; line_pass transforms each line along x, multiplies by the column factor, transforms back and applies the nonlinear step, leaving the field in real space for the next step.
@@ -204,6 +200,22 @@ potential changed the result on POCL. DDGPE's noise
 (`NLSE/kernels/cl_source/noise.cl`) is a program of its own, built with no
 option and `FP_CONTRACT OFF`, so that it draws the bits of every other backend.
 
+On a GPU, the complex64 segments CUPY's fused-axis passes serve
+([CUPY](#cupy)) run in the same passes here, built from the same source
+(`kernels/shared_source/fused_axis.h`): two passes a 2D step, one a 1D step,
+against VkFFT's separate transforms and the kernels between them. What a pass
+is built with follows from what the device reports, its local memory and
+work-group size: the points a work-item holds, the columns a group takes,
+whether the real and imaginary parts cross local memory at once or in turn
+(half the local memory, twice the barriers), and the padding of a line. The
+backend measures these once per device, driver, grid shape, number of
+transformed axes and potential or none, races the fastest against VkFFT's
+step, and keeps the winner in `cl_tuning.json`
+([Cache files](environment.md#cache-files)). A process that finds another one
+measuring steps on VkFFT meanwhile. Everything else keeps VkFFT's path:
+complex128, RK4, other lengths, driven, coupled and non-local segments,
+volumes, and OpenCL on a CPU (PoCL).
+
 ### MLX
 
 The MLX backend leverages Apple Silicon's unified memory architecture. It uses lazy evaluation -- computations are deferred and batched for efficiency.
@@ -233,8 +245,8 @@ two keeps it too, or whose x length has a prime factor above 13, as does one
 whose y axis VkFFT splits at the grid's tuned `coalescedMemory` (4096 x 4096
 convolves at 8 B, the fastest there, and not above).
 
-Runs with a callback step there too, a step a call, each into a fresh MLX
-buffer, so a callback may keep the field it is handed.
+Runs with a callback step there too, each launch into a fresh MLX buffer, so a
+callback may keep the field it is handed.
 
 A `DDGPE` run whose only callback is `DDGPE.laser_excitation`, its pump and
 probe time profiles one-dimensional arrays, has its drive's half kicks between

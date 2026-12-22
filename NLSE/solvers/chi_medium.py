@@ -15,8 +15,6 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from scipy.interpolate import PchipInterpolator
-from scipy.special import exprel
 
 # Nodes per decade of intensity the table is resampled to. At -2 GHz from the
 # Rb87 D2 line at 150 C, 512 (PCHIP, read linearly) is 2.8e-4 rad of phase
@@ -305,6 +303,9 @@ def loss_noise_variance(absorption: Any, emission: Any, dz: float) -> np.ndarray
             "not negative, and gain is emission net of absorption"
         )
     else:
+        # Loaded at first use: SciPy's submodules slow the package's import.
+        from scipy.special import exprel
+
         return (a_em + a / 2) * dz * exprel(-a * dz)
 
 
@@ -321,6 +322,8 @@ def _resample(
     Returns:
         np.ndarray: complex128, of shape ``(*batch, len(nodes))``.
     """
+    from scipy.interpolate import PchipInterpolator
+
     # A subnormal slope overflows scipy's harmonic mean to inf: its node slope
     # is then 0, the limit it tends to.
     with np.errstate(over="ignore"):

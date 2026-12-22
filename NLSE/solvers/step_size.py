@@ -35,11 +35,17 @@ RK4_STABILITY_RADIUS = 2.83
 # (tests/solvers/test_solver_state.py iterates that map), rounded down.
 RK4_CUBIC_RADIUS = 1.5
 
-# Phase per step the linear step may put on the shortest resolved wave before
-# split-step goes unstable on a finite background (Weideman and Herbst, SIAM J.
-# Numer. Anal. 23, 485 (1986)). On a vortex dipole: unstable from 1.6 rad,
-# converged below 1.3 (CHANGELOG.md, 4.1.0), so 1.0 leaves a margin.
-SPLIT_STEP_DISPERSION_PHASE_LIMIT = 1.0
+# rad a step the linear step and twice the nonlinear phase may add up to. A
+# plane wave is stable while phi + 2 atan(theta) < pi (Weideman and Herbst, SIAM
+# J. Numer. Anal. 23, 485 (1986)); 2.5 leaves a fifth.
+SPLIT_STEP_DISPERSION_PHASE_LIMIT = 2.5
+# rad of linear phase a step where gain or a drive raises the density after the
+# step is settled; stable up to a nonlinear phase of 1.8 rad a step (same
+# closed form).
+SPLIT_STEP_PUMPED_PHASE_LIMIT = 1.0
+# Newton steps on that closed form: it is concave in dz, so each one ends below
+# the root, on the stable side.
+STABILITY_NEWTON_STEPS = 4
 
 # Phase per step the default aims at, under the limits (pi for split-step, 2.83
 # for RK4). Split-step stays at 0.1: the smooth-beam optimum 0.4 gave 140% error
@@ -71,6 +77,9 @@ POTENTIAL_GRIDS = ("V_re", "V_im")
 COMPONENT_POTENTIALS = "V_re_by_component"
 # Name of the coupled solvers' grid of each component's |Im V|, dropped with them.
 COMPONENT_ABSORPTIONS = "V_im_by_component"
+# Names under which _dispersion_cache keeps whether each component's potential
+# has gain, dropped with them.
+AMPLIFYING_POTENTIALS = ("V_amplifies", "V2_amplifies")
 
 # Fraction of a limit that a step past it is lowered to (dimensionless): a
 # margin under the bound rather than the bound itself. A design choice, not a
@@ -126,6 +135,7 @@ class StepSize:
         # The solver's methods this mixin calls, declared for the type checker.
         def _as_host_array(self, value: Any) -> Any: ...
         def _constant(self, name: str) -> Any: ...
+        def _max_dispersion_rate(self) -> float: ...
         @staticmethod
         def _field_dtype(E_in: Any) -> Any: ...
         @staticmethod
@@ -181,9 +191,27 @@ class StepSize:
             A (np.ndarray): Field, possibly on a device.
 
         Returns:
-            dict: ``kinetic``, ``potential``, ``interaction`` and ``loss`` rates.
+            dict: ``kinetic``, ``potential``, ``interaction`` and ``loss`` rates,
+                and ``peak``, the interaction's maximum, not an expectation value.
         """
         return {"kinetic": self._kinetic_rate(A), **self._real_space_rates(A)}
+
+    def _step_rates(self, A: np.ndarray, method: Method) -> dict[str, float]:
+        """Return the rates method's step limits read.
+
+        RK4's read all of ``_energy_rates``. A split step applies the dispersion
+        exactly: its limits leave the kinetic rate out, and with it the transform.
+
+        Args:
+            A (np.ndarray): Normalized field, wherever the backend keeps it.
+            method (Method): Integration method.
+
+        Returns:
+            dict: ``_energy_rates`` for RK4, else ``_real_space_rates``.
+        """
+        if method is Method.RK4:
+            return self._energy_rates(A)
+        return self._real_space_rates(A)
 
     def _kinetic_rate(self, A: np.ndarray) -> float:
         """Return the dispersion's rate, weighted by the field's spectral density.
@@ -212,10 +240,12 @@ class StepSize:
         return abs(float(rows[0, moments.FIRST] / total)) if total > 0 else 0.0
 
     def _real_space_rates(self, A: np.ndarray) -> dict[str, float]:
-        """Return the potential, interaction and loss rates of ``_energy_rates``.
+        """Return the potential, interaction, loss and peak rates of ``_energy_rates``.
 
-        All three from one pass over the field (``_field_moments``); the
-        split-step limit needs no more, and no transform.
+        ``peak`` is the fastest interaction rate at any simulation's peak
+        intensity, a maximum and not an expectation value. All from one pass
+        over the field (``_field_moments``); the split-step limit needs no more,
+        and no transform.
 
         Batched runs carry one value per simulation: the step has to satisfy
         the fastest, so g is reduced with max, and the batch's intensity is
@@ -225,22 +255,24 @@ class StepSize:
             A (np.ndarray): Normalized field, wherever the backend keeps it.
 
         Returns:
-            dict: ``potential``, ``interaction`` and ``loss``, in radians per
-                metre.
+            dict: ``potential``, ``interaction``, ``loss`` and ``peak``, in
+                radians per metre.
         """
         trailing = self._field_ndim
         blocks = self._field_moments(A, trailing)
         rows = blocks.reshape(-1, moments.MOMENTS).sum(axis=0)
         total = rows[moments.SUM]
         if total == 0:
-            return {"potential": 0.0, "interaction": 0.0, "loss": 0.0}
+            return {"potential": 0.0, "interaction": 0.0, "loss": 0.0, "peak": 0.0}
         g = float(np.max(np.abs(self._as_host_array(self._constant("_g")))))
         loss = _loss_rate(self._peak_loss_half(), rows[moments.SECOND], total)
+        chi = self._chi_phase_rate(blocks)
+        peaks = self._peak_interaction_rates(blocks[..., moments.PEAK])
         return {
             "potential": abs(float(rows[moments.FIRST] / total)),
-            "interaction": g * float(rows[moments.SATURATED] / total)
-            + self._chi_phase_rate(blocks),
+            "interaction": g * float(rows[moments.SATURATED] / total) + chi,
             "loss": float(loss),
+            "peak": float(np.max(peaks)) + chi,
         }
 
     def _chi_phase_rate(self, blocks: np.ndarray) -> float:
@@ -414,7 +446,12 @@ class StepSize:
 
     def _forget_potential_grids(self) -> None:
         """Drop the potential's grids, which another potential would reuse."""
-        names = (*POTENTIAL_GRIDS, COMPONENT_POTENTIALS, COMPONENT_ABSORPTIONS)
+        names = (
+            *POTENTIAL_GRIDS,
+            COMPONENT_POTENTIALS,
+            COMPONENT_ABSORPTIONS,
+            *AMPLIFYING_POTENTIALS,
+        )
         stale = [key for key in self._dispersion_cache if key[-1] in names]
         for key in stale:
             del self._dispersion_cache[key]
@@ -433,8 +470,6 @@ class StepSize:
         RK4, which approximates the whole right-hand side, and the real-space
         terms alone for split-step, which applies the linear part exactly.
 
-        Costs one FFT, against a propagation about to run thousands.
-
         Args:
             A (np.ndarray): Normalized field (possibly on device).
             method (Method): Integration method.
@@ -442,16 +477,17 @@ class StepSize:
                 Distance about to be propagated, which bounds the step from
                 above. Without it the medium length stands in.
             rates (dict or None):
-                ``_energy_rates(A)``, if the caller already has it. Without it
-                the rates are reduced here.
+                ``_step_rates(A, method)``, if the caller already has it. Without
+                it the rates are reduced here.
 
         Returns:
             float: Step size.
         """
         if rates is None:
-            rates = self._energy_rates(A)
+            rates = self._step_rates(A, method)
         if method is Method.RK4:
-            rate = sum(rates.values())
+            terms = ("kinetic", "potential", "interaction", "loss")
+            rate = sum(rates[term] for term in terms)
             phase = RK4_PHASE_PER_STEP
         else:
             rate = rates["potential"] + rates["interaction"]
@@ -499,6 +535,90 @@ class StepSize:
             return 0.0
         return self._member_max(np.abs(V_scaled))
 
+    def _rabi_rate(self) -> float:
+        """Return the rate the linear coupling between components turns at.
+
+        The coupled solvers return their Rabi coupling's.
+
+        Returns:
+            float: Radians per unit of the propagation axis, 0 without coupling.
+        """
+        return 0.0
+
+    def _density_is_pumped(self, *, backward: bool = False) -> bool:
+        """Tell whether gain raises the density somewhere, in any simulation.
+
+        Negative loss, a potential with ``Im V < 0``, or a chi table with
+        ``Im chi < 0``, each sign flipped on a backward run. The coupled solvers
+        add their second potential.
+
+        Args:
+            backward (bool): The run takes negative steps, where loss is gain.
+
+        Returns:
+            bool: True where the density can grow after the step is settled.
+        """
+        direction = -1 if backward else 1
+        for name in self._loss_constants:
+            if np.any(direction * self._as_host_array(self._constant(name)) < 0):
+                return True
+        if self._potential_amplifies(
+            AMPLIFYING_POTENTIALS[0], self._V_scaled, backward
+        ):
+            return True
+        if self.chi is None:
+            return False
+        else:
+            chis = (self.chi.chi, self.chi.chi_zero)
+            return any(np.any(direction * np.imag(chi) < 0) for chi in chis)
+
+    def _potential_amplifies(self, name: str, V_scaled: Any, backward: bool) -> bool:
+        """Tell whether a scaled potential has gain, kept until V is rescaled.
+
+        An adaptive run asks at every update, and the potential stays put.
+
+        Args:
+            name (str): One of ``AMPLIFYING_POTENTIALS``.
+            V_scaled (Any): The potential as the kernels take it, or None.
+            backward (bool): The direction of the run.
+
+        Returns:
+            bool: ``_has_gain`` of it.
+        """
+        return self._dispersion_cached(
+            (backward, name), self._has_gain, V_scaled, backward
+        )
+
+    def _has_gain(self, V_scaled: Any, backward: bool) -> bool:
+        """Tell whether a scaled potential has gain: ``Im V < 0``, forward.
+
+        Args:
+            V_scaled (Any): The potential as the kernels take it, or None.
+            backward (bool): The run takes negative steps: ``Im V > 0`` is gain.
+
+        Returns:
+            bool: False for no potential or a real one.
+        """
+        V = self._as_host_array(V_scaled)
+        if V is None or not np.iscomplexobj(V):
+            return False
+        direction = -1 if backward else 1
+        return bool(np.any(direction * V.imag < 0))
+
+    def _peak_interaction_rates(self, peaks: np.ndarray) -> Any:
+        """Return ``|g| I / (1 + I / Isat)`` at each simulation's peak intensity.
+
+        Args:
+            peaks (np.ndarray): Largest ``|A|^2``, over the batch axes.
+
+        Returns:
+            Any: One rate per simulation, over the batch axes.
+        """
+        peak = peaks.reshape(*peaks.shape, *(1,) * self._field_ndim)
+        g = np.abs(self._as_host_array(self._constant("_g")))
+        Isat = self._as_host_array(self._constant("_Isat_conv"))
+        return self._member_max(g * peak / (1 + peak / Isat))
+
     def _interaction_peaks(self, A: np.ndarray) -> Any:
         """Return each simulation's fastest interaction rate, at its field's peak.
 
@@ -521,12 +641,8 @@ class StepSize:
         trailing = self._field_ndim
         members = math.prod(A.shape[: A.ndim - trailing])
         rows = self._backend.kernels.intensity_moments(A, members)
-        peak = rows[:, moments.PEAK].reshape(
-            (*A.shape[: A.ndim - trailing], *(1,) * trailing)
-        )
-        g = np.abs(self._as_host_array(self._constant("_g")))
-        Isat = self._as_host_array(self._constant("_Isat_conv"))
-        return self._member_max(g * peak / (1 + peak / Isat))
+        peaks = rows[:, moments.PEAK].reshape(A.shape[: A.ndim - trailing])
+        return self._peak_interaction_rates(peaks)
 
     def _max_interaction_rate(self, A: np.ndarray) -> float:
         """Return the fastest interaction rate over the grid and the batch.
@@ -593,14 +709,19 @@ class StepSize:
         return RK4_STABILITY_RADIUS / rate
 
     def _split_step_max_dz(
-        self, A: np.ndarray, rates: dict[str, float] | None = None
+        self,
+        A: np.ndarray,
+        rates: dict[str, float] | None = None,
+        *,
+        backward: bool = False,
     ) -> float:
         """Compute the maximum step size for split-step accuracy.
 
         The smallest of four steps: the one at which the potential and the
         interaction imprint pi of phase, ``_dispersion_max_dz``,
-        ``_loss_max_dz`` and ``_chi_max_dz``. The kernels put the potential and the interaction in
-        one exponent, ``arg_imag = (g |A|^2 sat + V) dz``, so their rates add.
+        ``_loss_max_dz`` and ``_chi_max_dz``. The kernels put the potential and
+        the interaction in one exponent, ``arg_imag = (g |A|^2 sat + V) dz``,
+        so their rates add.
 
         The potential counts although the exponential applies it exactly:
         what limits the step is the phase imprinted. Scaled by k/2 ~ 4e6, it
@@ -611,43 +732,60 @@ class StepSize:
         Args:
             A (np.ndarray): Normalized field (possibly on device).
             rates (dict or None):
-                ``_energy_rates(A)``, if the caller already has it. Without it
-                the real-space rates are reduced here, with no transform.
+                Rates of A, if the caller already has them. Without them the
+                real-space ones are reduced here, with no transform.
+            backward (bool): The run takes negative steps, where loss is gain.
 
         Returns:
             float: Largest step keeping the real-space phase per step below pi, and
-                the linear phase on the shortest resolved wave below a radian.
+                within the stability bound of ``_dispersion_max_dz``.
         """
         if rates is None:
             rates = self._real_space_rates(A)
         phase_rate = rates["potential"] + rates["interaction"]
         limit = np.inf if phase_rate == 0 else np.pi / phase_rate
         return min(
-            limit, self._dispersion_max_dz(), self._loss_max_dz(), self._chi_max_dz()
+            limit,
+            self._dispersion_max_dz(rates["peak"], backward=backward),
+            self._loss_max_dz(),
+            self._chi_max_dz(),
         )
 
-    def _dispersion_max_dz(self) -> float:
+    def _dispersion_max_dz(self, peak_rate: float, *, backward: bool = False) -> float:
         """Return the largest step split-step stays stable at.
 
-        A stability bound, not an accuracy one. Split-step solves a linear
-        problem exactly at any step, but on a finite-amplitude background the
-        real-space step couples modes, and past about a radian of linear
-        phase per step the shortest resolved waves grow out of round-off
-        (Weideman and Herbst 1986; CHANGELOG, 4.1.0). The result reads as
-        turbulence, not as a numerical fault.
+        On a finite background, pairs of waves the background couples grow out
+        of round-off unless the linear phase a step phi and the nonlinear one
+        theta keep ``phi + 2 atan(theta) < pi`` (Weideman and Herbst 1986). The
+        result reads as turbulence, not as a numerical fault. theta is taken at
+        the peak intensity, where the growth starts, and phi at the grid's
+        maximum: the nonlinearity seeds modes the field has no weight in.
 
-        The rate is the grid's maximum, not the field-weighted "kinetic" rate
-        of ``_energy_rates``: the nonlinearity seeds modes the field has no
-        weight in (on one smooth Fourier mode, a 1% perturbation reaches 100%
-        in twenty nonlinear lengths).
+        Not covered: the density may still rise after the step is settled (a
+        focus, a collision). ``CAPPED_STEP_FRACTION`` of the limit stays stable
+        through it while the healing length is a pixel or more, for one component
+        in 1D, where ``theta / phi`` is ``2 / pi^2``.
+
+        Args:
+            peak_rate (float): Fastest interaction rate at the peak intensity,
+                in radians per unit of the propagation axis.
+            backward (bool): The run takes negative steps, where loss is gain.
 
         Returns:
-            float: Largest step, or infinity if the problem has no dispersion.
+            float: Largest step, or infinity without dispersion or coupling.
         """
-        rate = self._max_dispersion_rate()
-        if rate == 0:
+        linear = self._max_dispersion_rate() + self._rabi_rate()
+        if linear == 0:
             return np.inf
-        return SPLIT_STEP_DISPERSION_PHASE_LIMIT / rate
+        dz = SPLIT_STEP_DISPERSION_PHASE_LIMIT / (linear + 2 * peak_rate)
+        for _ in range(STABILITY_NEWTON_STEPS):
+            theta = peak_rate * dz
+            phase = linear * dz + 2 * math.atan(theta)
+            slope = linear + 2 * peak_rate / (1 + theta**2)
+            dz += (SPLIT_STEP_DISPERSION_PHASE_LIMIT - phase) / slope
+        if self._density_is_pumped(backward=backward):
+            return min(dz, SPLIT_STEP_PUMPED_PHASE_LIMIT / linear)
+        return dz
 
     def _loss_max_dz(self) -> float:
         """Return the largest step the lossy real-space step is solved at.
@@ -719,8 +857,8 @@ class StepSize:
             A (np.ndarray): Normalized field (possibly on device).
             method (Method): Integration method.
             rates (dict or None):
-                ``_energy_rates(A)``, if the caller already has it. Without it
-                the rates are reduced here, once.
+                ``_step_rates(A, method)``, if the caller already has it. Without
+                it the rates are reduced here, once.
             warn (bool, optional):
                 Warn when the step is lowered. Defaults to True; False for the
                 solver's own default, which the caller did not choose.
@@ -729,7 +867,7 @@ class StepSize:
             float: The step to actually take.
         """
         if rates is None:
-            rates = self._energy_rates(A)
+            rates = self._step_rates(A, method)
         if method is Method.RK4:
             max_dz = self._rk4_max_dz(A)
             label = "RK4 stability"
@@ -744,7 +882,7 @@ class StepSize:
                 else ""
             )
         else:
-            max_dz = self._split_step_max_dz(A, rates)
+            max_dz = self._split_step_max_dz(A, rates, backward=delta_z < 0)
             label = "split-step accuracy"
             extra = ""
         # By magnitude: a backward step leaves the region of convergence at

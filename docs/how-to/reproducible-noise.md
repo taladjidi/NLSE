@@ -10,7 +10,7 @@ import numpy as np
 
 from NLSE import DDGPE
 
-h_bar = 0.654  # meV ps
+h_bar = 0.6582  # meV ps
 simu = DDGPE(
     gamma=0.07 / h_bar,  # 1/ps
     power=1e-30,

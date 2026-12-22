@@ -3,6 +3,7 @@
 """NLSE Main module."""
 
 import contextlib
+import functools
 import inspect
 import math
 import warnings
@@ -11,7 +12,6 @@ from collections.abc import Callable, Generator, Iterator, Mapping
 from functools import partial
 from typing import Any, ClassVar, TypeVar
 
-import matplotlib.pyplot as plt
 import numpy as np
 import numpy.typing as npt
 from scipy.constants import c, epsilon_0
@@ -184,10 +184,30 @@ def show_if_possible() -> bool:
     Returns:
         bool: True if the figure was shown.
     """
+    import matplotlib.pyplot as plt
+
     if plt.get_backend().lower() in _NON_INTERACTIVE_BACKENDS:
         return False
     plt.show()
     return True
+
+
+def panels(rows: int, columns: int, figsize: tuple[float, float]) -> tuple[Any, Any]:
+    """Return a new constrained figure and its axes, as ``plt.subplots``.
+
+    pyplot loads here, at the first plot: it is a third of the package's import time.
+
+    Args:
+        rows (int): Rows of axes.
+        columns (int): Columns of axes.
+        figsize (tuple): Width and height of the figure in inches.
+
+    Returns:
+        tuple: The figure and its axes.
+    """
+    import matplotlib.pyplot as plt
+
+    return plt.subplots(rows, columns, layout="constrained", figsize=figsize)
 
 
 def plot_panel(
@@ -439,9 +459,9 @@ class NLSE(StepSize):
     # Largest intensity in W/m^2 the last run's chi(I) steps read; a warning
     # says when it passed the table's last node, where chi is held.
     chi_max_intensity: float | None = None
-    # Key, dispersion eigenvalues and their largest magnitude, for the last
-    # configuration only: one float64 grid, 33.5 MB at 2048x2048.
-    _eigenvalues: tuple[tuple, np.ndarray, float] | None = None
+    # Key and dispersion eigenvalues, for the last configuration only: one
+    # float64 grid, 33.5 MB at 2048x2048.
+    _eigenvalues: tuple[tuple, np.ndarray] | None = None
     # Declared for type checkers: a list of the backend's plan objects
     # (assigned None in __init__). The propagator is a property, further down.
     plans: Any = None
@@ -756,8 +776,11 @@ class NLSE(StepSize):
         calling the split step function in a loop.
 
         Args:
-            E_in (np.ndarray or mx.array): Normalized input field (between 0
-                and 1). An MLX array only on the MLX backend.
+            E_in (np.ndarray or mx.array): Input field. With normalize=True
+                (the default) only its profile and phase matter: it is rescaled to
+                the solver's power; with normalize=False it is the field in V/m
+                (GPE: its density amplitude). An MLX array only on the MLX
+                backend.
             z (float): Propagation distance in m, not negative.
             delta_z (float, optional):
                 Step to propagate with. Defaults to None, meaning the solver
@@ -831,7 +854,11 @@ class NLSE(StepSize):
                 steps, z, delta_z, callback, callback_args, verbose
             )
             if self._backend.is_device_backend and isinstance(E_in, np.ndarray):
-                A = self._backend.to_numpy(A)
+                # A callback or an excitation may have kept A, which the
+                # caller's writes must miss.
+                kept = bool(callback) or self._excitation is not None
+                transfer = self._backend.to_numpy if kept else self._backend.handed_over
+                A = transfer(A)
         if plot:
             self.plot_field(A, z)
         return A
@@ -976,14 +1003,14 @@ class NLSE(StepSize):
         Returns:
             float: The step, signed like the one given.
         """
-        rates = self._energy_rates(A)
+        rates = self._step_rates(A, method)
         warn = warn and delta_z is not None
         if delta_z is None:
             delta_z = self._default_delta_z(A, method, z, rates)
         self._scheme_in_force = (method, splitting)
         delta_z = self._capped_delta_z(delta_z, A, method, rates, warn=warn)
         if splitting is Splitting.YOSHIDA:
-            yoshida_max = self._max_dz_in_force(A, rates)
+            yoshida_max = self._max_dz_in_force(A, rates, backward=delta_z < 0)
             delta_z = math.copysign(min(abs(delta_z), yoshida_max), delta_z)
         return delta_z
 
@@ -1915,7 +1942,7 @@ class NLSE(StepSize):
             z (float): Propagation distance, in this solver's axis units.
         """
         A_plot = self._to_plot_array(A_plot, 2)
-        fig, ax = plt.subplots(1, 3, layout="constrained", figsize=(15, 5))
+        fig, ax = panels(1, 3, (15, 5))
         fig.suptitle(self._plot_title(z))
         ext_real = [
             np.min(self.X) * MM_PER_M,
@@ -1958,7 +1985,7 @@ class NLSE(StepSize):
             ext_fourier,
             "Fourier space",
             (r"$k_x$ (mm$^{-1}$)", r"$k_y$ (mm$^{-1}$)"),
-            "Intensity (a.u.)",
+            "Amplitude (a.u.)",
             cmap="nipy_spectral",
         )
         show_if_possible()
@@ -2084,25 +2111,61 @@ class NLSE(StepSize):
             self._dispersion_cache, key, build, *args, size=DISPERSION_CACHE_SIZE
         )
 
-    # The linear operator, and the propagator built from it. Subclasses
-    # override the compute/key pairs alone; the caching around them is shared.
+    # The linear operator, and the propagator built from it. Subclasses override
+    # _diffraction_rates or _axis_rates, and the keys; the caching is shared.
+    def _diffraction_rates(self) -> tuple[float, ...]:
+        """Return the factor of ``K^2`` in the linear phase rate.
+
+        Returns:
+            tuple[float, ...]: ``1 / (2 k)``, one per component.
+        """
+        return (0.5 / self.k,)
+
+    def _axis_rates(self) -> tuple[tuple[np.ndarray, ...], ...]:
+        """Return the linear phase rate as one term per axis of the grid.
+
+        The operator is ``-1j`` times the outer sum of a component's terms. Each
+        grid is read along its own axis. Subclasses with another dispersion
+        override this or ``_diffraction_rates``.
+
+        Returns:
+            tuple[tuple[np.ndarray, ...], ...]: Per component, one 1D float64
+                array per axis of the grid, in rad/m (GPE: rad/s).
+        """
+        # A line has no y axis to read.
+        if len(self._last_axes) == 1:
+            axes = (self.Kx,)
+        else:
+            axes = (
+                self.Kyy.reshape(self.NY, -1)[:, 0],
+                self.Kxx[0].reshape(self.NX, -1)[:, 0],
+            )
+        return tuple(
+            tuple(rate * K**2 for K in axes) for rate in self._diffraction_rates()
+        )
+
     def _dispersion_operator(self) -> np.ndarray:
         """Return the dispersion eigenvalues on the Fourier grid.
 
         The linear part of the right-hand side, as an array rather than one
         number, so the limiters can weight it by where the field actually has
-        spectral weight. Subclasses override this alone.
+        spectral weight.
 
         Returns:
-            np.ndarray: ``K^2 / (2 k)`` over the Fourier grid.
+            np.ndarray: The magnitude of ``_axis_rates`` summed over the Fourier
+                grid, the faster component's where there are two.
         """
-        return 0.5 * (self.Kxx**2 + self.Kyy**2) / self.k
+        grids = [
+            functools.reduce(np.add.outer, [np.abs(rate) for rate in axes])
+            for axes in self._axis_rates()
+        ]
+        return functools.reduce(np.maximum, grids)
 
     def _dispersion_eigenvalues(self) -> np.ndarray:
         """Return ``_dispersion_operator()``, built once per configuration.
 
-        The step limiters read it on every ``out_field`` call, and building it
-        takes 4.8 ms at 2048x2048, twice per call. A new
+        The energy rates read it (the step limiters do where a solver overrides
+        ``_dispersion_operator``), and building it takes 4.8 ms at 2048x2048. A new
         ``_propagator_rk4_cache_key()`` replaces the grid kept.
 
         Returns:
@@ -2110,18 +2173,37 @@ class NLSE(StepSize):
         """
         key = self._propagator_rk4_cache_key()
         if self._eigenvalues is None or self._eigenvalues[0] != key:
-            grid = self._dispersion_operator()
-            self._eigenvalues = (key, grid, float(np.max(np.abs(grid))))
+            self._eigenvalues = (key, self._dispersion_operator())
         return self._eigenvalues[1]
 
     def _max_dispersion_rate(self) -> float:
-        """Return the largest dispersion eigenvalue in magnitude, cached alike.
+        """Return the largest dispersion eigenvalue in magnitude, cached.
 
         Returns:
             float: ``max |_dispersion_operator()|``.
         """
-        self._dispersion_eigenvalues()
-        return self._eigenvalues[2]
+        key = (*self._propagator_rk4_cache_key(), "largest")
+        return self._dispersion_cached(key, self._largest_rate)
+
+    def _largest_rate(self) -> float:
+        """Return what ``_max_dispersion_rate`` does, computed afresh.
+
+        From the axis rates, or from the grid where ``_dispersion_operator`` is
+        overridden.
+        """
+        if self._is_own("_dispersion_operator"):
+            return float(
+                max(
+                    sum(np.abs(rate).max() for rate in axes)
+                    for axes in self._axis_rates()
+                )
+            )
+        else:
+            return float(np.abs(self._dispersion_eigenvalues()).max())
+
+    def _is_own(self, hook: str) -> bool:
+        """Whether a hook is NLSE's own, not a subclass's or one set on the solver."""
+        return getattr(getattr(self, hook), "__func__", None) is getattr(NLSE, hook)
 
     def _operator_key(self) -> tuple:
         """Return what the dispersion operator depends on: the grid and k.
@@ -2152,7 +2234,24 @@ class NLSE(StepSize):
         is: computing it narrow and widening it afterwards would carry
         single-precision values in a double-precision array.
         """
-        return -1j * 0.5 * (self.Kxx**2 + self.Kyy**2) / self.k
+        grids = [
+            -1j * functools.reduce(np.add.outer, axes) for axes in self._axis_rates()
+        ]
+        return np.asarray(grids[0]) if len(grids) == 1 else np.array(grids)
+
+    def _operator_on_grid(self) -> np.ndarray:
+        """Return ``_compute_propagator_rk4()`` with the grid's extent on every axis.
+
+        An override may return a row or a column, which the kernels, given one
+        value per point of the field, cannot broadcast.
+
+        Returns:
+            np.ndarray: The operator, read-only: the axes before the grid's, then
+                ``_grid_shape``.
+        """
+        operator = np.asarray(self._compute_propagator_rk4())
+        lead = operator.shape[: -len(self._grid_shape)]
+        return np.broadcast_to(operator, lead + self._grid_shape)
 
     def _build_propagator(self, dtype: np.dtype, delta_z: float) -> np.ndarray:
         """Build the linear propagation matrix with caching.
@@ -2197,10 +2296,9 @@ class NLSE(StepSize):
             if split is None:
                 # On the host in complex128, rounded once: exp(z) - 1 at the field's
                 # width would keep only the rounding of the 1 near K = 0.
-                exponent = np.asarray(
-                    self._compute_propagator_rk4(), dtype=np.complex128
+                exponent = np.multiply(
+                    self._operator_on_grid(), delta_z, dtype=np.complex128, order="C"
                 )
-                exponent *= delta_z
                 increment = np.expm1(exponent, out=exponent).astype(dtype)
                 propagator = self._backend.from_numpy(increment)
             else:
@@ -2294,12 +2392,15 @@ class NLSE(StepSize):
         rank = len(self._last_axes)
         if rank < FUSED_TRANSFORM_AXES:
             return None
-        operator = np.ascontiguousarray(
-            self._compute_propagator_rk4(), dtype=np.complex128
-        )
-        # A row operator broadcasts over the grid: its one axis is not the first.
-        if operator.ndim < rank:
-            return None
+        if self._is_own("_compute_propagator_rk4"):
+            # Summed from its axes, so there is no grid to build and check.
+            rates = self._axis_rates()
+            planes = tuple(
+                (-1j * first, -1j * functools.reduce(np.add.outer, rest))
+                for first, *rest in rates
+            )
+            return (() if len(rates) == 1 else (len(rates),)), planes
+        operator = np.ascontiguousarray(self._operator_on_grid(), dtype=np.complex128)
         lead, grid = operator.shape[:-rank], operator.shape[-rank:]
         planes = tuple(map(self._split_operator, operator.reshape(-1, *grid)))
         return None if any(axes is None for axes in planes) else (lead, planes)
@@ -2491,7 +2592,7 @@ class NLSE(StepSize):
     def _dispersion_sent(self, dtype: np.dtype) -> Any:
         """Build the dispersion operator on the host and send it, at dtype."""
         return self._backend.from_numpy(
-            np.asarray(self._compute_propagator_rk4()).astype(dtype)
+            self._operator_on_grid().astype(dtype, order="C")
         )
 
     def _fused_propagator(self, propagator: Any) -> tuple:
@@ -2528,24 +2629,39 @@ class NLSE(StepSize):
         fused kernels keep using a propagator derived from the previous one.
         Records the twin's origin where ``_build_propagator`` built the
         propagator, which is what ``_propagator_factors`` offers from.
+        A propagator with an origin is replaced, never edited in place.
         """
         if self._backend.supports_unnormalized_ifft and self.propagator is not None:
-            N_fft = 1
-            for ax in self._last_axes:
-                N_fft *= self.propagator.shape[ax]
-            inv_N = (
-                np.float32(1.0 / N_fft)
-                if self.propagator.dtype == np.complex64
-                else np.float64(1.0 / N_fft)
-            )
-            self._propagator_fft = self.propagator * inv_N
-            built = self._built_step(self.propagator)
-            self._propagator_fft_origin = (
-                None if built is None else (self._propagator_fft, *built)
-            )
+            kept = self._kept_twin
+            # No origin: not from the cache, so the buffer may have been refilled.
+            if kept is None or kept[0] is not self.propagator or kept[2] is None:
+                kept = self._kept_twin = self._normalized_twin(self.propagator)
+            _, self._propagator_fft, self._propagator_fft_origin = kept
         else:
             self._propagator_fft = None
             self._propagator_fft_origin = None
+
+    def _normalized_twin(self, propagator: Any) -> tuple:
+        """Return propagator with its pre-normalized twin and the twin's origin.
+
+        Args:
+            propagator (Any): The propagator on the backend.
+
+        Returns:
+            tuple: ``(propagator, twin, origin)``, origin None where
+                ``_build_propagator`` did not build the propagator.
+        """
+        N_fft = 1
+        for ax in self._last_axes:
+            N_fft *= propagator.shape[ax]
+        inv_N = (
+            np.float32(1.0 / N_fft)
+            if propagator.dtype == np.complex64
+            else np.float64(1.0 / N_fft)
+        )
+        twin = propagator * inv_N
+        built = self._built_step(propagator)
+        return propagator, twin, None if built is None else (twin, *built)
 
     def _propagator_factors(
         self, propagator: Any, unnorm_ifft: bool, rows: int
@@ -2695,10 +2811,13 @@ class NLSE(StepSize):
             None: The block runs with whatever linear state it sets.
         """
         saved = self._linear_state()
+        # The run's twin too: a swapped-in step's would evict it from the next run.
+        kept_twin = self._kept_twin
         try:
             yield
         finally:
             self._restore_linear_state(saved)
+            self._kept_twin = kept_twin
 
     @contextlib.contextmanager
     def _trial_state_kept(self) -> Generator[None, None, None]:
@@ -2843,78 +2962,76 @@ class NLSE(StepSize):
             tuple[np.ndarray, np.ndarray]: The output field array ``A`` and
             its modulus squared ``A_sq``.
         """
-        # Allocate arrays on the backend
-        A = self._backend.allocate_field(E_in.shape, E_in.dtype)
-        A_sq = self._backend.allocate_real_field(E_in.shape, E_in.real.dtype)
-        E_in = self._backend.from_numpy(E_in)
-
-        if normalize:
-            arr = self._power_density(E_in)
-            if self._backend.normalizes_on_host:
-                A = self._backend.from_numpy(
-                    self._normalized_on_host(
-                        self._backend.to_numpy(E_in), self._backend.to_numpy(arr)
-                    )
-                )
-            else:
-                integral = np.sum(arr, axis=self._last_axes)
-                integral = integral * self._norm_constant
-                target = self._norm_target(integral.ndim)
-                if getattr(target, "ndim", 0) > 0:
-                    # One target per component: an array operand has to be on
-                    # the same device as the integral it divides.
-                    target = self._backend.from_numpy(
-                        np.asarray(target, dtype=integral.dtype)
-                    )
-                E_00 = self._normalization_factor(target, integral)
-                np.multiply(E_00.T, E_in.T, out=A.T)
+        if isinstance(E_in, np.ndarray):
+            # Row-major on the device too: cupy would keep a Fortran order.
+            E_in = np.ascontiguousarray(E_in)
+        field = self._backend.from_numpy(E_in)
+        on_device = self._backend.is_device_backend
+        given_on_device = on_device and not isinstance(E_in, np.ndarray)
+        # A transfer already made the run's own copy, and scaled_field makes one.
+        if given_on_device or not (on_device or normalize):
+            A = self._backend.allocate_field(E_in.shape, E_in.dtype)
+            A[:] = field
         else:
-            A[:] = E_in
+            A = field
+        if normalize:
+            A = self._normalized_field(A)
+        A_sq = self._backend.allocate_real_field(E_in.shape, E_in.real.dtype)
         return A, A_sq
 
-    def _power_density(self, E_in: Any) -> Any:
-        """Return a field's power per pixel over ``c epsilon_0 / 2``, where it is.
+    def _field_sums(self, A: Any, members: int) -> np.ndarray:
+        """Return ``sum |A|^2`` of each member, reduced where the field is, in float64.
 
-        Args:
-            E_in (Any): The field, ``(*batch, *grid)``, on the host or the backend.
-
-        Returns:
-            Any: ``|E_in|^2`` times the pixel's area, at the field's real width.
-        """
-        # The contiguous formula: abs() ** 2 would take a square root first.
-        return (E_in * E_in.conj()).real * self._norm_grid_factor
-
-    def _field_norm(self, A: Any) -> float:
-        """Return ``sum |A|^2`` over the field, reduced where it is, in float64.
-
-        The ``norm`` callback's value; a grid of unequal cells weighs them.
+        A grid of unequal cells weighs them by their area over the mean one.
 
         Args:
             A (Any): The field, where the backend keeps it.
+            members (int): Equal contiguous blocks A is cut into.
 
         Returns:
-            float: The sum.
+            np.ndarray: One sum per member, on the host.
         """
-        return float(self._backend.kernels.intensity_moments(A, 1)[0, moments.SUM])
+        return self._backend.kernels.intensity_moments(A, members)[:, moments.SUM]
 
-    def _normalized_on_host(self, E_in: np.ndarray, density: np.ndarray) -> np.ndarray:
-        """Return E_in scaled to ``_norm_target``, as ``normalize=True`` scales it.
+    def _field_norm(self, A: Any) -> float:
+        """Return ``_field_sums`` of the whole field, the ``norm`` callback's value."""
+        return float(self._field_sums(A, 1)[0])
+
+    def _normalized_field(self, A: Any) -> Any:
+        """Return a new field, each grid of A scaled to ``_norm_target``.
 
         Args:
-            E_in (np.ndarray): The field, ``(*batch, *grid)``.
-            density (np.ndarray): Its ``_power_density``.
+            A (Any): The field, ``(*lead, *grid)``, where the backend keeps it.
 
         Returns:
-            np.ndarray: The scaled field, at E_in's width.
+            Any: The scaled field, at A's width.
         """
-        integral = np.sum(density, axis=self._last_axes)
-        integral = integral * self._norm_constant
-        E_00 = self._normalization_factor(self._norm_target(integral.ndim), integral)
-        # E_00 is float64, so the bare product would be a complex128
-        # temporary twice the field's size; write it at the field's.
-        result = np.empty_like(E_in)
-        np.multiply(E_00.T, E_in.T, out=result.T)
-        return result
+        factors = self._normalization_factors(A)
+        real = self._real_dtype(self._field_dtype(A))
+        if factors.max(initial=0.0) <= np.finfo(np.dtype(real)).max:
+            return self._backend.scaled_field(A, factors.astype(real))
+        # Past the width's range in one factor: its square root, twice.
+        root = np.sqrt(factors).astype(real)
+        return self._backend.scaled_field(self._backend.scaled_field(A, root), root)
+
+    def _normalization_factors(self, A: Any) -> np.ndarray:
+        """Return what scales each grid of A to ``_norm_target``.
+
+        Args:
+            A (Any): The field, ``(*lead, *grid)``, where the backend keeps it.
+
+        Returns:
+            np.ndarray: Host float64 ``(*lead, 1, ...)``, one factor per grid.
+        """
+        rank = len(self._last_axes)
+        lead = tuple(A.shape[: A.ndim - rank])
+        members = math.prod(lead)
+        # An empty batch has no member to reduce.
+        sums = self._field_sums(A, members) if members else np.zeros(0)
+        sums = sums.reshape(lead)
+        integral = sums * self._norm_grid_factor * self._norm_constant
+        factors = self._normalization_factor(self._norm_target(len(lead)), integral)
+        return np.broadcast_to(factors, lead).reshape(*lead, *(1,) * rank)
 
     @staticmethod
     def _normalization_factor(target, integral):
@@ -2929,14 +3046,13 @@ class NLSE(StepSize):
 
         Args:
             target (Any): Power asked for, per component where there are several.
-            integral (Any): Power the field carries.
+            integral (np.ndarray): Power the field carries.
 
         Returns:
-            Any: The factor, 1 wherever the field carries nothing.
+            np.ndarray: The factor, 1 wherever the field carries nothing.
         """
         empty = integral == 0
-        safe = integral + empty  # 1 where the field is empty, untouched elsewhere
-        return ((target / safe) ** 0.5) * (1 - empty) + empty
+        return np.where(empty, 1.0, (target / (integral + empty)) ** 0.5)
 
     def _build_fft_plan(self, A: np.ndarray) -> list:
         """Build the FFT plan objects for propagation.
@@ -3342,6 +3458,9 @@ class NLSE(StepSize):
         """
         self.propagator = None
         self.plans = None
+        # (propagator, twin, origin): the last run's pre-normalized propagator, so
+        # the next skips the multiply. Held between runs: 128 MiB at 4096^2 c64.
+        self._kept_twin: tuple | None = None
         # Each bounded, least-recently-used, through _cached. The dispersion
         # cache holds the operators and the grids a run sends with them.
         self._propagator_cache: OrderedDict[tuple, tuple] = OrderedDict()
@@ -3936,13 +4055,19 @@ class NLSE(StepSize):
         return requested
 
     def _max_dz_in_force(
-        self, A: np.ndarray, rates: dict[str, float] | None = None
+        self,
+        A: np.ndarray,
+        rates: dict[str, float] | None = None,
+        *,
+        backward: bool | None = None,
     ) -> float:
         """Return the largest step of the scheme the last run started uses.
 
         Args:
             A (np.ndarray): Normalized field (possibly on device).
-            rates (dict or None): ``_energy_rates(A)``, if the caller already has it.
+            rates (dict or None): Rates of A, if the caller already has them.
+            backward (bool or None): The run's direction, None to read it off
+                the step in the run. A step being settled has to give it.
 
         Returns:
             float: RK4's stability limit, or the split-step limit, divided by
@@ -3951,7 +4076,10 @@ class NLSE(StepSize):
         method, splitting = self._scheme_in_force
         if method is Method.RK4:
             return self._rk4_max_dz(A)
-        limit = self._split_step_max_dz(A, rates)
+        if backward is None:
+            step = self._current_delta_z  # None before the first run
+            backward = step is not None and step < 0
+        limit = self._split_step_max_dz(A, rates, backward=backward)
         # The phase limits are written per real-space application, and
         # Yoshida's longest sub-step is 1.7 times the step itself.
         return limit / YOSHIDA_SPAN if splitting is Splitting.YOSHIDA else limit

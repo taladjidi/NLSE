@@ -1,7 +1,7 @@
 """The tuning caches' shared parts: reading, writing, freshness and the lock.
 
-Each tuner (``cpu_tuning``, ``metal_tuning``, ``cuda_tuning``) keeps its
-measurements in a JSON file of its own in the cache directory,
+Each tuner (``cpu_tuning``, ``metal_tuning``, ``cuda_tuning``, ``cl_tuning``)
+keeps its measurements in a JSON file of its own in the cache directory,
 ``{"version": ..., "entries": {key: entry}}``, each entry stamped with the
 local time it was measured at. One process measures at a time, through a
 lock file beside the cache; ``cpu_wisdom`` takes the same lock for FFTW's
@@ -51,7 +51,8 @@ def warn_unwritable(reason: object, label: str) -> None:
 
     Args:
         reason (object): What the cache directory raised, or why it cannot be written.
-        label (str): The step tuned: ``"CPU"``, ``"Metal"`` or ``"CUDA"``.
+        label (str): The step tuned: ``"CPU"``, ``"Metal"``, ``"CUDA"`` or
+            ``"OpenCL"``.
     """
     warnings.warn(
         f"The {label} step's tuning cannot be cached ({reason}), so every process "
@@ -65,7 +66,8 @@ def cache_path(get_path: Callable[[], Path], label: str) -> Path | None:
 
     Args:
         get_path (Callable[[], Path]): The ``utils`` getter of this cache's path.
-        label (str): The step tuned: ``"CPU"``, ``"Metal"`` or ``"CUDA"``.
+        label (str): The step tuned: ``"CPU"``, ``"Metal"``, ``"CUDA"`` or
+            ``"OpenCL"``.
 
     Returns:
         Path or None: ``get_path()``; None after a warning.

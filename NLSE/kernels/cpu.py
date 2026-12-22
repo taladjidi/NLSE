@@ -28,6 +28,7 @@ from .batching import (
     scale_run,
 )
 from .chi import check_chi_arguments, check_noise_arguments
+from .templating import rabi_slope as rabi_slope
 
 _LIB = _native.load_library("cpu")
 _LIB.nlse_cpu_span.restype = ctypes.c_size_t
@@ -1105,27 +1106,6 @@ def _check_density(n: np.ndarray, A1: np.ndarray, name: str) -> None:
         raise ValueError(f"{name} writes into n, which is read-only")
     else:
         return
-
-
-def rabi_slope(k1, k2, A1, A2, omega):
-    """Add the Rabi coupling to the two components' RK4 slopes.
-
-    ``k1 - 1j * omega * A2`` and ``k2 - 1j * omega * A1``: the slope of the
-    rotation ``rabi_coupling`` applies over a step. A batched omega
-    broadcasts against the components.
-
-    Args:
-        k1 (np.ndarray): Slope of the first component
-        k2 (np.ndarray): Slope of the second component
-        A1 (np.ndarray): First component the slopes were evaluated at
-        A2 (np.ndarray): Second component the slopes were evaluated at
-        omega (float or np.ndarray): Rabi coupling strength
-
-    Returns:
-        tuple[np.ndarray, np.ndarray]: The two slopes with the coupling added.
-    """
-    rate = -1j * omega
-    return k1 + rate * A2, k2 + rate * A1
 
 
 def add_noise(

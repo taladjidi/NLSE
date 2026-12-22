@@ -430,6 +430,11 @@ class OwnBuild(NLSE):
         return -super()._build_propagator(dtype, delta_z)
 
 
+def test_a_cross_term_is_not_split():
+    """An overridden operator is checked whole, and a cross term refuses it."""
+    assert make(CrossDispersion, "CPU", n=N)._dispersion_planes() is None
+
+
 @pytest.mark.parametrize(
     "cls,setup",
     [
@@ -582,25 +587,6 @@ def test_the_increment_grid_is_the_exponential_less_one(backend, cls, changes, p
     got = as_numpy(simu, simu._build_propagator(np.complex64, delta_z))
     assert got.shape == expected.shape
     assert np.all(np.abs(got - expected) <= bound)
-
-
-class RowDispersion(NLSE):
-    """An NLSE diffracting along x alone, its operator one row."""
-
-    def _compute_propagator_rk4(self) -> np.ndarray:
-        """Return the operator as a row, which broadcasts over y."""
-        return -0.5j * self.Kx**2 / self.k
-
-
-def test_a_row_operator_is_not_split_and_broadcasts_along_x():
-    """One axis of an operator is the grid's last, not its first."""
-    simu = make(RowDispersion, "CPU", n=N, NY=NY)
-    assert simu._dispersion_planes() is None, "a row split as one axis of the grid"
-    got = simu._build_propagator(np.complex64, DELTA_Z)
-    row = np.expm1(-0.5j * simu.Kx**2 / simu.k * DELTA_Z).astype(np.complex64)
-    np.testing.assert_array_equal(
-        np.broadcast_to(got, (NY, N)), np.broadcast_to(row, (NY, N))
-    )
 
 
 @pytest.mark.skipif("MLX" not in AVAILABLE_BACKENDS, reason="needs MLX")

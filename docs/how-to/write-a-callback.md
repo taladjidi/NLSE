@@ -33,10 +33,10 @@ E_out = simu.out_field(E_in, L, callback=print_progress)
 ```
 
 ```text
-Step 0: z=0.000045 m, peak intensity=2.674e+06 W/m^2
-Step 25: z=0.001166 m, peak intensity=2.672e+06 W/m^2
-...
-Step 200: z=0.009012 m, peak intensity=2.536e+06 W/m^2
+Step 0: z=0.000108 m, peak intensity=2.674e+06 W/m^2
+Step 25: z=0.002818 m, peak intensity=2.660e+06 W/m^2
+Step 50: z=0.005527 m, peak intensity=2.621e+06 W/m^2
+Step 75: z=0.008236 m, peak intensity=2.558e+06 W/m^2
 ```
 
 On the CL backend `A` is a PyOpenCL array, which has no `.max()`: copy it to
