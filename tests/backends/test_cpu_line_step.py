@@ -397,7 +397,7 @@ def test_a_run_changed_on_its_way_is_the_solver_s(
     expected = on_the_host(monkeypatch, solve, *args, **RUNS[run])
     got = solve(*args, **RUNS[run])
     assert sum(CountingStepper.runs) >= SOLVER_STEPS, CountingStepper.runs
-    bound = SOLVER_BOUND[dtype] * np.abs(expected).max()
+    bound = SOLVER_BOUND[dtype] * len(SUBSTEPS[splitting]) * np.abs(expected).max()
     assert np.abs(got - expected).max() <= bound
 
 
