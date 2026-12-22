@@ -6,7 +6,7 @@ from typing import Any, ClassVar
 import numpy as np
 from scipy.constants import c, epsilon_0
 
-from ..backends.backend import Coupling, Splitting
+from ..backends.backend import Coupling, LinearStep, Splitting
 from ..kernels import moments
 from ..kernels.batching import scalar_value
 from ..kernels.templating import Rk4StageMode
@@ -25,6 +25,7 @@ from .nlse import (
     plot_panel,
     show_if_possible,
 )
+from .propagator import StepPropagator
 from .step_size import (
     AMPLIFYING_POTENTIALS,
     COMPONENT_ABSORPTIONS,
@@ -238,6 +239,18 @@ class CNLSE(NLSE):
     def k2(self, value: float) -> None:
         """Set the second component's wavenumber in rad/m, apart from ``k``."""
         self._k2 = one_number(value, WAVENUMBER_LABEL)
+
+    @property
+    def omega(self) -> Any:
+        """Return the Rabi coupling in rad/m, None without one."""
+        return self._omega
+
+    @omega.setter
+    def omega(self, value: Any) -> None:
+        """Set the Rabi coupling in rad/m; a run's next step applies the new one."""
+        self._omega = value
+        if self._in_run():
+            self._media_set += 1
 
     @property
     def _n21(self) -> Any:
@@ -1016,6 +1029,17 @@ class CNLSE(NLSE):
     def _native_bypassed(self, *, rk4: bool) -> tuple[type, tuple]:
         """Return CNLSE and the coupled steps' names a native segment replaces."""
         return CNLSE, COUPLED_RK4_BYPASSED if rk4 else COUPLED_BYPASSED
+
+    def _linear_step(
+        self, step: StepPropagator, delta_z: float, rows: int
+    ) -> LinearStep:
+        """Return the pair's linear sub-step of ``delta_z``, as ``NLSE._linear_step``.
+
+        Its factors are one tuple per component, where the backend takes them.
+        """
+        taken = self._backend.takes_component_factors
+        factors = self._plane_factors(step) if taken else None
+        return LinearStep(delta_z, step, step.unnorm, factors)
 
     def _native_coupling(self) -> Coupling:
         """Return the second component's constants and the cross terms, per component."""

@@ -38,7 +38,10 @@ REPORTS = {
 KERNEL_PHASES = [
     # The fused-axis step's two passes, and cuFFT's kernel when a plan has a callback.
     ("line_pass", "fused-axis line pass"),
+    ("pair_pass", "fused-axis line pass"),
+    ("polariton_pass", "fused-axis line pass"),
     ("col_pass", "fused-axis column pass"),
+    ("polariton_col", "fused-axis column pass"),
     ("entrypoint_nx", "transform"),
     ("fft", "transform"),
     ("split_step", "whole step (fused)"),

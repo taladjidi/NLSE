@@ -48,15 +48,23 @@ POLARITON_STEPS = 8
 POLARITON_ATOL = 5e-6
 # A batch of two couplings: omega z / 2 = 1 and 0.5 rad.
 BATCH_OMEGAS = (OMEGA, OMEGA / 2)
+# The switched coupling: a grid the fused-axis passes serve, a run's steps, those
+# before the switch, and the share's tolerance: measured worst 8e-7 (float32);
+# a switch taken a step late or early moves it by 0.04.
+SWITCH_N = 256
+SWITCH_WIDER = 10  # windows: the grid's dispersion then allows the step
+SWITCH_STEPS = 20
+SWITCH_AT = 10
+SWITCH_ATOL = 1e-5
 
 
-def coupled(cls, backend, n, omega=OMEGA):
+def coupled(cls, backend, n, omega=OMEGA, window=WINDOW):
     """Return a CNLSE-type solver with only the Rabi coupling and dispersion."""
     shape = {"NX": n} if cls is CNLSE_1d else {"NX": n, "NY": n}
     return cls(
         alpha=0,
         power=1,
-        window=WINDOW,
+        window=window,
         n2=0,
         n12=0,
         V=None,
@@ -67,12 +75,14 @@ def coupled(cls, backend, n, omega=OMEGA):
     )
 
 
-def ddgpe(backend, detuning=OMEGA_DD / 2):
+def ddgpe(backend, detuning=OMEGA_DD / 2, n=32, window=32):
     """Return a lossless, undriven, interaction-free DDGPE.
 
     Args:
         backend (str): Backend name.
         detuning (float): Pump detuning from the lower polariton, in rad per unit time.
+        n (int): Points per axis.
+        window (float): The grid's extent, in the solver's unit of length.
 
     Returns:
         DDGPE: The solver.
@@ -80,7 +90,7 @@ def ddgpe(backend, detuning=OMEGA_DD / 2):
     return DDGPE(
         gamma=0,
         power=1,
-        window=32,
+        window=window,
         g=0,
         omega=OMEGA_DD,
         T=T_DD,
@@ -88,8 +98,8 @@ def ddgpe(backend, detuning=OMEGA_DD / 2):
         omega_cav=W_DD,
         detuning=detuning,
         k_z=1.0,
-        NX=32,
-        NY=32,
+        NX=n,
+        NY=n,
         backend=backend,
     )
 
@@ -281,3 +291,38 @@ def test_each_member_of_a_batched_omega_exchanges_at_its_own_rate(
     for member, rate in enumerate(BATCH_OMEGAS):
         exact = float(np.tan(rate * Z / 2) ** 2)
         assert ratio(out[member]) == pytest.approx(exact, rel=RATIO_RTOL), member
+
+
+def set_omega(simu, A, z, i, value):
+    """Give the coupling a value after SWITCH_AT steps."""
+    if i == SWITCH_AT - 1:
+        simu.omega = value
+
+
+@pytest.mark.parametrize("turned_on", [False, True], ids=["off", "on"])
+@pytest.mark.parametrize("splitting", list(Splitting))
+@pytest.mark.parametrize("cls", [CNLSE, CNLSE_1d, DDGPE])
+def test_a_coupling_set_in_a_callback_counts_from_the_next_step(
+    cls, splitting, turned_on, backend
+):
+    """The second component's share is sin(omega z_on / 2)**2, z_on coupled."""
+    rate, length = (OMEGA_DD, T_DD) if cls is DDGPE else (OMEGA, Z)
+    before, after = (0.0, rate) if turned_on else (rate, 0.0)
+    shape = (SWITCH_N,) if cls is CNLSE_1d else (SWITCH_N, SWITCH_N)
+    field = np.zeros((2, *shape), np.complex64)
+    field[0] = 1
+    options = {"delta_z": length / SWITCH_STEPS, "splitting": splitting}
+    if cls is DDGPE:
+        simu = ddgpe(backend, n=SWITCH_N, window=32 * SWITCH_WIDER)
+        options |= {"laser_excitation": None, "callback": set_omega}
+        options |= {"callback_args": [*no_drive(simu, SWITCH_STEPS), (after,)]}
+    else:
+        simu = coupled(cls, backend, SWITCH_N, window=WINDOW * SWITCH_WIDER)
+        options |= {"callback": set_omega, "callback_args": (after,)}
+        options |= {"normalize": False}
+    simu.omega = before
+    out = np.asarray(simu._backend.to_numpy(simu.out_field(field, length, **options)))
+    powers = np.sum(np.abs(out) ** 2, axis=tuple(range(1, out.ndim)))
+    steps_on = SWITCH_STEPS - SWITCH_AT if turned_on else SWITCH_AT
+    expected = np.sin(rate * length * steps_on / SWITCH_STEPS / 2) ** 2
+    assert powers[1] / powers.sum() == pytest.approx(expected, abs=SWITCH_ATOL)

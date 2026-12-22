@@ -12,12 +12,13 @@ import numpy as np
 # in a second thread deadlock.
 from scipy.linalg import expm
 
-from ..backends.backend import HALF_KICK, Drive, Method, Splitting
+from ..backends.backend import HALF_KICK, Drive, LinearStep, Method, Splitting
 from ..kernels.metal_step import DRIVE_TERMS
 from ..utils import __BACKEND__
 from .cnlse import CNLSE
 from .nlse import refuse_sequence
 from .parameter import Parameter
+from .propagator import StepPropagator
 from .units import Unit, in_units
 
 # Scale from DDGPE's potential to the phase rate the kernels apply, unitless.
@@ -47,6 +48,9 @@ RESERVOIR_HALF = 0.5
 RESERVOIR_COEFFICIENTS = 5
 # An amplitude decays at half its density's rate, unitless: |psi|^2 loses gamma_in.
 AMPLITUDE_PER_DENSITY = 0.5
+
+# What makes the exciton's propagator flat over the grid; a subclass's own may not.
+FLAT_EXCITON = ("_branches", "_branches_at", "_compute_propagator_rk4")
 
 
 def checked_seed(seed: int) -> int:
@@ -659,13 +663,36 @@ class DDGPE(CNLSE):
             np.ndarray: ``(..., 2, NY, NX)``, the exciton's flat; the leading
                 axes are a batched omega_pump's.
         """
-        cavity = self.omega_cav * np.sqrt(1 + (self.Kxx**2 + self.Kyy**2) / self.k_z**2)
+        return self._branches_at(self.Kxx**2 + self.Kyy**2)
+
+    def _branches_at(self, K2: np.ndarray) -> np.ndarray:
+        """Return ``_branches`` at squared in-plane wavenumbers, a 2D array."""
+        cavity = self.omega_cav * np.sqrt(1 + K2 / self.k_z**2)
         exciton = np.full_like(cavity, self.omega_exc)
         return np.array([exciton, cavity]) - self.omega_pump
 
     def _compute_propagator_rk4(self) -> np.ndarray:
         """Compute the raw DDGPE polariton dispersion operators for RK4."""
         return -1j * self._branches()
+
+    def _linear_step(
+        self, step: StepPropagator, delta_z: float, rows: int
+    ) -> LinearStep:
+        """Return the pair's linear sub-step of ``delta_z``, as ``NLSE._linear_step``.
+
+        Its factors say that the exciton's propagator is flat, where the backend
+        takes them and ``_branches`` made it.
+        """
+        if (
+            self._backend.takes_component_factors
+            and self._built_now(step) is not None
+            and all(getattr(type(self), n) is getattr(DDGPE, n) for n in FLAT_EXCITON)
+        ):
+            exciton = np.ravel(self._branches_at(np.zeros((1, 1)))[..., 0, 0, 0])
+            factors = ((np.expm1(-1j * exciton * delta_z),), None)
+        else:
+            factors = None
+        return LinearStep(delta_z, step, step.unnorm, factors)
 
     def _dispersion_operator(self) -> np.ndarray:
         """Return the DDGPE polariton dispersion eigenvalues.

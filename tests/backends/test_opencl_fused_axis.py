@@ -22,7 +22,7 @@ from NLSE.backends import cl_tuning, fused_axis, tuning_cache
 from NLSE.backends.backend import LinearStep, Segment
 from NLSE.backends.opencl import OpenCLBackend, OpenCLFusedAxis
 from NLSE.kernels import cl_fused_axis
-from NLSE.kernels.fused_axis import LENGTHS, KerrMedium, PassShape
+from NLSE.kernels.fused_axis import LENGTHS, KerrMedium, PassShape, Stepped
 from NLSE.solvers import nlse as nlse_module, run as run_module
 from scipy.constants import c, epsilon_0
 
@@ -82,10 +82,11 @@ def passes_of(shape):
     return cl_fused_axis.OpenCLPasses(CL.queue, shape)
 
 
-def fixed_choice(shape, axes, device, *, potential):
+def fixed_choice(shape, axes, device, *, potential, stepped):
     """Stand for the tuner: 8 points a thread, one column a group, the passes serve."""
     column = PassShape(shape[-2], 8, pad_shift=0) if axes == 2 else None
-    return cl_tuning.Choice(PassShape(shape[-1], 8, pad_shift=0), column)
+    line = PassShape(shape[-1], 8, stepped.lines, pad_shift=0)
+    return cl_tuning.Choice(line, column)
 
 
 def count_opened(backend, opened, segment):
@@ -451,7 +452,7 @@ def refuse_build(passes, name, defines):
     raise cl.RuntimeError("refused")
 
 
-def refuse_choice(shape, axes, device, *, potential):
+def refuse_choice(shape, axes, device, *, potential, stepped):
     """Stand for a tuner whose every launch failed."""
     raise cl.RuntimeError("refused")
 
@@ -487,9 +488,13 @@ def cache(monkeypatch, tmp_path):
     return tmp_path / "cl_tuning.json"
 
 
-def choose(shape=(N, N), axes=2):
+# A field without a potential, as the tuner is asked about it.
+FIELD = {"potential": False, "stepped": Stepped.FIELD}
+
+
+def choose(shape=(N, N), axes=2, **kind):
     """Ask the tuner for a shape's choice."""
-    return cl_tuning.choice(shape, axes, CL._fused_axis, potential=False)
+    return cl_tuning.choice(shape, axes, CL._fused_axis, **{**FIELD, **kind})
 
 
 def forbid(*args, **kwargs):
@@ -497,17 +502,37 @@ def forbid(*args, **kwargs):
     raise AssertionError("measured again")
 
 
-@pytest.mark.parametrize(("shape", "axes"), [((N, N), 2), ((LINES, N), 1)])
-def test_the_tuner_measures_once_and_reads_its_cache(shape, axes, cache, monkeypatch):
+@pytest.mark.parametrize(
+    ("shape", "axes", "stepped"),
+    [
+        ((N, N), 2, Stepped.FIELD),
+        ((LINES, N), 1, Stepped.FIELD),
+        ((2, N, N), 2, Stepped.PAIR),
+        ((2, N), 1, Stepped.PAIR),
+        ((2, N, N), 2, Stepped.POLARITON),
+    ],
+)
+def test_the_tuner_measures_once_and_reads_its_cache(
+    shape, axes, stepped, cache, monkeypatch
+):
     """A measured choice fits the device and is read back by the next process."""
-    first = choose(shape, axes)
+    first = choose(shape, axes, stepped=stepped)
     assert first is not None
     for built in filter(None, (first.line, first.column)):
         assert cl_fused_axis.fits(DEVICE, built)
+    if first.line is not None:
+        assert first.line.tile == stepped.lines
     monkeypatch.setattr(cl_tuning, "_measured", forbid)
-    assert choose(shape, axes) == first
+    assert choose(shape, axes, stepped=stepped) == first
     cl_tuning._SETTLED.clear()
-    assert choose(shape, axes) == first
+    assert choose(shape, axes, stepped=stepped) == first
+
+
+def test_a_pair_s_choice_is_not_a_field_s():
+    """Two fields and a pair of one shape are measured apart."""
+    key = functools.partial(cl_tuning._cache_key, DEVICE, (2, N, N), 2, potential=False)
+    kinds = {key(stepped=kind) for kind in Stepped}
+    assert len(kinds) == len(Stepped)
 
 
 def test_the_tuner_passes_over_a_shape_the_driver_refuses(cache, monkeypatch):
@@ -559,7 +584,7 @@ def test_the_passes_serve_only_where_they_win_clearly(share, serves, monkeypatch
         "_best_times",
         lambda steps, *a: {k: 1.0 if k == cl_tuning.VKFFT else share for k in steps},
     )
-    best = cl_tuning._measured((N,), 1, CL._fused_axis, potential=False)
+    best = cl_tuning._measured((N,), 1, CL._fused_axis, **FIELD)
     assert best == (cl_tuning.Choice(shape, None) if serves else cl_tuning.VKFFT)
 
 
@@ -589,8 +614,8 @@ def test_an_entry_the_tuner_could_not_have_written_is_measured_again(
     broken, cache, monkeypatch
 ):
     """A malformed or stale entry is not a choice."""
-    good = fixed_choice((N, N), 2, None, potential=False)
-    key = cl_tuning._cache_key(DEVICE, (N, N), 2, potential=False)
+    good = fixed_choice((N, N), 2, None, **FIELD)
+    key = cl_tuning._cache_key(DEVICE, (N, N), 2, **FIELD)
     entries = {key: {**cl_tuning._entry(good), **broken}}
     cache.write_text(json.dumps({"version": "1", "entries": entries}))
     again = cl_tuning.Choice(good.line._replace(slots=16), good.column)
@@ -601,7 +626,7 @@ def test_an_entry_the_tuner_could_not_have_written_is_measured_again(
 def test_the_passes_are_declined_where_vkfft_won(cache, monkeypatch):
     """The winner of the race steps the shape, and is cached as such."""
     monkeypatch.setattr(cl_tuning, "_measured", lambda *a, **k: cl_tuning.VKFFT)
-    assert CL._fused_axis.passes((N, N), 2, potential=False) is None
+    assert CL._fused_axis.passes((N, N), 2, **FIELD) is None
     monkeypatch.setattr(cl_tuning, "_measured", forbid)
     cl_tuning._SETTLED.clear()
     assert choose() == cl_tuning.VKFFT

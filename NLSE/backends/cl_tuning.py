@@ -27,10 +27,11 @@ import numpy as np
 import pyopencl as cl
 
 from ..kernels import cl_fused_axis
-from ..kernels.fused_axis import GRID_AXES, KerrMedium, PassShape
+from ..kernels.fused_axis import GRID_AXES, PassShape, Stepped
 from ..utils import CACHE_DIR_ENV, get_cl_tuning_cache_path, say
-from . import fused_axis, tuning_cache
+from . import tuning_cache
 from .backend import Splitting
+from .steady_step import TUNE_DZ, TUNE_MEDIUM, SteadyStep
 
 # Candidates: points per thread, columns per col_pass group, float planes, and
 # the padding's shift (0 for none).
@@ -53,9 +54,6 @@ TUNE_ROUNDS = 2
 # share of VkFFT's time the passes must stay under, past the rounds' noise.
 FINAL_SECONDS = 0.1
 FINAL_SHARE = 0.95
-# What the timed passes apply: the cost does not depend on the values.
-TUNE_DZ = 1.0  # m
-TUNE_MEDIUM = (0.0, 1.0, 1.0)  # (alpha, g, Isat)
 
 # Choices settled in this process, by cache directory and key: measured, even
 # uncached or forced, or read from the cache, once a process.
@@ -73,7 +71,9 @@ class Choice:
 VKFFT = Choice(None, None)
 
 
-def choice(shape: tuple, axes: int, device: Any, *, potential: bool) -> Choice | None:
+def choice(
+    shape: tuple, axes: int, device: Any, *, potential: bool, stepped: Stepped
+) -> Choice | None:
     """Return a field's fastest passes, where they beat VkFFT's step.
 
     Args:
@@ -81,11 +81,13 @@ def choice(shape: tuple, axes: int, device: Any, *, potential: bool) -> Choice |
         axes (int): Transformed axes.
         device (OpenCLFusedAxis): Whose passes are timed.
         potential (bool): Whether the run applies a potential.
+        stepped (Stepped): What the passes step.
 
     Returns:
         Choice or None: None while another process measures: VkFFT steps then.
     """
-    key = _cache_key(device.backend.queue.device, shape, axes, potential=potential)
+    kind = {"potential": potential, "stepped": stepped}
+    key = _cache_key(device.backend.queue.device, shape, axes, **kind)
     settled = (os.environ.get(CACHE_DIR_ENV), key)
     if settled in _SETTLED:
         return _SETTLED[settled]
@@ -95,9 +97,9 @@ def choice(shape: tuple, axes: int, device: Any, *, potential: bool) -> Choice |
         if tuning_cache.forced_tuning() or path is None
         else tuning_cache.read_entries(path, CACHE_VERSION, CACHE_NAME).get(key)
     )
-    best = _usable(cached, shape, axes, device.backend.queue.device)
+    best = _usable(cached, shape, axes, device.backend.queue.device, stepped)
     if best is None:
-        measure = functools.partial(_measured, shape, axes, device, potential=potential)
+        measure = functools.partial(_measured, shape, axes, device, **kind)
         try:
             best = _measure_and_store(measure, path, key)
         except device.errors:
@@ -108,20 +110,24 @@ def choice(shape: tuple, axes: int, device: Any, *, potential: bool) -> Choice |
     return best
 
 
-def _cache_key(device: cl.Device, shape: tuple, axes: int, *, potential: bool) -> str:
+def _cache_key(
+    device: cl.Device, shape: tuple, axes: int, *, potential: bool, stepped: Stepped
+) -> str:
     """Return what an entry is a statement about: device, driver, shape and axes.
 
     The axes tell a plane of lines from a batch of lines of the same shape;
-    " V" a run with a potential, which reads it every step.
+    " V" a run with a potential, which reads it every step; ``stepped`` the passes.
     """
-    medium = " V" if potential else ""
+    medium = (" V" if potential else "") + stepped.value
     return (
         f"{device.platform.name} {device.name} {'x'.join(map(str, shape))} "
         f"{axes}D{medium} driver {device.driver_version}"
     )
 
 
-def _usable(entry: Any, shape: tuple, axes: int, device: cl.Device) -> Choice | None:
+def _usable(
+    entry: Any, shape: tuple, axes: int, device: cl.Device, stepped: Stepped
+) -> Choice | None:
     """Return a cached entry's choice if ``_entry`` could have made it, fresh.
 
     Args:
@@ -129,6 +135,7 @@ def _usable(entry: Any, shape: tuple, axes: int, device: cl.Device) -> Choice | 
         shape (tuple): The field's.
         axes (int): Transformed axes.
         device (cl.Device): Whose limits the shapes must be within.
+        stepped (Stepped): What the passes step.
 
     Returns:
         Choice or None: None where the entry is missing, malformed or stale.
@@ -139,7 +146,7 @@ def _usable(entry: Any, shape: tuple, axes: int, device: cl.Device) -> Choice | 
         return None
     if entry["line"] is None:
         return VKFFT
-    line = _shape_of(entry["line"], shape[-1], (1,), device)
+    line = _shape_of(entry["line"], shape[-1], (stepped.lines,), device)
     grid = axes == GRID_AXES
     column = _shape_of(entry["column"], shape[-2], TILES, device) if grid else None
     if line is None or (grid and column is None):
@@ -200,44 +207,26 @@ def _measure_and_store(
     return best
 
 
-def _measured(shape: tuple, axes: int, device: Any, *, potential: bool) -> Choice:
+def _measured(
+    shape: tuple, axes: int, device: Any, *, potential: bool, stepped: Stepped
+) -> Choice:
     """Measure a shape, saying so before and after."""
     name = "x".join(map(str, shape))
     say(f"Tuning the OpenCL fused-axis passes for {name}, once for this device...")
-    backend = device.backend
-    field = backend.allocate_field(shape, np.complex64)
-    V = backend.allocate_real_field(shape, np.float32) if potential else None
+    steady = SteadyStep(device, shape, axes, potential=potential, stepped=stepped)
     grid = axes == GRID_AXES
-    part = backend.allocate_field(shape, np.complex64) if grid else None
-    medium = KerrMedium(
-        None if V is None else V.reshape(-1), np.array([TUNE_MEDIUM], np.float32)
-    )
-    line = _fastest(
-        shape[-1],
-        (1,),
-        device,
-        functools.partial(_line_step, device, field, part, medium),
-    )
-    column = (
-        _fastest(
-            shape[-2],
-            TILES,
-            device,
-            functools.partial(_column_step, device, field, part),
-        )
-        if grid
-        else None
-    )
+    line = _fastest(shape[-1], (stepped.lines,), device, steady.line)
+    column = _fastest(shape[-2], TILES, device, steady.column) if grid else None
     if line is None or (grid and column is None):
         best = VKFFT
     else:
         passes = (device.built(line), column and device.built(column))
         served = Choice(line, column)
         steps = {
-            served: _passes_step(device, field, part, medium, *passes),
-            VKFFT: _vkfft_step(backend, field, V, axes),
+            served: steady.passes(*passes),
+            VKFFT: _vkfft_step(device.backend, steady),
         }
-        times = _best_times(steps, backend.queue, FINAL_SECONDS)
+        times = _best_times(steps, device.backend.queue, FINAL_SECONDS)
         best = served if times[served] < FINAL_SHARE * times[VKFFT] else VKFFT
     say(f"OpenCL passes on {name}: {best}.")
     return best
@@ -343,62 +332,17 @@ def _seconds_of(step: Callable, queue: cl.CommandQueue, calls: int) -> float:
     return time.perf_counter() - start
 
 
-def _factors(n: int, device: Any) -> Any:
-    """Return an increment's factor of length n: its values cost nothing."""
-    return device.upload(np.full(n, 1 / n, np.complex64))
-
-
-def _line_step(
-    device: Any, field: Any, part: Any, medium: KerrMedium, line: Any
-) -> Callable:
-    """Return the launch of a steady step's line pass."""
-    P = _factors(line.n, device)
-    return functools.partial(
-        line.line_pass,
-        field,
-        field,
-        P,
-        medium,
-        part=part,
-        W=None if part is None else P,
-        fwd_first=True,
-        inv=True,
-        dz=TUNE_DZ,
-    )
-
-
-def _column_step(device: Any, field: Any, part: Any, column: Any) -> Callable:
-    """Return the launch of a column pass."""
-    return functools.partial(column.col_pass, field, part, _factors(column.n, device))
-
-
-def _passes_step(
-    device: Any, field: Any, part: Any, medium: KerrMedium, line: Any, column: Any
-) -> Callable:
-    """Return a steady step in the passes, as the fused-axis stepper runs it."""
-    P = _factors(line.n, device)
-    op = P if column is None else (_factors(column.n, device), P, P)
-    return functools.partial(
-        fused_axis._fused_axis_step,
-        line,
-        column,
-        field,
-        part,
-        (op,),
-        (TUNE_DZ,),
-        medium,
-    )
-
-
-def _vkfft_step(backend: Any, field: Any, V: Any, axes: int) -> Callable:
+def _vkfft_step(backend: Any, steady: SteadyStep) -> Callable:
     """Return a steady step as the solver takes it on VkFFT's path."""
-    plan = backend.build_fft(field.shape, tuple(range(-axes, 0)), np.complex64)[0]
-    increment = backend.allocate_field(field.shape[-axes:], np.complex64)
+    if steady.stepped is not Stepped.FIELD:
+        return steady.pair_on_backend()
+    shape, axes = steady.field.shape, steady.axes
+    plan = backend.build_fft(shape, tuple(range(-axes, 0)), np.complex64)[0]
     return functools.partial(
         backend.kernels.split_step_fused,
-        field,
-        increment,
-        V,
+        steady.field,
+        backend.allocate_field(shape[-axes:], np.complex64),
+        steady.V,
         TUNE_DZ,
         *TUNE_MEDIUM,
         Splitting.LIE,

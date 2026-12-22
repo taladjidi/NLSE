@@ -263,7 +263,8 @@ def expand_v_blocks(
 
     Args:
         source (str): Kernel source containing VBLOCK-marked kernels.
-        decl (str): How this dialect opens a kernel, e.g. ``"__kernel void"``.
+        decl (str): How this dialect opens a kernel, e.g. ``"__kernel void"``;
+            a function's return type may follow it.
         address_space (str):
             Qualifier a pointer parameter needs, with its trailing space.
         v_start (bool): Whether a potential comes with its start, as for
@@ -273,7 +274,7 @@ def expand_v_blocks(
         str: Source with each marked block replaced by its three twins.
     """
     variants = _v_variants(address_space, v_start=v_start)
-    named = re.compile(r"(" + re.escape(decl) + r" )(\w+)\(")
+    named = re.compile(r"(" + re.escape(decl) + r" (?:[\w{}]+ )?)(\w+)\(")
 
     def expand(match: re.Match) -> str:
         block = match.group(1)
@@ -594,8 +595,8 @@ CHI_DIALECTS = {
 
 # A word chi_source defines, by its first group.
 CHI_WORD = re.compile(r"^#define (\w+)", re.MULTILINE)
-# How nonlinear_step.cuh opens its one VBLOCK function.
-NONLINEAR_DECL = "__device__ inline {{FP2_TYPE}}"
+# How nonlinear_step.cuh opens its VBLOCK functions, ahead of their return type.
+NONLINEAR_DECL = "__device__ inline"
 
 # The words that compile chi_medium.h's group reduction and kernel.
 CHI_KERNEL_WORDS = ("KERNEL", "CHI_GROUP")

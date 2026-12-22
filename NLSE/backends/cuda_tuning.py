@@ -23,18 +23,19 @@ directory for
 import functools
 import math
 import os
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import cupy as cp
-import numpy as np
 
 from ..kernels import cupy_fused_axis as fa
-from ..kernels.fused_axis import GRID_AXES, KerrMedium
+from ..kernels.fused_axis import GRID_AXES, PassShape, Stepped
 from ..utils import CACHE_DIR_ENV, get_cuda_tuning_cache_path, say
 from . import tuning_cache
 from .cupy_backend import _captured
+from .steady_step import TUNE_DZ, TUNE_MEDIUM, SteadyStep
 
 # Points per thread the kernels are built with, the candidates measured.
 SLOTS = (16, 8, 4, 2)
@@ -53,26 +54,31 @@ LABEL = "CUDA"
 WARMUP_PASSES = 2
 TUNE_PASSES = 20
 TUNE_ROUNDS = 2
-# What the timed passes apply: the cost does not depend on the values. A run
-# with a potential is timed with one of the field's shape, each line its own.
-TUNE_DZ = 1.0  # m
-TUNE_MEDIUM = (0.0, 1.0, 1.0)  # (alpha, g, Isat)
 MS_PER_S = 1e3  # CUDA events time in milliseconds
 
-# Shapes settled in this process, by cache directory, device, shape, axes and
-# whether the run has a potential:
+# Shapes settled in this process, by cache directory, device, shape, axes,
+# whether the run has a potential, and what the passes step:
 # measured, even uncached or forced, or read from the cache, once a process.
 _SETTLED: dict = {}
 
 
-def slots(shape: tuple, axes: int, backend: Any, *, potential: bool = False) -> tuple:
+def slots(
+    shape: tuple,
+    axes: int,
+    device: Any,
+    *,
+    potential: bool = False,
+    stepped: Stepped = Stepped.FIELD,
+) -> tuple:
     """Return the fastest points per thread of a field's passes, and which path wins.
 
     Args:
         shape (tuple): The field's, its last ``axes`` (1 or 2) transformed.
         axes (int): Transformed axes.
-        backend (CUPYBackend): Whose cuFFT step a batch of lines is raced against.
+        device (CuPyFusedAxis): Whose passes are timed, a batch of lines' raced
+            against its backend's cuFFT step.
         potential (bool): Whether the run applies a potential.
+        stepped (Stepped): What the passes step.
 
     Returns:
         tuple: ``(line slots, column slots or None, column tile or None,
@@ -85,11 +91,13 @@ def slots(shape: tuple, axes: int, backend: Any, *, potential: bool = False) -> 
         tuple(shape),
         axes,
         potential,
+        stepped,
     )
     if settled in _SETTLED:
         return _SETTLED[settled]
     path = tuning_cache.cache_path(get_cuda_tuning_cache_path, LABEL)
-    key = _cache_key(shape, axes, potential=potential)
+    kind = {"potential": potential, "stepped": stepped}
+    key = _cache_key(shape, axes, **kind)
     cached = (
         None
         if tuning_cache.forced_tuning() or path is None
@@ -97,23 +105,21 @@ def slots(shape: tuple, axes: int, backend: Any, *, potential: bool = False) -> 
     )
     usable = _usable(cached, shape, axes)
     if usable is None:
-        return _measure_and_store(
-            shape, axes, backend, path, key, settled, potential=potential
-        )
+        return _measure_and_store(shape, axes, device, path, key, settled, **kind)
     _SETTLED[settled] = usable
     return usable
 
 
-def _cache_key(shape: tuple, axes: int, *, potential: bool) -> str:
+def _cache_key(shape: tuple, axes: int, *, potential: bool, stepped: Stepped) -> str:
     """Return what an entry is a statement about: device, shape, axes and CUDA.
 
     The axes tell a plane of lines from a batch of lines of the same shape;
-    " V" a run with a potential, which reads it every step.
+    " V" a run with a potential, which reads it every step; ``stepped`` the passes.
     """
     device = cp.cuda.runtime.getDeviceProperties(cp.cuda.Device().id)
     name = device["name"].decode()
     runtime = cp.cuda.runtime.runtimeGetVersion()
-    medium = " V" if potential else ""
+    medium = (" V" if potential else "") + stepped.value
     return f"{name} {'x'.join(map(str, shape))} {axes}D{medium} CUDA {runtime}"
 
 
@@ -168,31 +174,33 @@ def _entry(value: tuple) -> dict:
 def _measure_and_store(
     shape: tuple,
     axes: int,
-    backend: Any,
+    device: Any,
     path: Path | None,
     key: str,
     settled: tuple,
     *,
     potential: bool,
+    stepped: Stepped,
 ) -> tuple:
     """Measure a shape under the lock, cache what it chose, and settle it.
 
     Args:
         shape (tuple): The field's.
         axes (int): Transformed axes.
-        backend (CUPYBackend): Whose cuFFT step is raced.
+        device (CuPyFusedAxis): Whose passes, and cuFFT step, are timed.
         path (Path or None):
             The cache file; None where it cannot be made, and nothing is cached.
         key (str): From ``_cache_key``.
         settled (tuple): What ``_SETTLED`` holds the choice under.
         potential (bool): Whether the run applies a potential.
+        stepped (Stepped): What the passes step.
 
     Returns:
         tuple: ``UNTUNED`` for each pass and the widest tile, served,
             without measuring or settling while another process holds the lock.
     """
     if path is None:
-        best = _measured(shape, axes, backend, potential=potential)
+        best = _measured(shape, axes, device, potential=potential, stepped=stepped)
     else:
         with tuning_cache.measuring(path.with_name(LOCK_NAME), LABEL) as held:
             if not held:
@@ -201,32 +209,31 @@ def _measure_and_store(
                     "defaults."
                 )
                 return (UNTUNED, UNTUNED if axes == GRID_AXES else None, None, True)
-            best = _measured(shape, axes, backend, potential=potential)
+            best = _measured(shape, axes, device, potential=potential, stepped=stepped)
             added = {key: _entry(best)}
             tuning_cache.store(path, added, CACHE_VERSION, CACHE_NAME, LABEL)
     _SETTLED[settled] = best
     return best
 
 
-def _measured(shape: tuple, axes: int, backend: Any, *, potential: bool) -> tuple:
+def _measured(
+    shape: tuple, axes: int, device: Any, *, potential: bool, stepped: Stepped
+) -> tuple:
     """Measure a shape, saying so before and after."""
     name = "x".join(map(str, shape))
     say(f"Tuning the CUDA fused-axis passes for {name}, once for this device...")
-    field = cp.zeros(shape, cp.complex64)
-    V = cp.zeros(shape, cp.float32) if potential else None
-    medium = (V, *TUNE_MEDIUM)
+    steady = SteadyStep(device, shape, axes, potential=potential, stepped=stepped)
     n = shape[-1]
-    # A grid's line pass also transforms the column pass's output.
-    part = cp.zeros_like(field) if axes == GRID_AXES else None
-    timer = functools.partial(_time_line, medium=medium, part=part)
-    line = _fastest(field, _by_slots(n), timer)
+    built = _by_slots(n)
+    held = {e: k for e, k in built.items() if fa.fits(PassShape(n, e, stepped.lines))}
+    line = _fastest(held, steady.line)
     column = tile = None
     if axes == GRID_AXES:
-        column = _fastest(field, _by_slots(shape[-2]), _time_column)
+        column = _fastest(_by_slots(shape[-2]), steady.column)
         tile = (
             None
             if column is None
-            else _fastest(field, _by_tile(shape[-2], column), _time_column)
+            else _fastest(_by_tile(shape[-2], column), steady.column)
         )
     kernels = None if line is None else fa.kernels(n, line)
     # No slots built: cuFFT steps it, and _usable refuses the entry next process.
@@ -235,7 +242,7 @@ def _measured(shape: tuple, axes: int, backend: Any, *, potential: bool) -> tupl
     else:
         # 2D is not raced: two passes against cuFFT's four won 1.6x or more at
         # every length on an RTX 3050 (docs/optimization-log.md, CUDA).
-        serve = axes == GRID_AXES or _beats_cufft(field, kernels, backend, medium)
+        serve = axes == GRID_AXES or _beats_cufft(steady, kernels, device.backend)
     say(
         f"CUDA passes on {name}: {line} points per thread a line, {column} a "
         f"column, {tile} columns a block; {'they' if serve else 'cuFFT'} step it."
@@ -255,13 +262,12 @@ def _by_tile(n: int, slots: int) -> dict:
     return {t: k for t, k in built.items() if k is not None}
 
 
-def _fastest(field: Any, built: dict, time_pass: Any) -> int | None:
+def _fastest(built: dict, launch_of: Callable[[Any], Callable]) -> int | None:
     """Return the candidate whose pass is fastest, the first on a tie.
 
     Args:
-        field (cp.ndarray): Zeros of the field's shape, overwritten.
         built (dict): Kernels by candidate, from ``_by_slots`` or ``_by_tile``.
-        time_pass (callable): ``_time_line`` or ``_time_column``.
+        launch_of (Callable): ``SteadyStep.line`` or ``SteadyStep.column``.
 
     Returns:
         int or None: The fastest key of ``built``; None where it is empty.
@@ -269,74 +275,32 @@ def _fastest(field: Any, built: dict, time_pass: Any) -> int | None:
     if not built:
         return None
     best = dict.fromkeys(built, math.inf)
-    order = list(built.items())
+    order = [(key, launch_of(kernels)) for key, kernels in built.items()]
     for _ in range(TUNE_ROUNDS):
-        for key, kernels in order:
-            best[key] = min(best[key], time_pass(kernels, field))
+        for key, launch in order:
+            best[key] = min(best[key], _timed(launch))
         order.reverse()
     return min(best, key=best.__getitem__)
 
 
-def _time_line(
-    kernels: fa.FusedAxisKernels, field: Any, *, medium: tuple, part: Any
-) -> float:
-    """Return the seconds ``TUNE_PASSES`` steady line passes take on the field.
-
-    Those of a grid, reading ``part`` as the column pass leaves it, where it
-    is not None; else of a batch of lines.
-    """
-    return _timed(_line_step(kernels, field, medium, part))
-
-
-def _time_column(kernels: fa.FusedAxisKernels, field: Any) -> float:
-    """Return the seconds ``TUNE_PASSES`` column passes take on the field."""
-    rows = cp.ones(kernels.n, cp.complex64)
-    out = cp.empty_like(field)
-    return _timed(functools.partial(kernels.col_pass, field, out, rows))
-
-
-def _line_step(
-    kernels: fa.FusedAxisKernels, field: Any, medium: tuple, part: Any = None
-) -> Any:
-    """Return a steady step in the line pass, as the fused-axis stepper launches it.
-
-    Of a grid, reading ``part`` (``_fused_axis_step``), where it is not None.
-    """
-    P = cp.ones(kernels.n, cp.complex64)
-    W = None if part is None else P
-    V, *rest = medium
-    flat = KerrMedium(
-        None if V is None else V.reshape(-1), np.array([rest], np.float32)
-    )
-    return functools.partial(
-        kernels.line_pass,
-        field,
-        field,
-        P,
-        flat,
-        part=part,
-        W=W,
-        fwd_first=True,
-        inv=True,
-        dz=TUNE_DZ,
-    )
-
-
-def _beats_cufft(
-    field: Any, kernels: fa.FusedAxisKernels, backend: Any, medium: tuple
-) -> bool:
+def _beats_cufft(steady: SteadyStep, kernels: fa.FusedAxisKernels, cuda: Any) -> bool:
     """Whether a batch of lines steps faster in the line pass than on cuFFT's path.
 
-    cuFFT's step is the solver's for a batch of lines (``_cufft_step``). Each
-    side is replayed from one graph, in alternating order over
+    Each side is replayed from one graph, in alternating order over
     ``TUNE_ROUNDS``, and keeps its best.
+
+    Args:
+        steady (SteadyStep): The step, of a batch of lines.
+        kernels (fa.FusedAxisKernels): The lines' passes.
+        cuda (CUPYBackend): Whose cuFFT step is raced.
     """
-    plan = backend.build_fft(field.shape, (-1,), np.complex64)[0]
-    P = cp.ones(kernels.n, cp.complex64)
-    sides = (
-        _line_step(kernels, field, medium),
-        functools.partial(_cufft_step, field, P, plan, backend.kernels, medium),
-    )
+    if steady.stepped is Stepped.FIELD:
+        plan = cuda.build_fft(steady.field.shape, (-1,), cp.complex64)[0]
+        P = cp.ones(kernels.n, cp.complex64)
+        on_cufft = functools.partial(_cufft_step, steady, P, plan, cuda.kernels)
+    else:
+        on_cufft = steady.pair_on_backend()
+    sides = (steady.line(kernels), on_cufft)
     best = [math.inf, math.inf]
     order = [0, 1]
     for _ in range(TUNE_ROUNDS):
@@ -346,19 +310,18 @@ def _beats_cufft(
     return best[0] < best[1]
 
 
-def _cufft_step(field: Any, P: Any, plan: Any, cuda: Any, medium: tuple) -> None:
+def _cufft_step(steady: SteadyStep, P: Any, plan: Any, cuda: Any) -> None:
     """Step a batch of lines as the solver does on cuFFT's path.
 
     The forward transform, the increment, the inverse and the sum, the
     nonlinear step (``NLSE._linear``, ``CUDAKernels.square_mod_nl_prop`` or
     its ``_v`` twin).
     """
-    V, *rest = medium
-    cuda.linear_increment_step(field, P, plan, unnorm_ifft=True)
-    if V is None:
-        cuda.square_mod_nl_prop(field, TUNE_DZ, *rest)
+    cuda.linear_increment_step(steady.field, P, plan, unnorm_ifft=True)
+    if steady.V is None:
+        cuda.square_mod_nl_prop(steady.field, TUNE_DZ, *TUNE_MEDIUM)
     else:
-        cuda.square_mod_nl_prop_v(field, V, TUNE_DZ, *rest)
+        cuda.square_mod_nl_prop_v(steady.field, steady.V, TUNE_DZ, *TUNE_MEDIUM)
 
 
 def _timed(step: Any) -> float:

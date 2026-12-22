@@ -20,7 +20,7 @@ from pyvkfft.opencl import VkFFTApp
 
 from ..kernels.cl import LAUNCH_LOCK
 from ..kernels.cl_fused_axis import OpenCLPasses
-from ..kernels.fused_axis import PassShape
+from ..kernels.fused_axis import PassShape, Stepped
 
 
 class _VkFFTPlan:
@@ -145,7 +145,13 @@ class OpenCLFusedAxis(FusedAxisDevice):
             self._passes[shape] = OpenCLPasses(self._queue, shape)
         return self._passes[shape]
 
-    def passes(self, shape: tuple, axes: int, *, potential: bool) -> tuple | None:
+    def concatenate(self, arrays: tuple) -> Any:
+        """Return one-dimensional arrays end to end."""
+        return cla.concatenate(arrays, queue=self._queue)
+
+    def passes(
+        self, shape: tuple, axes: int, *, potential: bool, stepped: Stepped
+    ) -> tuple | None:
         """Return a shape's ``(line passes, column passes or None)``, or None.
 
         None where VkFFT's path stepped it faster, or the tuner has no choice.
@@ -154,11 +160,14 @@ class OpenCLFusedAxis(FusedAxisDevice):
             shape (tuple): The field's.
             axes (int): Transformed axes, 1 or 2.
             potential (bool): Whether the run applies a potential.
+            stepped (Stepped): What the passes step.
         """
         # Loaded here: through cpu_tuning, it loads libnlse_cpu.
         from . import cl_tuning
 
-        choice = cl_tuning.choice(shape, axes, self, potential=potential)
+        choice = cl_tuning.choice(
+            shape, axes, self, potential=potential, stepped=stepped
+        )
         if choice is None or choice.line is None:
             return None
         else:
@@ -179,6 +188,7 @@ class OpenCLBackend(Backend):
     has_fused_rk4_stage_update = True
     has_fused_coupled_split_step = True
     takes_chi_segments = True
+    takes_component_factors = True
 
     def __init__(self):
         super().__init__()

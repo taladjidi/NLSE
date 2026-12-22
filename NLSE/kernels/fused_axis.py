@@ -10,6 +10,7 @@ Nothing here imports cupy or pyopencl: ``cupy_fused_axis`` and
 """
 
 import abc
+import enum
 import threading
 from typing import Any, NamedTuple
 
@@ -23,6 +24,23 @@ GRID_AXES = 2
 FLOAT_BYTES = 4  # bytes of a float32
 # A Kerr medium's floats per member, alpha, g and Isat.
 KERR_CONSTANTS = 3
+COMPONENTS = 2  # a coupled pair's fields, one after the other in memory
+# A pair's floats per member: alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2,
+# as nlse_coupled_element takes them.
+PAIR_CONSTANTS = 8
+
+
+class Stepped(enum.Enum):
+    """What a segment's passes step; the values end a tuner's cache key."""
+
+    FIELD = ""  # line_pass, and a grid's col_pass
+    PAIR = " pair"  # pair_pass, and a grid's col_pass
+    POLARITON = " polariton"  # polariton_pass and polariton_col
+
+    @property
+    def lines(self) -> int:
+        """Lines a line pass's group takes, its ``PassShape``'s tile."""
+        return COMPONENTS if self is Stepped.PAIR else 1
 
 
 class PassShape(NamedTuple):
@@ -31,7 +49,8 @@ class PassShape(NamedTuple):
     Attributes:
         n (int): The length, one of ``LENGTHS``.
         slots (int): Points a thread holds, a power of 2 from 2 to 16.
-        tile (int): Columns per col_pass group; 1 for a line_pass.
+        tile (int): Columns per group of a column pass; lines of a line pass's,
+            ``Stepped.lines``.
         planes (int): Float planes a line takes in local memory: 2, real and
             imaginary exchanged at once, or 1, in turn, for twice the barriers.
         pad_shift (int): One float of padding after every ``2**pad_shift`` of a
@@ -63,8 +82,9 @@ class PassShape(NamedTuple):
         """Return fused_axis.h's ``#define`` values of this shape.
 
         Args:
-            **others (int): ``COLUMN_``, ``PART_`` or ``MEDIUM_``, where not a
-                line's of a uniform Kerr medium.
+            **others (int): ``COLUMN_``, ``PART_``, ``MEDIUM_``, ``PAIR_``,
+                ``POLARITON_`` or ``OPENS_``, where not a line's of a uniform
+                Kerr medium.
         """
         stages, combined = [], 1
         for radix in radices(self.n, self.slots):
@@ -78,12 +98,17 @@ class PassShape(NamedTuple):
             "C_": self.tile,
             "STAGES_": " ".join(stages),
             "EACH_SLOT_": " ".join(f"SLOT({m})" for m in range(self.slots)),
+            "EACH_HALF_": " ".join(f"SLOT({m})" for m in range(self.slots // 2)),
             "PAD_SHIFT_": self.pad_shift,
             "SPAD_": self.plane,
             "PLANES_": self.planes,
             "PART_": 0,
             "MEDIUM_": int(FusedAxisMedium.KERR),
             "KERR_CONSTANTS_": KERR_CONSTANTS,
+            "PAIR_": 0,
+            "POLARITON_": 0,
+            "OPENS_": 0,
+            "PAIR_CONSTANTS_": PAIR_CONSTANTS,
             **others,
         }
 
@@ -148,6 +173,66 @@ class GridKerrMedium(NamedTuple):
     Isat: Any
 
 
+class PairMedium(NamedTuple):
+    """A coupled pair's Kerr medium as pair_pass and polariton_pass take it.
+
+    Attributes:
+        V (array or None): The first component's potential, as the others'.
+        V2 (array or None): The second's; both or neither.
+        constants (array): ``(members, PAIR_CONSTANTS)`` float32, a row per pair.
+    """
+
+    V: Any
+    V2: Any
+    constants: Any
+
+
+class PairJoin(NamedTuple):
+    """What a pair's line pass applies after a linear sub-step: N(dz), a rotation, N(dz2).
+
+    Attributes:
+        dz (float): The first nonlinear step.
+        rotation (array or None): ``(members, 2)`` float32, the Rabi rotation's
+            ``templating.rabi_rotation_terms`` per pair; None for none.
+        dz2 (float): The nonlinear step after the rotation; 0 skips it.
+        rotation2 (array or None): As ``rotation``, a driven pair's after its
+            kick, which polariton_pass adds between the two; None for none.
+    """
+
+    dz: float
+    rotation: Any
+    dz2: float
+    rotation2: Any = None
+
+
+class PolaritonStep(NamedTuple):
+    """An exciton-photon pair's linear sub-step, its exciton flat.
+
+    Attributes:
+        turns (array): complex64, the exciton's P - 1: one, or one per member,
+            the batch's members taking them in turn.
+        P (array): The increments ``(P - 1)/N`` on the grid, complex64, as many
+            ``(2, ny, nx)`` as ``turns`` has values, each an exciton's, unread,
+            then a cavity's.
+    """
+
+    turns: Any
+    P: Any
+
+
+class Kick(NamedTuple):
+    """What a drive adds to the cavity: ``sum_t rates[t] * profiles[t]``.
+
+    Attributes:
+        profiles (tuple): Pump and probe, each flat complex64 of whole lines, line
+            l of the cavity reading line ``l % (size // n)``, or None for none.
+        rates (tuple): Their complex rates.
+    """
+
+    profiles: tuple = (None, None)
+    rates: tuple = (0.0, 0.0)
+
+
 def medium_launch(nonlinear: Any, lines: int, n: int) -> tuple:
     """Return the build a medium takes and the arguments line_pass reads it by.
 
@@ -190,7 +275,7 @@ def medium_launch(nonlinear: Any, lines: int, n: int) -> tuple:
 
 
 class FusedAxisPasses(abc.ABC):
-    """line_pass and col_pass for lines or columns of one length and shape.
+    """The line and column passes for lines or columns of one length and shape.
 
     Each kernel is built at its first launch, one per medium and per line of a
     grid or not. A build that raised is not tried again.
@@ -202,8 +287,14 @@ class FusedAxisPasses(abc.ABC):
 
     def __init__(self, shape: PassShape, tw: Any) -> None:
         self.shape, self.n, self.tw = shape, shape.n, tw
-        # a line's group holds one line, whatever the columns' tile
-        self._shapes = {"col_pass": shape, "line_pass": shape._replace(tile=1)}
+        # a line's group holds its own lines, whatever the columns' tile
+        self._shapes = {
+            "col_pass": shape,
+            "polariton_col": shape,
+            "line_pass": shape._replace(tile=Stepped.FIELD.lines),
+            "pair_pass": shape._replace(tile=Stepped.PAIR.lines),
+            "polariton_pass": shape._replace(tile=Stepped.POLARITON.lines),
+        }
         self._built: dict = {}
         self._building = threading.Lock()
 
@@ -289,7 +380,7 @@ class FusedAxisPasses(abc.ABC):
                 part,
                 W,
                 V,
-                np.int64(1 if V is None else V.size // self.n),
+                self._lines_of(V),
                 np.float32(pre_dz),
                 np.int32(fwd_first),
                 np.int32(inv),
@@ -298,18 +389,142 @@ class FusedAxisPasses(abc.ABC):
             ),
         )
 
+    def _lines_of(self, array: Any) -> np.int64:
+        """Return the lines of a flat map, 1 of none."""
+        return np.int64(1 if array is None else array.size // self.n)
+
+    def pair_pass(
+        self,
+        src: Any,
+        dst: Any,
+        P: Any,
+        medium: PairMedium,
+        join: PairJoin,
+        *,
+        part: Any = None,
+        W: Any = None,
+    ) -> None:
+        """Run a sub-step's line pass on every pair of lines of src into dst.
+
+        Each component's line adds its increment, as ``line_pass`` with both
+        transforms; then ``join`` steps the two together, point by point.
+
+        Args:
+            src (array): C-contiguous complex64 ``(*batch, 2, [ny,] n)``.
+            dst (array): Same shape as src; may be src.
+            P (array): Each component's n values of the increment, 2 n.
+            medium (PairMedium): The pair's medium.
+            join (PairJoin): The nonlinear step and the Rabi rotation.
+            part (array or None): A grid's col_pass output; None for a line.
+            W (array or None): Each component's n weights with ``part``, 2 n.
+        """
+        pairs = src.size // (COMPONENTS * self.n)
+        self._launch(
+            "pair_pass",
+            self._kernel("pair_pass", PART_=int(part is not None), PAIR_=1),
+            (pairs, 1),
+            (
+                src,
+                dst,
+                self.tw,
+                P,
+                part,
+                W,
+                np.int32(pairs // len(medium.constants)),
+                medium.V,
+                medium.V2,
+                self._lines_of(medium.V),
+                self._lines_of(medium.V2),
+                medium.constants,
+                np.float32(join.dz),
+                join.rotation,
+                np.float32(join.dz2),
+            ),
+        )
+
+    def polariton_pass(
+        self,
+        src: Any,
+        dst: Any,
+        part: Any,
+        step: PolaritonStep,
+        medium: PairMedium,
+        join: PairJoin,
+        kick: Kick,
+        *,
+        opens: bool = False,
+    ) -> None:
+        """Run a sub-step's line pass on every pair of lines of src into dst.
+
+        Args:
+            src (array): C-contiguous complex64 ``(*batch, 2, ny, n)``, the
+                exciton then the cavity.
+            dst (array): Same shape as src; may be src.
+            part (array): ``(*batch, ny, n)``, the cavity's: polariton_col's
+                output in, dst's transform along the lines out.
+            step (PolaritonStep): The linear sub-step, its exciton's taken here.
+            medium (PairMedium): The pair's medium.
+            join (PairJoin): The nonlinear steps and rotations after it.
+            kick (Kick): The drive's, between the join's rotations.
+            opens (bool): Whether the pass opens a run: ``part`` is written only,
+                and src has no increment to add.
+        """
+        lines = part.size // self.n
+        self._launch(
+            "polariton_pass",
+            self._kernel("polariton_pass", POLARITON_=1, OPENS_=int(opens)),
+            (lines, 1),
+            (
+                src,
+                dst,
+                part,
+                self.tw,
+                step.turns,
+                np.uint32(step.turns.size),
+                np.int32(lines // len(medium.constants)),
+                medium.V,
+                medium.V2,
+                self._lines_of(medium.V),
+                self._lines_of(medium.V2),
+                medium.constants,
+                np.float32(join.dz),
+                join.rotation,
+                *kick.profiles,
+                *map(self._lines_of, kick.profiles),
+                *map(np.complex64, kick.rates),
+                join.rotation2,
+                np.float32(join.dz2),
+            ),
+        )
+
+    def polariton_col(self, part: Any, step: PolaritonStep) -> None:
+        """Run polariton_col on every (n, nx) grid of part, in place.
+
+        Args:
+            part (array): The cavity's lines transformed, ``(*batch, n, nx)``.
+            step (PolaritonStep): The linear sub-step, its cavity's taken here.
+        """
+        nx = part.shape[-1]
+        self._launch(
+            "polariton_col",
+            self._kernel("polariton_col", COLUMN_=1, POLARITON_=1),
+            (nx // self.shape.tile, part.size // (self.n * nx)),
+            (part, self.tw, step.P, np.int32(nx), np.uint32(step.turns.size)),
+        )
+
     def col_pass(self, A: Any, out: Any, rows: Any) -> None:
         """Run col_pass on every (n, nx) grid of A into out.
 
         Args:
             A (array): C-contiguous complex64, last two axes (n, nx).
             out (array): Of A's shape, not A: IFFT(rows FFT(A)) down each column.
-            rows (array): The increment's row factor, n long, 1/N in it.
+            rows (array): The increment's row factor, 1/N in it: n values, or n
+                per component of a coupled pair, the grids taking them in turn.
         """
         nx = A.shape[-1]
         self._launch(
             "col_pass",
             self._kernel("col_pass", COLUMN_=1),
             (nx // self.shape.tile, A.size // (self.n * nx)),
-            (A, out, self.tw, rows, np.int32(nx)),
+            (A, out, self.tw, rows, np.int32(nx), np.int32(rows.size // self.n)),
         )

@@ -8,9 +8,15 @@ import warnings
 
 import numpy as np
 import pytest
-from NLSE import NLSE, ChiTable, Method, NLSE_1d, Splitting
+from NLSE import (
+    NLSE,
+    ChiTable,
+    Method,
+    NLSE_1d,
+    Splitting,
+)
 from NLSE.backends import get_backend, list_available_backends
-from NLSE.backends.backend import Coupling, LinearStep, Segment
+from NLSE.backends.backend import Coupling, Drive, LinearStep, Segment
 
 if "CUPY" not in list_available_backends():
     pytest.skip("the fused-axis step is a CUPY path", allow_module_level=True)
@@ -19,7 +25,7 @@ import cupy as cp
 from NLSE.backends import cuda_tuning, cupy_backend, fused_axis
 from NLSE.backends.cupy_backend import CUPYBackend
 from NLSE.kernels import cupy_fused_axis
-from NLSE.kernels.fused_axis import LENGTHS, FusedAxisMedium, KerrMedium
+from NLSE.kernels.fused_axis import LENGTHS, FusedAxisMedium, KerrMedium, Stepped
 
 LINES = 4  # lines of a 1D batch: any count is served
 COLUMN_GRIDS = 2  # grids of the col_pass checks: one launch spans them
@@ -161,7 +167,7 @@ def random_field(shape):
 
 
 def phases(n):
-    """Return n complex64 unit phases, uniform in [0, 2 pi)."""
+    """Return n (or a shape of) complex64 unit phases, uniform in [0, 2 pi)."""
     return cp.asarray(np.exp(1j * RNG.uniform(0, 2 * np.pi, n)).astype(np.complex64))
 
 
@@ -703,14 +709,12 @@ def declined_cases():
             chi=chi_arguments(1),
             coupling=Coupling(0.0, 0.0, np.inf, None, 0.0, 0.0, 0.0),
         ),
-        # Shared constants, which the passes would step as two fields apart.
-        "a Kerr pair": dataclasses.replace(
-            grid,
-            field=random_field((2, N, N)),
-            coupling=Coupling(0.0, KERR, np.inf, None, KERR, KERR, 0.0),
-        ),
         "chi tables of other members": dataclasses.replace(
             line, chi=chi_arguments(LINES + 1)
+        ),
+        # Only the polariton passes add a drive.
+        "a driven field": dataclasses.replace(
+            grid, drive=Drive((), np.zeros((STEPS, 0)), np.zeros((STEPS, 0)), add=None)
         ),
     }
 
@@ -735,8 +739,8 @@ DECLINED = (
     "a non-local response",
     "no steps",
     "a chi pair",
-    "a Kerr pair",
     "chi tables of other members",
+    "a driven field",
 )
 
 
@@ -1090,16 +1094,16 @@ def test_the_tuned_slots_are_measured_once(tmp_path, monkeypatch):
     """
     monkeypatch.setenv("NLSE_CACHE_DIR", str(tmp_path))
     monkeypatch.delenv("NLSE_FORCE_TUNING", raising=False)
-    monkeypatch.setattr(cuda_tuning, "_time_column", narrowest_tile_wins)
+    monkeypatch.setattr(cuda_tuning, "_fastest", narrowest_tile_wins)
     narrowest = cupy_fused_axis.COLUMN_TILES[-1]
-    first = cuda_tuning.slots((COLUMN_GRIDS, N, N), 2, CUPY)
+    first = cuda_tuning.slots((COLUMN_GRIDS, N, N), 2, CUPY._fused_axis)
     assert set(first[:2]) <= set(cuda_tuning.SLOTS) and first[3] is True
     assert first[2] == narrowest != cupy_fused_axis.column_tiles(N, first[1])[0]
     entries = json.loads((tmp_path / "cuda_tuning.json").read_text())["entries"]
     assert [e["tile"] for e in entries.values()] == [narrowest]
     cuda_tuning._SETTLED.clear()  # as a new process
     monkeypatch.setattr(cuda_tuning, "_measured", refuse_to_measure)
-    assert cuda_tuning.slots((COLUMN_GRIDS, N, N), 2, CUPY) == first
+    assert cuda_tuning.slots((COLUMN_GRIDS, N, N), 2, CUPY._fused_axis) == first
 
 
 @pytest.mark.parametrize("stale", ["no tile", "version 1", "a tile past the device"])
@@ -1113,7 +1117,7 @@ def test_a_grid_entry_without_a_fitting_tile_is_measured_again(
     monkeypatch.setenv("NLSE_CACHE_DIR", str(tmp_path))
     monkeypatch.delenv("NLSE_FORCE_TUNING", raising=False)
     shape = (COLUMN_GRIDS, N, N)
-    key = cuda_tuning._cache_key(shape, 2, potential=False)
+    key = cuda_tuning._cache_key(shape, 2, potential=False, stepped=Stepped.FIELD)
     widest = cupy_fused_axis.COLUMN_TILES[0]
     untuned = cuda_tuning.UNTUNED
     entry = cuda_tuning._entry((untuned, untuned, widest, True))
@@ -1138,7 +1142,7 @@ def test_a_grid_entry_without_a_fitting_tile_is_measured_again(
         "_measured",
         functools.partial(counted, calls=measured, measure=cuda_tuning._measured),
     )
-    _, column, tile, serve = cuda_tuning.slots(shape, 2, CUPY)
+    _, column, tile, serve = cuda_tuning.slots(shape, 2, CUPY._fused_axis)
     assert measured == [shape]
     assert tile in cupy_fused_axis.column_tiles(N, column) and serve is True
 
@@ -1148,7 +1152,7 @@ def test_a_malformed_entry_is_measured_again(tmp_path, monkeypatch):
     monkeypatch.setenv("NLSE_CACHE_DIR", str(tmp_path))
     monkeypatch.delenv("NLSE_FORCE_TUNING", raising=False)
     shape = (LINES, N)
-    key = cuda_tuning._cache_key(shape, 1, potential=False)
+    key = cuda_tuning._cache_key(shape, 1, potential=False, stepped=Stepped.FIELD)
     entry = {
         "line": 3,
         "column": None,
@@ -1164,7 +1168,7 @@ def test_a_malformed_entry_is_measured_again(tmp_path, monkeypatch):
         "_measured",
         functools.partial(counted, calls=measured, measure=cuda_tuning._measured),
     )
-    line, column, tile, serve = cuda_tuning.slots(shape, 1, CUPY)
+    line, column, tile, serve = cuda_tuning.slots(shape, 1, CUPY._fused_axis)
     assert measured == [shape]
     assert line in cuda_tuning.SLOTS and column is None and tile is None
     assert type(serve) is bool
@@ -1232,27 +1236,37 @@ def test_a_pass_that_fails_to_build_is_built_once(tmp_path, monkeypatch):
     assert len(attempts) == len(set(attempts)), attempts
 
 
-def refusing_late_builds(kernels, name, defines, *, attempts, medium):
-    """Build a kernel, the one of ``medium`` refused and counted."""
-    if defines["MEDIUM_"] == medium:
+def refusing_late_builds(kernels, name, defines, *, attempts, refused):
+    """Build a kernel, the one of the ``refused`` define refused and counted."""
+    define, value = refused
+    if defines.get(define) == value:
         attempts.append((name, *defines.items()))
-        raise RuntimeError(f"no build of {medium!r}")
+        raise RuntimeError(f"no build of {define} {value!r}")
     else:
         return BUILD(kernels, name, defines)
 
 
-@pytest.mark.parametrize("medium", [FusedAxisMedium.SWEEP, FusedAxisMedium.GRID])
-def test_a_late_build_that_fails_is_built_once(medium, monkeypatch):
-    """A sweep or grid medium whose line_pass does not build goes to cuFFT, asked once."""
+# A kernel built late, by the define and value that tell it.
+LATE_BUILDS = {
+    "a sweep": ("MEDIUM_", FusedAxisMedium.SWEEP),
+    "a grid medium": ("MEDIUM_", FusedAxisMedium.GRID),
+}
+
+
+@pytest.mark.parametrize("late", LATE_BUILDS)
+def test_a_late_build_that_fails_is_built_once(late, monkeypatch):
+    """A run whose own pass does not build goes to cuFFT, asked once."""
     attempts = []
     monkeypatch.setattr(cuda_tuning, "slots", fused_wins)
     monkeypatch.setattr(cupy_fused_axis, "_KERNELS", {})
     monkeypatch.setattr(
         cupy_fused_axis.FusedAxisKernels,
         "_build",
-        functools.partialmethod(refusing_late_builds, attempts=attempts, medium=medium),
+        functools.partialmethod(
+            refusing_late_builds, attempts=attempts, refused=LATE_BUILDS[late]
+        ),
     )
-    if medium == FusedAxisMedium.SWEEP:
+    if late == "a sweep":
         shape, axes, shapes = SWEEPS["lines"]
         seg = sweep_segment(random_field(shape), axes, False, **swept_values(shapes))
     else:
@@ -1271,20 +1285,33 @@ def test_a_plane_and_a_batch_of_lines_of_one_shape_keep_apart(
 ):
     """(n, N) as a plane and as n lines of N are two entries, each read back.
 
-    So is the same shape with a potential, which the passes read every step.
+    So are the same shape with a potential, which the passes read every step, and
+    two lines as a coupled pair.
     """
     monkeypatch.setenv("NLSE_CACHE_DIR", str(tmp_path))
     monkeypatch.delenv("NLSE_FORCE_TUNING", raising=False)
-    shape = (N, N)
-    asked = ((2, False), (1, False), (1, potential))
-    chosen = [cuda_tuning.slots(shape, a, CUPY, potential=v) for a, v in asked]
+    plane, pair = (N, N), (2, N)
+    asked = (
+        (plane, 2, False, Stepped.FIELD),
+        (plane, 1, False, Stepped.FIELD),
+        (plane, 1, potential, Stepped.FIELD),
+        (pair, 1, potential, Stepped.FIELD),
+        (pair, 1, potential, Stepped.PAIR),
+    )
+    chosen = [ask_slots(*a) for a in asked]
     assert chosen[0][1] in cuda_tuning.SLOTS and chosen[1][1] is None
     entries = json.loads((tmp_path / "cuda_tuning.json").read_text())["entries"]
     assert len(entries) == len(set(asked))
     cuda_tuning._SETTLED.clear()  # as a new process
     monkeypatch.setattr(cuda_tuning, "_measured", refuse_to_measure)
-    again = [cuda_tuning.slots(shape, a, CUPY, potential=v) for a, v in asked]
+    again = [ask_slots(*a) for a in asked]
     assert again == chosen
+
+
+def ask_slots(shape, axes, potential, stepped):
+    """Return the tuner's choice for a run."""
+    device = CUPY._fused_axis
+    return cuda_tuning.slots(shape, axes, device, potential=potential, stepped=stepped)
 
 
 @pytest.mark.parametrize("why", ["forced", "uncached"])
@@ -1301,24 +1328,25 @@ def test_a_shape_is_measured_once_a_process(why, tmp_path, monkeypatch):
         "_measured",
         functools.partial(counted, calls=measured, measure=cuda_tuning._measured),
     )
-    first = cuda_tuning.slots((LINES, N), 1, CUPY)
-    assert cuda_tuning.slots((LINES, N), 1, CUPY) == first
+    first = cuda_tuning.slots((LINES, N), 1, CUPY._fused_axis)
+    assert cuda_tuning.slots((LINES, N), 1, CUPY._fused_axis) == first
     assert measured == [(LINES, N)]
 
 
-def cufft_wins(shape, axes, backend, *, potential):
+def cufft_wins(shape, axes, device, *, potential, stepped):
     """Stand for a tuner that found cuFFT's path faster."""
     return cuda_tuning.UNTUNED, None, None, False
 
 
-def fused_wins(shape, axes, backend, *, potential):
+def fused_wins(shape, axes, device, *, potential, stepped):
     """Stand for a tuner that found the fused-axis passes faster."""
-    return cuda_tuning.UNTUNED, None, None, True
+    column = cuda_tuning.UNTUNED if axes == 2 else None
+    return cuda_tuning.UNTUNED, column, None, True
 
 
-def narrowest_tile_wins(kernels, field):
-    """Time the narrowest tile's column pass fastest, every other one alike."""
-    return 0.0 if kernels.shape.tile == cupy_fused_axis.COLUMN_TILES[-1] else 1.0
+def narrowest_tile_wins(built, launch_of):
+    """Find the last candidate fastest: the narrowest tile, and the fewest slots."""
+    return list(built)[-1]
 
 
 def but_the_widest(n, slots, *, tiles):
@@ -1337,10 +1365,10 @@ def attempted(kernels, name, defines, *, attempts):
     return BUILD(kernels, name, defines)
 
 
-def counted(shape, axes, backend, *, potential, calls, measure):
+def counted(shape, axes, device, *, calls, measure, **kind):
     """Note the shape, then measure it."""
     calls.append(shape)
-    return measure(shape, axes, backend, potential=potential)
+    return measure(shape, axes, device, **kind)
 
 
 def no_cache_path(get_path, label):
@@ -1348,7 +1376,7 @@ def no_cache_path(get_path, label):
     return None
 
 
-def refuse_to_measure(shape, axes, backend, *, potential):
+def refuse_to_measure(shape, axes, device, *, potential, stepped):
     """Fail where the cache should have answered."""
     raise AssertionError(f"measured {shape} again")
 
