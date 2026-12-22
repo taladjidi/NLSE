@@ -1433,6 +1433,13 @@ the solved one in a second A/B:
 | loss, Rabi, Strang | 4.054 / 2.877 = 1.41 | x 0.95 | 0.378 / 0.324 = 1.17 | x 0.94 | 0.675 / 0.613 = 1.10 | x 0.95 |
 | `DDGPE`, Strang | 6.544 / 6.740 = 0.97 | x 1.00 | 0.305 / 0.259 = 1.18 | x 0.89 | 0.460 / 0.448 = 1.03 | x 0.99 |
 
+NVIDIA's OpenCL (RTX 3050, 4 rounds), the solved step to the series, 1024² and
+2048²: loss, Lie 0.612 to 0.594 and 2.77 to 2.58 ms; loss, Strang 0.611 to 0.595 and
+2.64 to 2.56; `NLSE` with loss 0.164 to 0.154 and 0.705 to 0.672; `DDGPE` 0.440 to
+0.455 and 1.83 to 1.78. Loss with a Rabi coupling, Strang, went from 1.180 to 0.662
+and 5.26 to 2.93: the solved step alone was twice CUPY's there, for a reason not
+looked into.
+
 At 2048² the CPU's lossy Lie step costs 1.16 times the frozen one, and 1.33
 with a Rabi coupling, before the series takes 6 % of each back. The longer step
 was taken without a switch: its error is 4 to 50 times smaller under Lie, 90
