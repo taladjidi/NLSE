@@ -11,6 +11,16 @@
 
 ### Changed
 
+- **A lossy coupled run converges at its splitting's order.** `CNLSE`,
+  `CNLSE_1d` and `DDGPE` solve their real-space step instead of freezing both
+  intensities through it, which made Strang and Yoshida first order: 64 steps
+  over 1 cm at alpha = 20 and 7 1/m go from 4.1e-3 to 1.0e-5 under Strang and
+  from 2.7e-2 to 2.2e-8 under Yoshida. **Results of lossy coupled runs change**,
+  towards the exact ones ([Loss and the order of a
+  splitting](docs/numerical_methods.md#loss-and-the-order-of-a-splitting)).
+  libnlse_cpu ABI 23.
+- **A coupled Strang run without a callback, a Rabi coupling or a complex
+  potential merges its touching half steps**, as the scalar solvers do: same results to round-off. @@K2@@
 - **`NLSE_radial` on MLX steps in libnlse_metal** where that is faster (2048
   nodes, one row: 0.120 to 0.070 ms a Lie step, M3 Max). libnlse_metal ABI 22.
 - **CUPY and OpenCL choose their steps with one tuner**: CUPY now races the
