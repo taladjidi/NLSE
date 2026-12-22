@@ -4570,6 +4570,29 @@ lengths keep the slopes through FFTW.
 
 @@TABLE2@@
 
+**The slope takes one vector at a time** (2026-12-22). The nonlinear step's
+kernels take two vectors together; the slope, written the same way, lost to 6.0.1's
+kernel wherever it ran on one thread. Nanoseconds a point, no potential, 65536 points
+(the largest call that stays on one thread), median:
+
+| machine, width | 6.0.1 | two vectors | one vector |
+|---|---|---|---|
+| Ryzen 3 4100 (avx2), complex64 | 0.789 | 1.666 | 0.788 |
+| Ryzen 3 4100 (avx2), complex128 | 1.505 | 3.328 | 1.506 |
+| M3 Max, complex64 | 0.363 | 0.404 | 0.362 |
+| M3 Max, complex128 | 0.656 | 0.738 | 0.657 |
+
+At 1 M points, on every thread, the three are level on the Ryzen (0.84, 0.85 and
+0.82 ns), and so is the whole mixed-domain RK4 step at 1024² (11.36 ms either way).
+Why two vectors cost the Ryzen twice the time in the slope and not in the step was
+not looked into.
+
+**Two trees are compared on one FFTW wisdom** (2026-12-22). 256 lines of 4096 on the
+M3 Max read 0.90 times 6.0.1's speed non-local and 0.92 with RK4: each tree had
+planned the transform for itself, and `FFTW_MEASURE` had kept another plan. With the
+one wisdom file both take 3.6 ms a step non-local and 8.8 with RK4, with the other
+4.1 and 9.5.
+
 Not done: low-storage forms of classic RK4 with three registers (Blum's) save
 one field of traffic in some stages and add a combination to each; and an
 out-of-place FFTW plan for the runs left on the host path, whose copy stays.

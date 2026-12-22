@@ -96,8 +96,11 @@ Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11
   step held in the mixed domain"). A run holds one more field, freed at its end.
 - **RK4 on the CPU runs whole in the native library on the same grids**, 232
   bytes a point instead of 624 and no copy a slope, where each parameter has one
-  value a field. @@C2@@ (`docs/optimization-log.md`,
-  "RK4 in the mixed domain on the CPU"). Such a run holds four more fields.
+  value a field. A step takes 11.4, 53.7 and 270 ms at 1024², 2048² and 4096²
+  where 6.0.1 takes 39.5, 170 and 814 (Ryzen 3 4100), and 2.5 and 12.2 ms at
+  1024² and 2048² where it takes 6.2 and 32.5 (M3 Max), all `complex64`
+  (`docs/optimization-log.md`, "RK4 in the mixed domain on the CPU"). Such a run
+  holds four more fields.
 - **A run on a grid takes one pass an axis on CUPY and OpenCL**, n + 1 for n
   steps, where that is faster: 0.265 to 0.169, 1.17 to 0.74 and 6.17 to 3.55 ms
   a step at 1024², 2048² and 4096² (CUPY, RTX 3050, `complex64`), 0.249 to 0.164,

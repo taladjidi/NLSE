@@ -26,9 +26,9 @@ constexpr std::size_t RESERVOIR_BLOCK = 64;
 // (M3 Max, 8 to 12) and avx2 (Ryzen 4100, 2 or 8) at 2048^2.
 constexpr std::size_t CHI_VECTORS = 8;
 
-// What the nonlinear step and slope take together: two vectors cost 1.34 to
-// 3.5 ns a point where one costs 1.65 to 4.1 (complex64, Ryzen 4100); four lose
-// up to 2x on an M3 Max.
+// What the nonlinear step takes together: two vectors cost 1.34 to 3.5 ns a point
+// where one costs 1.65 to 4.1 (complex64, Ryzen 4100); four lose up to 2x on an
+// M3 Max.
 template <class T>
 using Vecs = Twin<Vector<T>>;
 
@@ -454,6 +454,12 @@ struct Split {
     }
 };
 
+struct Slope;
+
+// What Step takes together: RK4's slope is faster by one vector (run_slope).
+template <class Step, class T>
+using Group = std::conditional_t<std::is_same_v<Step, Slope>, Vector<T>, Vecs<T>>;
+
 // The step on the elements of F from element i.
 template <class F, class Step, Source S, Potential P, class Elements, class T, class C>
 void step_at(const Elements &elements, const Reads<T> &r, std::size_t i, const C &c) {
@@ -472,7 +478,7 @@ void run_with(const Elements &elements, const Reads<T> &r, const C &c, std::size
               std::size_t stop) {
     using F = Vector<T>;
     constexpr std::size_t W = F::lanes;
-    using G = Vecs<T>;
+    using G = Group<Step, T>;
     std::size_t i = start;
     for (; i + G::lanes <= stop; i += G::lanes) {
         step_at<G, Step, S, P>(elements, r, i, c);
@@ -539,11 +545,7 @@ void run_slope(T *k, const T *field, const Reads<T> &r, const C &c, std::size_t 
                std::size_t stop) {
     using F = Vector<T>;
     constexpr std::size_t W = F::lanes;
-    using G = Vecs<T>;
     std::size_t i = start;
-    for (; i + G::lanes <= stop; i += G::lanes) {
-        slope_at<G, S, P>(k, field, r, i, c);
-    }
     for (; i + W <= stop; i += W) {
         slope_at<F, S, P>(k, field, r, i, c);
     }
