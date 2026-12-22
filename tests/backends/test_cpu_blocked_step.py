@@ -2330,6 +2330,22 @@ def test_a_release_leaves_a_step_in_progress_its_buffer():
     assert plan._increment is None
 
 
+def test_a_plan_s_release_frees_its_blocked_step_s_buffer():
+    """``CPUPlan.release`` frees the increment of the plan's blocked step too.
+
+    Catches a step no longer settled (re-tuned since) keeping its buffer.
+    """
+    dtype = np.dtype(np.complex64)
+    plan = CPUBackend().build_fft((NY, NX), (-2, -1), dtype)[0]
+    step = BlockedStep((NY, NX), dtype, ROWS, THREADS)
+    with step.held():
+        pass
+    plan._blocked = step
+    assert step.increment is not None, "no buffer to free"
+    plan.release()
+    assert step.increment is None
+
+
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
 def test_the_increment_is_mapped_by_the_first_step(dtype):
     """A fresh step holds no increment; a complex64 one holds it once it steps.

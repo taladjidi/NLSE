@@ -114,12 +114,16 @@ class CPUPlan:
             yield increment
 
     def release(self) -> None:
-        """Free the plan's increment until the next step, unless one is on it now."""
+        """Free the increments of the plan and of its blocked step, unless in use."""
         if self._stepping.acquire(blocking=False):
             try:
                 self._increment = None
             finally:
                 self._stepping.release()
+        # Kept by the plan when a re-tuning settles on another step. Outside the
+        # plan's lock, so that the two never nest.
+        if self._blocked is not None:
+            self._blocked.release()
 
     def _planned(self, forward: bool) -> cpu_fft.NativeTransform:
         """Plan one direction once, from the wisdom on disk where it has it."""
