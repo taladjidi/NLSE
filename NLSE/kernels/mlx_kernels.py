@@ -26,7 +26,7 @@ from .batching import (
 from .chi import check_chi_arguments, check_noise_arguments, chi_potential
 from .templating import rabi_slope as rabi_slope
 
-# nlse_rotate and nlse_pair_loss, the Metal kernels' helpers (native/metal's too).
+# nlse_rotate and its parts, the Metal kernels' helpers (native/metal's too).
 ROTATION_HEADER = Path(__file__).parent / "mlx_source" / "rotation.metal"
 # Threads per threadgroup of the rotation kernel: the lossy kernel's width.
 ROTATION_THREADGROUP = (256, 1, 1)
@@ -170,16 +170,57 @@ def _stepped(A, dz, phase_rate, loss_rate=None, V=None):
     return turned if loss_rate is None else mx.exp(-dz * loss_rate) * turned
 
 
+# loss_series.h's formulas in MLX operations, term by term.
+def _loss_saturation(sat, u):
+    """Return a field's saturation averaged over a lossy step: sat at u = 0."""
+    w = sat * u
+    cubic = sat * (-sat * 5 / 8 + 5 / 6) - 1 / 4
+    square = sat * (1 / 2) - 1 / 3
+    return sat * (sat * w) * (w * (w * cubic + square) - 1 / 2) + sat
+
+
+def _loss_root(z):
+    """Return ``sqrt(1 - z) - 1`` up to ``z^5``."""
+    series = z * (-7 / 256) - 5 / 128
+    series = z * series - 1 / 16
+    series = z * series - 1 / 8
+    return z * (z * series - 1 / 2)
+
+
+def _mean_decay(v):
+    """Return ``(1 - exp(-v)) / v`` up to ``v^3``."""
+    series = v * (-1 / 24) + 1 / 6
+    return v * (v * series - 1 / 2) + 1
+
+
+def _half_decay(v):
+    """Return ``exp(-v / 2) - 1`` up to ``v^4``."""
+    series = v * (v * (1 / 384) - 1 / 48) + 1 / 8
+    return v * (v * series - 1 / 2)
+
+
+def _pair_saturation(sat, x1, x2, u1, u2):
+    """Return the saturation two fields share, averaged over the step."""
+    y1, y2 = x1 * u1, x2 * u2
+    z1, z2 = y1 * u1, y2 * u2
+    t = sat * sat
+    h1 = (y1 + y2) * (1 / 2)
+    h2 = sat * (z1 + z2) * (1 / 6)
+    h3 = (z1 * u1 + z2 * u2) * (1 / 24)
+    a = t * h1
+    lead = a * (a * 5 + 2) + (-t * h2 * 5 + 1)
+    return sat * t * (h1 * lead + (t * h3 - h2)) + sat
+
+
 def _nl_step(A, A_sq, dz, alpha, g, Isat, V=None):
     """Return the field after a real-space step.
 
     Every scalar real-space step in this file goes through here. With
     ``u = 2*alpha*dz`` and ``x = P*u`` the step rotates by ``g*|A|^2*P*dz``
-    and multiplies the amplitude by ``sqrt(1 - x)``, ``P`` being the solved
-    lossy step of ``loss_factor`` in native/cpu/kernels_math.h. ``sqrt(1 - x)``
-    rounds with a bias near 1, so the rotated field ``r`` gets ``r * d`` added,
-    ``d = -x / (1 + sqrt(1 - x))`` small: the one rounding near ``|A|`` is the
-    final unbiased add.
+    and multiplies the amplitude by ``sqrt(1 - x)``, ``P`` being
+    ``_loss_saturation``. ``sqrt(1 - x)`` rounds with a bias near 1, so the
+    rotated field ``r`` gets ``r * d`` added, ``d = _loss_root(x)`` small: the
+    one rounding near ``|A|`` is the final unbiased add.
 
     Branch-free *per element*, since ``alpha`` may carry a batch axis and
     a branch on a device value would mean a synchronization. A lossless
@@ -201,16 +242,12 @@ def _nl_step(A, A_sq, dz, alpha, g, Isat, V=None):
     """
     sat = 1 / (1 + A_sq / Isat)
     u = 2 * alpha * dz
-    P_solved = sat
-    for _ in range(3):
-        Pu = P_solved * u
-        P_solved = sat * (1 - Pu * P_solved * (0.5 + Pu / 3 + Pu * Pu / 4))
-    # Above _LOSS_SOLVED_LIMIT the iteration is out of its range and the step
+    P_solved = _loss_saturation(sat, u)
+    # Above _LOSS_SOLVED_LIMIT the series is out of its range and the step
     # is frozen instead. Chosen per element, since alpha may carry a batch axis.
     solved = mx.abs(u) <= _LOSS_SOLVED_LIMIT
     P = mx.where(solved, P_solved, sat)
-    x = P_solved * u
-    d = -x / (1 + mx.sqrt(mx.maximum(1 - x, 0)))
+    d = _loss_root(P_solved * u)
     r = _stepped(A, dz, g * A_sq * P, V=V)
     frozen_decay = mx.exp(-alpha * sat * dz)
     return mx.where(solved, r + r * d, frozen_decay * r)
@@ -221,7 +258,7 @@ def _nl_step_lossless(A, A_sq, dz, g, Isat, V=None):
 
     A pure rotation preserves ``|A|^2``, so freezing it is exact and there is
     nothing to solve. This is what ``_nl_step`` reduces to at ``u = 0``,
-    term by term: the iteration returns ``sat`` and the decay is exactly 1.
+    term by term: the series returns ``sat`` and the decay is exactly 1.
 
     Args:
         A (mx.array): The field entering the step.
@@ -238,9 +275,8 @@ def _nl_step_lossless(A, A_sq, dz, g, Isat, V=None):
     return _stepped(A, dz, g * A_sq * sat, V=V)
 
 
-# The solved step as one Metal kernel: mx.compile does not fuse the iteration,
-# so as MLX ops every pass goes to memory. At 512x512: 66.8 us as ops, 25.1 us
-# here, 19.2 us for the frozen step (docs/optimization-log.md).
+# The solved step as one Metal kernel: mx.compile does not fuse the loss's
+# arithmetic, so as MLX ops it goes to memory (docs/optimization-log.md).
 _LOSSY_BODY = """
     uint i = thread_position_in_grid.x;
     float ar = A[i].real;
@@ -249,23 +285,25 @@ _LOSSY_BODY = """
     float sat = 1.0f / (1.0f + A_sq / Isat);
     float u = 2.0f * alpha * dz;
 
-    // The fixed point of loss_factor in native/cpu/kernels_math.h, three passes, in
-    // Horner form. The caller has already checked |u| is inside its range.
-    float P = sat;
-    for (int k = 0; k < 3; ++k) {
-        float Pu = P * u;
-        P = sat * (1.0f - Pu * P * (0.5f + Pu * (1.0f / 3.0f + Pu * 0.25f)));
-    }
+    // The caller has already checked |u| is inside the series' range.
+    float P = nlse_loss_saturation(sat, u);
     // sqrt(1 - x) rounds with a bias near 1: add d = sqrt(1 - x) - 1 to the
     // rotated field instead, d small and the one rounding near |A| the last add.
-    float x = P * u;
-    float d = -x / (1.0f + sqrt(fmax(1.0f - x, 0.0f)));
+    float d = nlse_loss_root(P * u);
     float2 r = nlse_rotate(float2(ar, ai), dz * (g * A_sq * P%s));
     out[i].real = fma(r.x, d, r.x);
     out[i].imag = fma(r.y, d, r.y);
 """
 
 _LOSSY_KERNELS: dict[bool, object] = {}
+
+
+def _lossy_header():
+    """Return the lossy kernels' header: rotation.metal, then loss_series.h."""
+    loss = templating.loss_source("Metal")
+    return ROTATION_HEADER.read_text() + templating.fill_types(
+        loss, np.complex64, "Metal"
+    )
 
 
 def _lossy_kernel(has_V):
@@ -283,7 +321,7 @@ def _lossy_kernel(has_V):
             input_names=["A", "dz", "alpha", "g", "Isat"] + (["V"] if has_V else []),
             output_names=["out"],
             source=_LOSSY_BODY % (" + V[i]" if has_V else ""),
-            header=ROTATION_HEADER.read_text(),
+            header=_lossy_header(),
         )
     return _LOSSY_KERNELS[has_V]
 
@@ -315,7 +353,7 @@ def _apply_lossy(A, dz, alpha, g, Isat, V=None):
     )[0]
 
 
-# A coupled pair's solved step, nlse_pair_loss, as one Metal kernel for the reason
+# A coupled pair's solved step as one Metal kernel for the reason
 # above: a thread per point x of pair gid.y, whose components are 2 grids of A.
 _PAIR_LOSSY_BODY = """
     uint i = thread_position_in_grid.y * threads_per_grid.x + thread_position_in_grid.x;
@@ -329,14 +367,16 @@ _PAIR_LOSSY_BODY = """
     float x2 = sq2 / Isat2;
     float u1 = 2.0f * alpha1 * dz;
     float u2 = 2.0f * alpha2 * dz;
-    // (P, q1, q2). The caller has already checked u1 and u2 are inside its range.
-    float3 loss = nlse_pair_loss(1.0f / (1.0f + x1 + x2), x1, x2, u1, u2);
-    sq1 *= loss.y;
-    sq2 *= loss.z;
-    a1 = nlse_rotate(a1, dz * ((g11 * sq1 + g12 * sq2) * loss.x%s));
-    a2 = nlse_rotate(a2, dz * ((g22 * sq2 + g21 * sq1) * loss.x%s));
-    a1 = nlse_lose(a1, loss.x * u1 * loss.y);
-    a2 = nlse_lose(a2, loss.x * u2 * loss.z);
+    // The caller has already checked u1 and u2 are inside the series' range.
+    float P = nlse_pair_saturation(1.0f / (1.0f + x1 + x2), x1, x2, u1, u2);
+    float v1 = P * u1;
+    float v2 = P * u2;
+    sq1 *= nlse_mean_decay(v1);
+    sq2 *= nlse_mean_decay(v2);
+    a1 = nlse_rotate(a1, dz * ((g11 * sq1 + g12 * sq2) * P%s));
+    a2 = nlse_rotate(a2, dz * ((g22 * sq2 + g21 * sq1) * P%s));
+    a1 = fma(a1, float2(nlse_half_decay(v1)), a1);
+    a2 = fma(a2, float2(nlse_half_decay(v2)), a2);
     out[i1] = complex64_t(a1.x, a1.y);
     out[i2] = complex64_t(a2.x, a2.y);
 """
@@ -353,7 +393,7 @@ def _pair_lossy_kernel(has_V):
         input_names=["A", "dz", *_PAIR_MEDIUM, *potentials],
         output_names=["out"],
         source=_PAIR_LOSSY_BODY % ((" + V1[i]", " + V2[i]") if has_V else ("", "")),
-        header=ROTATION_HEADER.read_text(),
+        header=_lossy_header(),
     )
 
 
@@ -629,12 +669,7 @@ def _nl_prop_without_V_lossless_pure(A, A_sq, dz, g, Isat):
     return _nl_step_lossless(A, A_sq, dz, g, Isat)
 
 
-def _mean_decay(v):
-    """Return ``(1 - exp(-v)) / v`` to ``v^3`` (rotation.metal's nlse_mean_decay)."""
-    return 1 - 0.5 * v * (1 - v / 3 * (1 - 0.25 * v))
-
-
-def _pair_loss(sq1, sq2, dz, alpha1, alpha2, Isat1, Isat2):
+def _coupled_loss(sq1, sq2, dz, alpha1, alpha2, Isat1, Isat2):
     """Return a coupled step's loss, solved per element or frozen (``_nl_step``).
 
     Args:
@@ -647,38 +682,30 @@ def _pair_loss(sq1, sq2, dz, alpha1, alpha2, Isat1, Isat2):
         Isat2 (mx.array): The second's.
 
     Returns:
-        tuple of mx.array: ``solved``; the saturation the step sees; each
-            intensity's mean decay over the step.
+        tuple of mx.array: ``solved``; the saturation ``P`` the step sees; each
+            component's ``v = 2*alpha*dz*P``.
     """
     x1, x2 = sq1 / Isat1, sq2 / Isat2
     sat = 1 / (1 + x1 + x2)
     u1, u2 = 2 * alpha1 * dz, 2 * alpha2 * dz
-    # nlse_pair_loss of mlx_source/rotation.metal
-    lost = x1 * u1 + x2 * u2
-    P = sat * (1 + 0.5 * sat * sat * lost)
-    spent = 1 + x1 * _mean_decay(P * u1) + x2 * _mean_decay(P * u2)
-    P = P - (P * spent - 1) * sat * (1 + sat * P * lost)
     within = mx.maximum(mx.abs(u1), mx.abs(u2)) <= _LOSS_SOLVED_LIMIT
     solved = within & ((u1 != 0) | (u2 != 0))
-    return (
-        solved,
-        mx.where(solved, P, sat),
-        mx.where(solved, _mean_decay(P * u1), 1),
-        mx.where(solved, _mean_decay(P * u2), 1),
-    )
+    P = mx.where(solved, _pair_saturation(sat, x1, x2, u1, u2), sat)
+    return solved, P, P * u1, P * u2
 
 
-def _lose(turned, solved, dz, alpha, P, q):
-    """Return a turned component after its loss, as ``_nl_step`` ends."""
-    x = 2 * alpha * dz * P * q
-    d = -x / (1 + mx.sqrt(mx.maximum(1 - x, 0)))
-    return mx.where(solved, turned + turned * d, mx.exp(-alpha * P * dz) * turned)
+def _decayed(turned, solved, v):
+    """Return a turned component after its loss ``v``, as ``_nl_step`` ends."""
+    d = _half_decay(v)
+    return mx.where(solved, turned + turned * d, mx.exp(-v / 2) * turned)
 
 
 def _nl_prop_c_pure(A1, A_sq_1, A_sq_2, dz, alpha, g11, g12, Isat1, Isat2, alpha2, *V):
-    solved, P, q1, q2 = _pair_loss(A_sq_1, A_sq_2, dz, alpha, alpha2, Isat1, Isat2)
-    turned = _stepped(A1, dz, (g11 * A_sq_1 * q1 + g12 * A_sq_2 * q2) * P, None, *V)
-    return _lose(turned, solved, dz, alpha, P, q1)
+    solved, P, v1, v2 = _coupled_loss(A_sq_1, A_sq_2, dz, alpha, alpha2, Isat1, Isat2)
+    sq1 = A_sq_1 * mx.where(solved, _mean_decay(v1), 1)
+    sq2 = A_sq_2 * mx.where(solved, _mean_decay(v2), 1)
+    turned = _stepped(A1, dz, (g11 * sq1 + g12 * sq2) * P, None, *V)
+    return _decayed(turned, solved, v1)
 
 
 def _nl_prop_c_lossless_pure(A1, A_sq_1, A_sq_2, dz, alpha, g11, g12, Isat1, Isat2, *V):
@@ -1957,12 +1984,13 @@ def _coupled_nonlinear(axes, mode, A, dz, medium, potentials):
         A1 = _stepped(A1, dz, (g11 * sq1 + g12 * sq2) * sat, alpha1 * sat, V1)
         A2 = _stepped(A2, dz, (g22 * sq2 + g21 * sq1) * sat, alpha2 * sat, V2)
     else:
-        solved, P, q1, q2 = _pair_loss(sq1, sq2, dz, alpha1, alpha2, Isat1, Isat2)
-        sq1, sq2 = sq1 * q1, sq2 * q2
+        solved, P, v1, v2 = _coupled_loss(sq1, sq2, dz, alpha1, alpha2, Isat1, Isat2)
+        sq1 = sq1 * mx.where(solved, _mean_decay(v1), 1)
+        sq2 = sq2 * mx.where(solved, _mean_decay(v2), 1)
         A1 = _stepped(A1, dz, (g11 * sq1 + g12 * sq2) * P, None, V1)
         A2 = _stepped(A2, dz, (g22 * sq2 + g21 * sq1) * P, None, V2)
-        A1 = _lose(A1, solved, dz, alpha1, P, q1)
-        A2 = _lose(A2, solved, dz, alpha2, P, q2)
+        A1 = _decayed(A1, solved, v1)
+        A2 = _decayed(A2, solved, v2)
     return _pair(A1, A2, axes)
 
 

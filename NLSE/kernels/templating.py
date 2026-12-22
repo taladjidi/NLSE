@@ -30,6 +30,7 @@ MOMENTS_SOURCE = Path(__file__).parent / "shared_source" / "intensity_moments.h"
 CHI_SOURCE = Path(__file__).parent / "shared_source" / "chi_medium.h"
 RADIAL_SOURCE = Path(__file__).parent / "shared_source" / "radial_product.h"
 FUSED_AXIS_SOURCE = Path(__file__).parent / "shared_source" / "fused_axis.h"
+LOSS_SOURCE = Path(__file__).parent / "shared_source" / "loss_series.h"
 
 # How fft_callbacks.cu opens a callback. cuFFT calls a __device__ function,
 # so this is what expand_v_blocks renames in each callback twin.
@@ -873,6 +874,22 @@ def mode_defines() -> str:
         f"#define {prefix}_{mode.name} {int(mode)}\n"
         for prefix, modes in SOURCE_MODES.items()
         for mode in modes
+    )
+
+
+def loss_source(dialect: str) -> str:
+    """Return loss_series.h behind its dialect's ``DEVICE``.
+
+    Args:
+        dialect (str): ``"OpenCL"``, ``"CUDA"`` or ``"Metal"``.
+
+    Returns:
+        str: The source, placeholders unfilled.
+
+    """
+    return (
+        f"#define DEVICE {MOMENTS_DIALECTS[dialect]['DEVICE']}\n"
+        + LOSS_SOURCE.read_text()
     )
 
 
