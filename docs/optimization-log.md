@@ -6475,9 +6475,22 @@ full propagator at each of its four stages by VkFFT, where OpenCL and CUPY
 transform one axis a pass and join a stage's last pass to the next one's first.
 
 **Change.** The same scheme on the Metal step's fused columns: 4n + 1 passes for
-n steps between callbacks. It does not win everywhere, so the tuner times both
-at a grid's first local RK4 run and takes the passes where they are 5% faster
-(`metal_tuning.rk4_operator`).
+n steps between callbacks. It does not win everywhere, so at a grid's first
+local RK4 run the tuner times it on each column count and takes the fastest
+where it is 5% faster than the full operator (`metal_tuning.rk4_setting`).
+
+**Its own columns.** The first version ran RK4 on the split step's column count.
+The tuner's timing on each count, ms a step, lone planes (a group of `c` columns
+fits up to 8192 points; bold: the split step's):
+
+| grid | 1 | 2 | 4 | 8 | full operator |
+|---|---|---|---|---|---|
+| 1024² | 1.134 | 1.083 | **0.998** | 1.013 | 0.88–0.91 |
+| 2048² | 5.241 | 4.099 | **4.158** | | 5.41–5.44 |
+| 4096² | 19.52 | **24.36** | | | 28.82–28.84 |
+
+At 4096² the split step's 2 columns cost RK4 25%, and one later race kept the
+full operator there.
 
 **Numbers**, `complex64`, a lossy saturable medium, M3 Max, ms a step: medians of
 8 whole runs (100, 30, 8 and 30 steps), interleaved in one process:

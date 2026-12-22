@@ -124,9 +124,9 @@ VkFFT's version as an integer and the library's ABI, for example
 group of the fused column pass takes, 0 where the fused passes take over 95% of
 VkFFT's time or the grid has none. Entries older than 30 days, of
 another version, or not of that form are measured again.
-RK4's entry of a plane with fused columns has that key followed by ` RK4`, and reads
-`{"operator": "grid" | "axes", "timestamp": ISO 8601}`: `axes` where passes of one
-axis take at most 95% of the full operator's time.
+RK4's entry of a plane has that key followed by ` RK4` and the same form: its
+`fused_columns` are those of its passes of one axis, 0 where they take over 95% of the
+full operator's time.
 A radial line's entry has the key
 `<device> hankel <rows>x<nodes> local|non-local MLX <version> libnlse_metal ABI <n>`
 and reads `{"product": "mlx" | "native", "timestamp": ISO 8601}`.
