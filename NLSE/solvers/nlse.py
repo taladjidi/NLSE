@@ -2733,7 +2733,8 @@ class NLSE(Propagator, StepSize):
         the device and put back afterwards, on the way out of a failed run as
         well as a finished one. Left there, they break the next run rather than
         the one that failed: from_numpy is handed a device array. The run's
-        step constants are cleared on the way out as well.
+        step constants are cleared on the way out as well. The backend's
+        ``run_lock`` is held throughout.
 
         Args:
             field_dtype (np.dtype):
@@ -2742,12 +2743,13 @@ class NLSE(Propagator, StepSize):
         Yields:
             None:
         """
-        self._send_arrays_to_gpu(field_dtype)
-        try:
-            yield
-        finally:
-            self._retrieve_arrays_from_gpu()
-            self._forget_run_state()
+        with self._backend.run_lock:
+            self._send_arrays_to_gpu(field_dtype)
+            try:
+                yield
+            finally:
+                self._retrieve_arrays_from_gpu()
+                self._forget_run_state()
 
     def _send_arrays_to_gpu(self, field_dtype: np.dtype = np.complex64) -> None:
         """Send arrays to device using backend.

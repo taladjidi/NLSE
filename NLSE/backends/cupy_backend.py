@@ -3,6 +3,7 @@
 import contextlib
 import functools
 import math
+import threading
 import time
 from collections.abc import Callable
 from typing import Any
@@ -493,6 +494,7 @@ class CUPYBackend(Backend):
         super().__init__()
         self._cuda_kernels: Any = None
         self._fused_axis = CuPyFusedAxis(self)
+        self.run_lock = threading.RLock()  # reentrant: a callback may run a solver
 
     @property
     def name(self) -> str:
