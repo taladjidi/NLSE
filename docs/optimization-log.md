@@ -1420,7 +1420,23 @@ linear ones, as `NLSE` does. The solved step makes that exact with a loss: two
 steps of dz/2 are one of dz. `DDGPE` never merges, its drive standing between the
 halves.
 
-**What it costs and saves.** @@K1@@
+**What it costs and saves.** ms a step at 1024², `complex64`, medians of 5
+interleaved rounds; "series" is the step of the entry below, measured against
+the solved one in a second A/B:
+
+| case | M3 Max CPU, solved / frozen | with the series | M3 Max OpenCL | with the series | RTX 3050 CUPY | with the series |
+|---|---|---|---|---|---|---|
+| no loss, Lie | 2.147 / 2.022 = 1.06 | x 0.99 | 0.322 / 0.304 = 1.06 | x 0.96 | 0.591 / 0.571 = 1.04 | x 1.00 |
+| no loss, Strang | 1.962 / 2.517 = 0.78 | x 1.00 | 0.324 / 0.305 = 1.06 | x 0.97 | 0.583 / 0.572 = 1.02 | x 1.00 |
+| loss, Lie | 2.469 / 1.900 = 1.30 | x 0.92 | 0.323 / 0.305 = 1.06 | x 0.97 | 0.601 / 0.572 = 1.05 | x 0.98 |
+| loss, Strang | 2.489 / 2.508 = 0.99 | x 0.93 | 1.00 | x 0.97 | 0.601 / 0.609 = 0.99 | x 0.98 |
+| loss, Rabi, Strang | 4.054 / 2.877 = 1.41 | x 0.95 | 0.378 / 0.324 = 1.17 | x 0.94 | 0.675 / 0.613 = 1.10 | x 0.95 |
+| `DDGPE`, Strang | 6.544 / 6.740 = 0.97 | x 1.00 | 0.305 / 0.259 = 1.18 | x 0.89 | 0.460 / 0.448 = 1.03 | x 0.99 |
+
+At 2048² the CPU's lossy Lie step costs 1.16 times the frozen one, and 1.33
+with a Rabi coupling, before the series takes 6 % of each back. The longer step
+was taken without a switch: its error is 4 to 50 times smaller under Lie, 90
+times or more under Strang and Yoshida (the table above).
 
 **Rejected.** A constant `dphi/dy`, as in the scalar step: it needs one decay
 rate. Solving the complex potential's step too: its decay does not follow the
@@ -1438,6 +1454,22 @@ ns an element, before -> after; one thread, 4096 points in cache, best of 15, M3
 | single field | 2.22 -> 1.50 | 4.99 -> 3.41 | 2.54 -> 1.85 | 5.49 -> 4.27 |
 | (lossless pair) | 1.02 | 2.56 | 1.27 | 3.10 |
 | (lossless single) | 0.96 | 2.36 | 1.30 | 3.32 |
+
+Whole steps, ms before -> after at 1024² / 2048², `complex64`, medians of 5
+interleaved rounds:
+
+| case | M3 Max CPU | M3 Max OpenCL | RTX 3050 CUPY, 1024² |
+|---|---|---|---|
+| `NLSE` Lie, loss | 0.710 -> 0.639 / 2.636 -> 2.385 | 0.113 -> 0.105 / 0.457 -> 0.419 | 0.168 -> 0.152 |
+| `NLSE` Lie, no loss | 0.578 -> 0.580 / 2.113 -> 2.180 (ranges overlap) | 0.113 -> 0.105 / 0.457 -> 0.414 | 0.180 -> 0.152 |
+| `CNLSE` Lie, loss | 2.350 -> 2.169 / 9.659 -> 9.089 | 0.318 -> 0.307 / 1.562 -> 1.501 | 0.589 -> 0.577 |
+| `CNLSE` Strang, loss, Rabi | 3.618 -> 3.452 / 14.84 -> 13.89 | 0.359 -> 0.338 / 1.784 -> 1.664 | 0.650 -> 0.620 |
+| `DDGPE` Strang | 6.310 -> 6.306 / 23.51 -> 23.29 | 0.288 -> 0.257 / 1.224 -> 1.130 | 0.450 -> 0.447 |
+
+On OpenCL and CUDA a step without loss gains as well: the solve was compiled
+into its kernel and kept registers busy. The native Metal step does not move (M3
+Max, the same cases: 0.99 to 1.01 of the time before at 1024², 0.96 to 1.00 at
+2048²). CUPY's times at 2048² spread too far for a figure.
 
 ## Cross-cutting
 
@@ -7065,6 +7097,22 @@ Error after 1000 steps at 1024² against complex128, library / two passes / a
 pass an axis: CUPY 2.34e-6 / 2.10e-6 / 2.42e-6 under Lie, 2.37e-6 / 2.17e-6 /
 2.54e-6 under Strang; OpenCL 5.83e-6 / 5.36e-6 / 6.08e-6 and 5.71e-6 / 5.82e-6 /
 5.69e-6.
+
+**A loss and a saturation the medium lacks are compiled out too — deployed.**
+`HAS_LOSS_` and `HAS_SAT_` work as `HAS_V_` does (`medium_terms` in
+`kernels/fused_axis.py`). A run whose `alpha` is 0 took the loss's branch point
+by point, and one whose `Isat` is infinite a division. Lie, no potential,
+`complex64`, medians of 7 interleaved rounds, ms a step, built with both terms /
+without the loss / without both:
+
+| | 1024² | 2048² | 4096² |
+|---|---|---|---|
+| OpenCL, M3 Max, one field, a pass an axis | 0.108 / 0.102 / 0.096 | 0.423 / 0.402 / 0.376 | 2.304 / 2.175 / 2.023 |
+| OpenCL, M3 Max, a pair, two passes | 0.306 / 0.293 / 0.277 | 1.501 / 1.452 / 1.396 | no such pass fits |
+@@LS3BOX@@
+
+A batch builds a term if one member has it. Maps held on the device always have
+both: reading them would cost a round trip. The tuner times the full build.
 
 ### Many steps of a line in one launch (2026-12-22)
 

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11
+(10 in 6.0.1), `cuda_tuning.json` version 7 (3), `metal_tuning.json` version 6
+(5), `cl_tuning.json` version 7, new; `libnlse_cpu` ABI 25 (19) and
+`libnlse_metal` ABI 24 (20). Each grid is measured once more, at its first run.
+
 ### Added
 
 - **A callback may skip steps.** An optional `steps_ahead(simu, z, i, *args)`
@@ -23,11 +28,20 @@
   splitting](docs/numerical_methods.md#loss-and-the-order-of-a-splitting)).
   A subclass of `CNLSE` whose real-space step does not compose (two half steps
   are not one step) sets `_lie_step_is_strang_body = False`, as `DDGPE` does;
-  `CNLSE` no longer sets it. libnlse_cpu ABI 23. libnlse_metal ABI 24.
+  `CNLSE` no longer sets it.
 - **A coupled Strang run without a callback, a Rabi coupling or a complex
-  potential merges its touching half steps**, as the scalar solvers do: same results to round-off. @@K2@@
+  potential merges its touching half steps**, as the scalar solvers do: same
+  results to round-off, 22 and 24 % less a step on the CPU at 1024² and 2048²
+  (M3 Max, `complex64`).
+- **A lossy step takes less time and is nearer the exact one.** Its decay comes
+  from a series, not an iteration, on every backend: at 1024², `complex64`,
+  0.710 to 0.639 ms an `NLSE` step on the CPU and 0.113 to 0.105 on OpenCL (M3
+  Max), 0.168 to 0.152 on CUPY (RTX 3050). The error of one field's decay at the
+  largest step the solvers take falls 40 times; lossy results move by as much
+  ([Solving the lossy real-space
+  step](docs/optimization-log.md#solving-the-lossy-real-space-step)).
 - **`NLSE_radial` on MLX steps in libnlse_metal** where that is faster (2048
-  nodes, one row: 0.120 to 0.070 ms a Lie step, M3 Max). libnlse_metal ABI 22.
+  nodes, one row: 0.120 to 0.070 ms a Lie step, M3 Max).
 - **CUPY and OpenCL choose their steps with one tuner**: CUPY now races the
   fused-axis passes against cuFFT's step on grids and coupled pairs too.
 - **A new step size costs a fraction of what it did.** The propagator is
@@ -35,7 +49,7 @@
   over the whole grid on the host: at 2048², `complex64`, 56.7 to 0.32 ms on
   MLX and 59.5 to 9.2 on the CPU (M3 Max), 166 to 1.04 ms on CUPY and 163 to
   18.9 on OpenCL (RTX 3050). An `adapt_delta_z` run gains it at every change.
-  A new solver takes 21 ms less at 2048². libnlse_cpu ABI 20.
+  A new solver takes 21 ms less at 2048².
 - **A split step on a fine grid may be up to 2.5 times longer.** The stability
   limit comes from its closed form: 2.5 rad a step for the linear phase at the
   grid's shortest wave plus the interaction's at the field's peak, instead of
@@ -64,23 +78,23 @@
   in `cl_tuning.json` (`docs/optimization-log.md`, "Fused-axis passes on
   OpenCL").
 - **The CPU split step of a grid of powers of two moves 32 bytes a point
-  instead of 56.** `libnlse_cpu` (ABI 21) holds the field transformed along x
+  instead of 56.** `libnlse_cpu` holds the field transformed along x
   between the steps of a run and transforms it with its own kernels; FFTW and
   the three blocked passes keep the other lengths. @@C1@@
   (`docs/optimization-log.md`, "The CPU split step held in the mixed domain").
-  A run holds one more field, freed at its end. `cpu_blocking.json` moves to
-  version 11: each grid is measured once more.
+  A run holds one more field, freed at its end.
 - **RK4 on the CPU runs whole in the native library on the same grids**, 232
   bytes a point instead of 624 and no copy a slope, where each parameter has one
-  value a field (`libnlse_cpu` ABI 22). @@C2@@ (`docs/optimization-log.md`,
+  value a field. @@C2@@ (`docs/optimization-log.md`,
   "RK4 in the mixed domain on the CPU"). Such a run holds four more fields.
 - **A run on a grid takes one pass an axis on CUPY and OpenCL**, n + 1 for n
   steps, where that is faster: 0.265 to 0.169, 1.17 to 0.74 and 6.17 to 3.55 ms
   a step at 1024², 2048² and 4096² (CUPY, RTX 3050, `complex64`), 0.249 to 0.164,
   1.07 to 0.71 and 5.70 to 3.83 on OpenCL. Non-local and RK4 runs step so too.
-  Passes without a potential are built without the test for one. Both tuning
-  files move to version 7: each grid is measured again once
-  (`docs/optimization-log.md`, "A pass an axis, and no potential to test for").
+  Passes are built without the tests for a potential, a loss or a saturation the
+  medium lacks: a lossless step with no saturation takes 11 to 12 % less
+  (OpenCL, M3 Max) (`docs/optimization-log.md`, "A pass an axis, and no
+  potential to test for").
 - **OpenCL steps a batch in one launch a kernel, not one a member**, where its
   members share the parameters and the grids.
 - **The propagator's grid is built only when something reads it**: three step
@@ -98,7 +112,7 @@
   and 295 to 262 for 512 of 4096; one line of 4096 gains nothing (CUPY, RTX
   3050); pairs are not timed. The field is the same bit for bit.
 - **`NLSE_1d` and `CNLSE_1d` on the CPU take each line through a whole run on one
-  thread**, on a power of two points from 64, split step (`libnlse_cpu` ABI 24).
+  thread**, on a power of two points from 64, split step.
   Fewer lines than threads are raced against the usual step, once, at their first
   run. @@Y1@@ (`docs/optimization-log.md`, "A line stays in its core").
 - **The phase-front page's scan runs its points side by side on Metal**
@@ -152,8 +166,8 @@
   callback that does not read the field, 20000 steps at 256² peaked 811 MiB
   above the warm-up; the field's evaluation now starts every 16 runs (88 MiB).
 - **`NonlocalChi` no longer takes an unsolved slab for a converged one where
-  the beam is absorbed.** `uv.lock` pins alkalichi `ff84cfc` (three commits
-  past `4bae9fd`, `8e939f0` before that): on a slab whose drive is tiny
+  the beam is absorbed.** `uv.lock` pins alkalichi `64051531` (`8e939f0` in
+  6.0.1): on a slab whose drive is tiny
   (down to 1e-19 in a dark march) the float32 residual of its Metal plane
   and CUDA solves underflowed to 0 and was accepted, returning the thermal
   populations' chi. A table at a new shape also compiles 2 kernels instead
