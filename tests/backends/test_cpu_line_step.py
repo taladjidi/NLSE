@@ -1,17 +1,20 @@
 """The CPU split step on lines, a line to a thread: its runs and its segment."""
 
+from functools import partial
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 from helpers import WAIST, WINDOW, Ahead, make
 from NLSE import CNLSE_1d, Method, NLSE_1d, Splitting
+from NLSE.backends import cpu_tuning
 from NLSE.backends.backend import NONLINEAR_SHARES
 from NLSE.backends.cpu import CPUBackend, SpectralStepper
 from NLSE.kernels import cpu_line
 from NLSE.kernels.cpu_line import LineStep
 
 from .test_cpu_spectral_step import (
+    DUELS,
     DZ,
     EPS_BOUND,
     FROZEN,
@@ -47,6 +50,7 @@ NORM_ATOL = 2e-5
 OMEGA = 300.0  # rad/m, of the pairs that turn: 0.4 rad over a run
 NOT_HELD = 96  # points, no power of two
 NL_LENGTH = WINDOW / 20  # m
+STRONG_ALPHA = 4000.0  # 1/m: 0.4 a step, past LOSS_SOLVED_LIMIT (kernels_math.h)
 TOO_LARGE = 2**63  # points whose bytes wrap a size_t
 
 
@@ -244,8 +248,9 @@ class CountingStepper(SpectralStepper):
 
 @pytest.fixture
 def counting(monkeypatch):
-    """Note every run of a native stepper."""
+    """Note every run of a native stepper, every line on the line step, unraced."""
     monkeypatch.setattr("NLSE.backends.cpu.SpectralStepper", CountingStepper)
+    monkeypatch.setattr(cpu_tuning, "line_threads", lambda *lines: SHARES)
     CountingStepper.runs.clear()
 
 
@@ -272,6 +277,10 @@ def line_solver(case):
             simu.alpha = simu.alpha2 = 0
         elif "one of no loss" in case:
             simu.alpha2 = 0
+        elif "strong loss" in case:
+            simu.alpha = STRONG_ALPHA
+        elif "unsaturated" in case:
+            simu.I_sat = simu.I_sat2 = np.inf
         if "batch" in case:
             scales = np.array([1.0, 0.5, 2.0])[:, None, None]
             simu.n2, simu.n12 = scales * simu.n2, scales[::-1] * simu.n12
@@ -314,6 +323,8 @@ PAIRS = [
     "pair",
     "pair, lossless",
     "pair, one of no loss",
+    "pair, strong loss",
+    "pair, unsaturated",
     "pair, turning",
     "pair, lossless, turning",
     "pair, turning, potential",
@@ -332,7 +343,8 @@ def test_the_solver_steps_lines_to_its_own_steps_result(
     """Every step in the stepper's runs.
 
     Catches a merged run's bracket left out, a component stepped on the other's
-    constants or intensity, and a rotation left out, taken twice or out of place.
+    constants, intensity or loss, a loss frozen where the kernels solve it, and a
+    rotation left out, taken twice or out of place.
     """
     expected = on_the_host(monkeypatch, solve, case, dtype, splitting)
     assert not CountingStepper.runs, "stepped natively all the same"
@@ -435,3 +447,105 @@ def test_a_line_without_memory_for_its_scratch_is_the_solver_s(counting, monkeyp
     monkeypatch.setattr(cpu_line, "_LIB", library)
     assert np.array_equal(solve("lossy", np.complex64), expected)
     assert not CountingStepper.runs
+
+
+# ── Its race ─────────────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def racing(monkeypatch):
+    """The tuner on, on a pool of SHARES threads, every native run noted."""
+    monkeypatch.setenv("NLSE_CPU_BLOCKING", "1")
+    monkeypatch.setenv("NLSE_QUIET", "1")
+    monkeypatch.setattr(cpu_tuning, "available_threads", lambda: SHARES)
+    monkeypatch.setattr("NLSE.backends.cpu.SpectralStepper", CountingStepper)
+    CountingStepper.runs.clear()
+
+
+def scripted_time(seconds, run, arguments):
+    """Stand in for ``_time_per_step``: 1 s unblocked, ``seconds`` a line step."""
+    return 1.0 if run is cpu_tuning._unblocked_steps else seconds
+
+
+@pytest.mark.parametrize("case", ["lossy", "pair"])
+@pytest.mark.parametrize("seconds,chosen", DUELS)
+def test_fewer_lines_than_threads_run_as_their_race_says(
+    racing, monkeypatch, case, seconds, chosen
+):
+    """By MARGIN over the solver's own steps, cached and read back.
+
+    Catches lines taken without a race, the comparison turned round, and an entry
+    the next process refuses, which would race at every run.
+    """
+    timing = partial(scripted_time, seconds)
+    monkeypatch.setattr(cpu_tuning, "_time_per_step", timing)
+    solve(case, np.complex64)
+    assert bool(CountingStepper.runs) is chosen
+    CountingStepper.runs.clear()
+    cpu_tuning._forget_settled()  # as a new process
+    monkeypatch.setattr(cpu_tuning, "_measure", None)  # a race would raise
+    solve(case, np.complex64)
+    assert bool(CountingStepper.runs) is chosen
+
+
+def test_a_race_is_kept_by_points_members_and_components(racing, monkeypatch):
+    """Catches one batch's answer given to another, or to a 2D grid."""
+    raced = []
+
+    def noted(backend, shape, dtype, threads):
+        raced.append(shape)
+        return cpu_tuning._entry(None, 1.0, None, 1, 0.0)
+
+    monkeypatch.setattr(cpu_tuning, "_measure", noted)
+    dtype = np.dtype(np.complex64)
+    lines = [(1, 1, N), (2, 1, N), (1, 2, N), (1, 1, 2 * N)]
+    for shape in lines + lines:
+        assert cpu_tuning.line_threads(CPUBackend(), shape, dtype) is None
+    assert raced == lines
+    keys = {cpu_tuning._cache_key(s, dtype, SHARES) for s in [*lines, (1, N), (2, N)]}
+    assert len(keys) == len(lines) + 2
+
+
+def test_a_line_a_thread_is_not_raced(racing, monkeypatch):
+    """Each thread has a line of its own: catches a race with one answer."""
+    monkeypatch.setattr(cpu_tuning, "_measure", None)  # a race would raise
+    solve("batch", np.complex64)
+    assert sum(CountingStepper.runs) == SOLVER_STEPS
+
+
+@pytest.mark.parametrize("case", ["lossy", "batch"])
+def test_the_switch_off_keeps_lines_on_the_solver_s_steps(racing, monkeypatch, case):
+    """Neither raced nor taken, however many lines."""
+    monkeypatch.setenv("NLSE_CPU_BLOCKING", "0")
+    monkeypatch.setattr(cpu_tuning, "_measure", None)  # a race would raise
+    solve(case, np.complex64)
+    assert not CountingStepper.runs
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+def test_the_race_times_one_step(dtype):
+    """Both runners give one field: catches a factor out of order or scale."""
+    shape, dtype = (1, 1, N), np.dtype(dtype)
+    backend = CPUBackend()
+    field, factors, propagator = cpu_tuning._line_problem(shape, dtype)
+    other = field.copy()
+    plans = cpu_tuning._fft_plans(backend, shape, dtype, 1, None)
+    cpu_tuning._unblocked_steps(backend, plans, other, propagator, 1 + STEPS)
+    # Its first step is the one _line_candidate takes to touch the scratch.
+    run, arguments = cpu_tuning._line_candidate(
+        (field, factors), shape, dtype, SHARES, None
+    )
+    run(*arguments, STEPS)
+    assert np.abs(field - other).max() <= SOLVER_BOUND[dtype.type] * STEPS
+
+
+@pytest.mark.parametrize("components", [1, 2])
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+def test_a_real_race_is_a_usable_entry(racing, dtype, components):
+    """Timed for real. Catches a race that fails on a real step."""
+    shape = (SHARES - 1, components, N)
+    entry = cpu_tuning._measure(CPUBackend(), shape, np.dtype(dtype), SHARES)
+    # Whether the control held is the machine's load, not the race's doing.
+    assert cpu_tuning._usable({**entry, "control_drift": 0.0}, shape, SHARES)
+    wins = entry["blocked_ms"] * (1 + cpu_tuning.MARGIN) < entry["unblocked_ms"]
+    assert entry["threads"] == (SHARES - 1 if wins else None)

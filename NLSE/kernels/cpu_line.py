@@ -70,7 +70,7 @@ class LineStep:
             one another with ``(alpha, g, Isat, g12, Isat2, omega)``: g12 and Isat2
             the other line's, omega ``rabi_coupling``'s. Their V are both of one
             dtype, or both None.
-        threads (int): Pool threads a run takes at most.
+        threads (int): Pool threads a run takes at most; it takes one a member.
         components (int): Lines stepped together: 1, or 2 for pairs.
 
     Raises:
@@ -108,8 +108,9 @@ class LineStep:
             if len(kinds) > 1:
                 raise ValueError("line step: a pair's potentials are of two kinds")
         self._members = len(lines) // components
+        self.threads = min(threads, self._members)
         self._handle = _LIB.nlse_cpu_line_create(
-            nx, self.dtype.itemsize, components, min(threads, self._members)
+            nx, self.dtype.itemsize, components, self.threads
         )
         if self._handle is None:
             raise MemoryError(f"line step: no plan of {nx} points")

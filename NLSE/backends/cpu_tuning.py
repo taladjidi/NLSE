@@ -11,6 +11,9 @@ caches (x86-64), nor how many threads the unblocked step's 2D transforms split
 over. On the power-of-two grids a ``SpectralStep`` holds
 (``NLSE/kernels/cpu_spectral.py``) it takes the blocked step's place, and only
 its threads are measured.
+Lines (``NLSE/kernels/cpu_line.py``) are raced where a batch has fewer members than
+the pool has threads: one thread a line against transforms split over all of
+them. A batch of as many takes a line to a thread unmeasured.
 All are measured, the first time a grid runs, and kept in
 ``cpu_blocking.json`` in the cache directory, one entry per processor, grid,
 dtype, size of the core's pool and FFTW build; the 2D transforms' count in an
@@ -48,7 +51,8 @@ from ..kernels.cpu_blocked import (
     BlockedStep,
     increment_buffer,
 )
-from ..kernels.cpu_spectral import Program, SpectralStep, holds
+from ..kernels.cpu_line import LineStep
+from ..kernels.cpu_spectral import MIN_POINTS, Program, SpectralStep, holds
 from ..utils import CACHE_DIR_ENV, get_blocking_cache_path, machine_identity, say
 from . import cpu_fft, cpu_wisdom, tuning_cache
 
@@ -73,6 +77,9 @@ CACHE_VERSION = "11"
 # What the cache's messages call it, and the step its warnings name.
 CACHE_NAME = "CPU blocking"
 LABEL = "CPU"
+
+# Axes of a batch of lines' shape here, (members, components, NX): a grid's has two.
+LINE_RANK = 3
 
 # Bytes of one block, the candidates measured: around the best of the Ryzen
 # 3 4100 (256-512 KiB, its L2; 1 MiB 0.58x at 4096^2 complex64) and of the M3
@@ -100,9 +107,10 @@ CPUINFO_NAME = "model name"
 # (docs/optimization-log.md, "FFTW 3.3.11"); then the fastest cores' count.
 FFT_THREAD_SHARES = ((1, 1), (3, 4))
 
-# Rounds of each candidate, interleaved, and steps per round; the best round
-# counts. From an empty cache, FFTW's planning included, 4096x4096 tunes in
-# 38-65 s on an M3 Max and 148-168 s on a Ryzen 3 4100 (docs/optimization-log.md).
+# Rounds of each candidate, interleaved, and steps per round, more on a short line
+# (_window_steps); the best round counts. From an empty cache, FFTW's planning
+# included, 4096x4096 tunes in 38-65 s on an M3 Max and 148-168 s on a Ryzen 3 4100
+# (docs/optimization-log.md).
 ROUNDS = 3
 STEPS = 4
 
@@ -278,11 +286,21 @@ def processor() -> tuple[str, str, str]:
     return system, machine, re.sub(r"[^A-Za-z0-9.]+", "-", name).strip("-")
 
 
+def _sizes(shape: tuple) -> str:
+    """Return a shape as the keys and messages write it: ``NYxNX``."""
+    return "x".join(map(str, shape))
+
+
+def _own_transforms(shape: tuple) -> bool:
+    """Whether the library's own transforms take a grid, or a batch's lines."""
+    return holds(shape[-1:] if len(shape) == LINE_RANK else shape)
+
+
 def _cache_key(shape: tuple, dtype: np.dtype, threads: int) -> str:
     """Return the entry a grid's measurement is kept under.
 
     Args:
-        shape (tuple): ``(NY, NX)``.
+        shape (tuple): ``(NY, NX)``, or lines' ``(members, components, NX)``.
         dtype (np.dtype): Complex dtype of the field.
         threads (int): From ``available_threads``: the pool's size.
 
@@ -291,7 +309,7 @@ def _cache_key(shape: tuple, dtype: np.dtype, threads: int) -> str:
     """
     system, machine, cpu = processor()
     return (
-        f"{system}/{machine}/{cpu}/{shape[0]}x{shape[1]}/{dtype.name}/{threads}"
+        f"{system}/{machine}/{cpu}/{_sizes(shape)}/{dtype.name}/{threads}"
         f"/{dispatched_isa()}/{cpu_fft.version()}"
     )
 
@@ -309,7 +327,7 @@ def _fft_key(shape: tuple, dtype: np.dtype, pool: int) -> str:
     """
     system, machine, cpu = processor()
     return (
-        f"{system}/{machine}/{cpu}/{shape[0]}x{shape[1]}/{dtype.name}"
+        f"{system}/{machine}/{cpu}/{_sizes(shape)}/{dtype.name}"
         f"/fft-pool-{pool}/{cpu_fft.version()}"
     )
 
@@ -369,6 +387,20 @@ def _tuning_problem(shape: tuple, dtype: np.dtype) -> tuple:
         return field, (row_factor, column_factor), propagator
 
 
+def _line_problem(shape: tuple, dtype: np.dtype) -> tuple:
+    """Return ``_tuning_problem``'s for lines, ``(members, components, NX)``.
+
+    Returns:
+        tuple: ``(field, propagator, propagator)``, the propagator one per component.
+    """
+    nx = shape[-1]
+    along_x = np.exp(1j * np.linspace(0, TUNING_PHASE_X, nx))
+    whole = along_x - 1 if dtype == np.complex64 else along_x
+    field = np.broadcast_to(along_x, shape).astype(dtype, order="C")
+    propagator = np.broadcast_to(whole / nx, shape[1:]).astype(dtype, order="C")
+    return field, propagator, propagator
+
+
 def _fft_plans(
     backend: Any,
     shape: tuple,
@@ -376,11 +408,11 @@ def _fft_plans(
     threads: int,
     increment: np.ndarray | None,
 ) -> list:
-    """Return the plans of a grid's 2D transforms on ``threads``, planned on first use.
+    """Return the plans of the unblocked step's transforms, planned on first use.
 
     Args:
         backend (Backend): The CPU backend.
-        shape (tuple): ``(NY, NX)``.
+        shape (tuple): ``(NY, NX)``, or lines' ``(members, components, NX)``.
         dtype (np.dtype): Complex dtype of the field.
         threads (int): Threads they split over.
         increment (np.ndarray or None): complex64's increment buffer, shared.
@@ -390,7 +422,8 @@ def _fft_plans(
     """
     from .cpu import CPUPlan  # cpu imports this module
 
-    return [CPUPlan(backend, shape, (-2, -1), dtype, threads, increment)]
+    axes = (-1,) if len(shape) == LINE_RANK else (-2, -1)
+    return [CPUPlan(backend, shape, axes, dtype, threads, increment)]
 
 
 def _unblocked_steps(
@@ -449,24 +482,49 @@ def _spectral_steps(
     step: SpectralStep, field: np.ndarray, factors: tuple, steps: int
 ) -> None:
     """Take ``steps`` steps in one run of the spectral step, as ``_blocked_steps``."""
+    medium = (TUNING_ALPHA, TUNING_G, TUNING_ISAT)
+    step.run(field, _tuning_program(factors), None, medium, steps)
+
+
+def _line_steps(
+    step: LineStep, field: np.ndarray, factor: np.ndarray, steps: int
+) -> None:
+    """Take ``steps`` steps in one run of the line step, as ``_blocked_steps``."""
+    step.run(field, _tuning_program(factor), steps)
+
+
+def _tuning_program(factors: Any) -> Program:
+    """Return the measured step: a linear step of ``factors``, then the nonlinear."""
     lengths = (TUNING_DZ, 0.0)
-    program = Program((factors,), (lengths,), 0.0, lengths)
-    step.run(field, program, None, (TUNING_ALPHA, TUNING_G, TUNING_ISAT), steps)
+    return Program((factors,), (lengths,), 0.0, lengths)
+
+
+def _window_steps(field: np.ndarray) -> int:
+    """Return the steps a round times: ``STEPS``, more on a field of few points.
+
+    A step of a short line is microseconds, less than what a call or a woken thread
+    varies by: a round covers as many points as on the smallest grid of a
+    ``SpectralStep``.
+    """
+    return STEPS * max(1, MIN_POINTS**2 // field.size)
 
 
 def _time_per_step(run: Any, arguments: tuple) -> float:
-    """Return the seconds one step of ``run`` took, over ``STEPS`` steps.
+    """Return the seconds one step of ``run`` took, over ``_window_steps`` steps.
 
     Args:
-        run (callable): ``_unblocked_steps``, ``_blocked_steps`` or ``_spectral_steps``.
-        arguments (tuple): Their arguments but the step count.
+        run (callable): ``_unblocked_steps``, ``_blocked_steps``, ``_spectral_steps`` or
+            ``_line_steps``.
+        arguments (tuple): Their arguments but the step count, the field the first
+            array.
 
     Returns:
         float: Wall time per step, in s.
     """
+    steps = _window_steps(next(a for a in arguments if isinstance(a, np.ndarray)))
     start = time.perf_counter()
-    run(*arguments, STEPS)
-    return (time.perf_counter() - start) / STEPS
+    run(*arguments, steps)
+    return (time.perf_counter() - start) / steps
 
 
 def _best_times(runs: list[tuple[Any, tuple]]) -> list[float]:
@@ -542,11 +600,12 @@ def _measure(backend: Any, shape: tuple, dtype: np.dtype, threads: int) -> dict:
     the library has, the first block is tried on each tile and padded; the
     stores' layouts duel, and the winner, on its fastest row plans, the fastest
     unblocked step. A grid a ``SpectralStep`` holds duels its fastest thread count
-    instead. Then the unblocked step is ranked again, as the control.
+    instead, and lines the line step. Then the unblocked step is ranked again, as
+    the control.
 
     Args:
         backend (Backend): The CPU backend.
-        shape (tuple): ``(NY, NX)``.
+        shape (tuple): ``(NY, NX)``, or lines' ``(members, components, NX)``.
         dtype (np.dtype): Complex dtype of the field.
         threads (int): From ``available_threads``.
 
@@ -558,8 +617,14 @@ def _measure(backend: Any, shape: tuple, dtype: np.dtype, threads: int) -> dict:
             ``control_drift``, from ``_drift`` on the two rankings of the
             unblocked step; ``timestamp``.
     """
-    field, factors, propagator = _tuning_problem(shape, dtype)
-    counts = _fft_thread_counts(cpu_fft.pool_threads())
+    if len(shape) == LINE_RANK:
+        problem, find = _line_problem, _line_candidate
+        counts = [cpu_fft.pool_threads()]  # a CPUPlan's of lines
+    else:
+        problem = _tuning_problem
+        find = _fastest_spectral if holds(shape) else _fastest_blocked
+        counts = _fft_thread_counts(cpu_fft.pool_threads())
+    field, factors, propagator = problem(shape, dtype)
     # One increment for all, as they run one at a time: each its own held a
     # field per candidate at once, 480 MiB at 2048^2 on an M3 Max.
     shared = increment_buffer(None, shape, dtype)
@@ -575,7 +640,6 @@ def _measure(backend: Any, shape: tuple, dtype: np.dtype, threads: int) -> dict:
         )
         for count in counts
     ]
-    find = _fastest_spectral if holds(shape) else _fastest_blocked
     for run, arguments in plain_runs:
         run(*arguments, 1)  # plans, starts the pools
     start = _best_times(plain_runs)
@@ -624,6 +688,40 @@ def _fastest_spectral(
     fastest = steps[best.index(min(best))]
     _spectral_steps(fastest, *problem, 1)
     return _spectral_steps, (fastest, *problem)
+
+
+def _line_candidate(
+    problem: tuple,
+    shape: tuple,
+    dtype: np.dtype,
+    threads: int,
+    shared: np.ndarray | None,
+) -> tuple[Any, tuple]:
+    """Return the line step of a batch, a thread to each member.
+
+    Pairs are stepped coupled, and duel the unblocked step of as many uncoupled
+    lines, which costs less than their own.
+
+    Args:
+        problem (tuple): ``(field, propagator)`` from ``_line_problem``.
+        shape (tuple): ``(members, components, NX)``.
+        dtype (np.dtype): Complex dtype of the field.
+        threads (int): From ``available_threads``.
+        shared (np.ndarray or None): Unused: a ``LineStep`` owns its scratch.
+
+    Returns:
+        tuple: ``(_line_steps, arguments)`` of the step to duel.
+    """
+    members, components, nx = shape
+    field, propagator = problem
+    medium = (TUNING_ALPHA, TUNING_G, TUNING_ISAT)
+    if components > 1:
+        medium += (TUNING_G, TUNING_ISAT, 0.0)  # g12, Isat2 and no Rabi rotation
+    lines = [(None, medium)] * (members * components)
+    step = LineStep(nx, dtype, lines, threads, components)
+    factor = step.ordered(propagator.reshape(step.shape))
+    _line_steps(step, field, factor, 1)  # touches its scratch
+    return _line_steps, (step, field, factor)
 
 
 def _fastest_blocked(
@@ -816,7 +914,7 @@ def _faster_store(layouts: list[tuple[Any, tuple]]) -> tuple[Any, tuple]:
 
 
 def _entry(
-    chosen: BlockedStep | SpectralStep | None,
+    chosen: BlockedStep | SpectralStep | LineStep | None,
     plain: float,
     best: float | None,
     transform_threads: int,
@@ -825,13 +923,13 @@ def _entry(
     """Return the cache entry of one measurement.
 
     Args:
-        chosen (BlockedStep, SpectralStep or None): The step to take; None for
-            the unblocked one.
+        chosen (BlockedStep, SpectralStep, LineStep or None): The step to take;
+            None for the unblocked one.
         plain (float): Best time per unblocked step, in s.
         best (float or None):
             Best time per step of the fastest candidate, in s; None without one.
         transform_threads (int):
-            Threads of the unblocked step's 2D transforms, the fastest timed.
+            Threads of the unblocked step's transforms, the fastest timed.
         drift (float): From ``_drift``: how far the control moved.
 
     Returns:
@@ -859,7 +957,8 @@ def _usable(entry: Any, shape: tuple, threads: int) -> bool:
 
     Args:
         entry (Any): What the cache holds under a key.
-        shape (tuple): ``(NY, NX)`` of the grid it is read for.
+        shape (tuple): ``(NY, NX)`` of the grid it is read for, or lines'
+            ``(members, components, NX)``.
         threads (int): From ``available_threads``.
 
     Returns:
@@ -872,11 +971,10 @@ def _usable(entry: Any, shape: tuple, threads: int) -> bool:
     tile, streamed = entry.get("tile"), entry.get("streamed")
     bare = all(value is None for value in (rows, pad, tile, streamed))
     unblocked = bare and count is None
-    spectral = (
-        bare and type(count) is int and 0 < count <= threads and holds(tuple(shape))
-    )
+    own = _own_transforms(shape)
+    whole = bare and type(count) is int and 0 < count <= threads and own
     blocked = (
-        not holds(tuple(shape))
+        not own
         and type(rows) is int
         and type(count) is int
         and type(pad) is int
@@ -890,7 +988,7 @@ def _usable(entry: Any, shape: tuple, threads: int) -> bool:
         and (STREAMED_STORES or not streamed)
     )
     held = _control_held(entry)
-    return (unblocked or spectral or blocked) and held and tuning_cache.fresh(entry)
+    return (unblocked or whole or blocked) and held and tuning_cache.fresh(entry)
 
 
 def _fft_usable(entry: Any, pool: int) -> bool:
@@ -917,13 +1015,17 @@ def _announce(shape: tuple, dtype: np.dtype, entry: dict) -> None:
         dtype (np.dtype): Complex dtype of the field.
         entry (dict): From ``_measure``.
     """
-    grid = f"{shape[0]}x{shape[1]} {dtype.name}"
-    transforms = f"2D transforms on {entry['fft_threads']} threads"
+    line = len(shape) == LINE_RANK
+    grid = f"{_sizes(shape)} {dtype.name}"
+    ndim = "1D" if line else "2D"
+    transforms = f"{ndim} transforms on {entry['fft_threads']} threads"
     if entry["threads"] is None:
         say(f"CPU step on {grid}: the unblocked step is fastest here, {transforms}.")
         return
     gain = entry["unblocked_ms"] / entry["blocked_ms"]
-    if entry["rows"] is None:
+    if line:
+        say(f"CPU step on {grid}: a line to a thread, {gain:.2f}x.")
+    elif entry["rows"] is None:
         say(
             f"CPU step on {grid}: two passes a step on {entry['threads']} threads, "
             f"{gain:.2f}x; {transforms}."
@@ -952,7 +1054,7 @@ def _measured(backend: Any, shape: tuple, dtype: np.dtype, threads: int) -> dict
         dict: From ``_measure``.
     """
     say(
-        f"Tuning the CPU step for {shape[0]}x{shape[1]} {dtype.name}, "
+        f"Tuning the CPU step for {_sizes(shape)} {dtype.name}, "
         "once for this machine..."
     )
     entry = _measure(backend, shape, dtype, threads)
@@ -1046,19 +1148,22 @@ def _stored(shape: tuple, dtype: np.dtype, threads: int, entry: dict) -> dict:
 
 def _step_for(
     entry: dict | None, shape: tuple, dtype: np.dtype
-) -> BlockedStep | SpectralStep | None:
+) -> BlockedStep | SpectralStep | int | None:
     """Return the step an entry names, or None for the unblocked one.
 
     Args:
         entry (dict or None): A usable entry, or None where there is none.
-        shape (tuple): ``(NY, NX)``.
+        shape (tuple): ``(NY, NX)``, or lines' ``(members, components, NX)``.
         dtype (np.dtype): Complex dtype of the field.
 
     Returns:
-        BlockedStep, SpectralStep or None: The step.
+        BlockedStep, SpectralStep, int or None: The step; of lines its threads, as a
+            ``LineStep`` is made for a run's constants.
     """
     if entry is None or entry["threads"] is None:
         return None
+    if len(shape) == LINE_RANK:
+        return entry["threads"]
     if entry["rows"] is None:
         return SpectralStep(shape, dtype, entry["threads"])
     return BlockedStep(
@@ -1187,7 +1292,39 @@ def blocked_step(
         BlockedStep, SpectralStep or None: The step to take, the second on the
             grids it holds.
     """
-    if os.environ.get("NLSE_CPU_BLOCKING", "1") == "0":
+    return _choice(backend, shape, dtype)
+
+
+def line_threads(backend: Any, shape: tuple, dtype: np.dtype) -> int | None:
+    """Return the threads a batch's line step runs on, or None for the unblocked one.
+
+    With a member a thread nothing is left to split a transform over; with fewer
+    the two steps are raced, once per machine, as ``blocked_step``'s are.
+
+    Args:
+        backend (Backend): The CPU backend.
+        shape (tuple): ``(members, components, NX)``, components 2 for coupled pairs,
+            NX a length ``holds`` takes.
+        dtype (np.dtype): Complex dtype of the field.
+
+    Returns:
+        int or None: The count, for ``LineStep``.
+    """
+    threads = available_threads()
+    if shape[0] >= threads and not _switched_off():
+        return threads
+    else:
+        return _choice(backend, shape, dtype)
+
+
+def _switched_off() -> bool:
+    """Whether ``NLSE_CPU_BLOCKING=0`` keeps every run on the unblocked step."""
+    return os.environ.get("NLSE_CPU_BLOCKING", "1") == "0"
+
+
+def _choice(backend: Any, shape: tuple, dtype: np.dtype) -> Any:
+    """Return ``_step_for``'s step of a grid or lines, settled on the first ask."""
+    if _switched_off():
         return None
     threads = available_threads()
     settled = _settled_key(shape, dtype, threads)

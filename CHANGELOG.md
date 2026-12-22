@@ -73,7 +73,8 @@
   "RK4 in the mixed domain on the CPU"). Such a run holds four more fields.
 - **`NLSE_1d` and `CNLSE_1d` on the CPU take each line through a whole run on one
   thread**, on a power of two points from 64, split step (`libnlse_cpu` ABI 24).
-  @@Y1@@ (`docs/optimization-log.md`, "A line stays in its core").
+  Fewer lines than threads are raced against the usual step, once, at their first
+  run. @@Y1@@ (`docs/optimization-log.md`, "A line stays in its core").
 - **The phase-front page's scan runs its points side by side on Metal**
   (`SCAN_THREADS = 4`; serial on CPU, where four attempts oversubscribe
   FFTW's and alkalichi's thread pools, and on CuPy, whose workers have no

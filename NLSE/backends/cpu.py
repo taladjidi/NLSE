@@ -570,8 +570,9 @@ class CPUBackend(Backend):
         """Open split or RK4 steps of uncoupled 2D fields, or split steps of lines.
 
         Lines may be coupled in pairs. None where the grid has no ``SpectralStep``
-        (``cpu_tuning.blocked_step``), and for every other segment: the solver steps
-        those.
+        (``cpu_tuning.blocked_step``), where the lines' race went to the solver's
+        steps (``cpu_tuning.line_threads``), and for every other segment: the solver
+        steps those.
         """
         axes, dtype = segment.transform_axes, segment.field.dtype
         grid = segment.field.shape[-axes:]
@@ -582,18 +583,27 @@ class CPUBackend(Backend):
         if members is None:
             return None
         elif axes == LINE_AXES:
-            try:
-                components = 1 if segment.coupling is None else PAIR
-                threads = cpu_fft.pool_threads()
-                step = LineStep(*grid, dtype, members, threads, components)
-            except MemoryError:  # for its scratch: the solver's steps need less
-                return None
+            components = 1 if segment.coupling is None else PAIR
+            step = self._line_step(*grid, dtype, members, components)
         else:
             step = cpu_tuning.blocked_step(self, grid, dtype)
         if not isinstance(step, SpectralStep | LineStep):
             return None
         stepper = SpectralStepper(step, segment, members)
         return stepper if stepper.steps else None
+
+    def _line_step(
+        self, nx: int, dtype: np.dtype, lines: list, components: int
+    ) -> LineStep | None:
+        """Return the step of a segment's lines, or None for the solver's own steps."""
+        shape = (len(lines) // components, components, nx)
+        threads = cpu_tuning.line_threads(self, shape, dtype)
+        if threads is None:
+            return None
+        try:
+            return LineStep(nx, dtype, lines, threads, components)
+        except MemoryError:  # for its scratch: the solver's steps need less
+            return None
 
     def release_run_buffers(self, plans: list) -> None:
         """Free the spectral step's buffers of a finished run's grids.
