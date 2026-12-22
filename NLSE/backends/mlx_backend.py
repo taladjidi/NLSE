@@ -28,6 +28,14 @@ import mlx.core as mx
 
 # Whether a native failure has been warned about: once a process.
 _warned_native_failure = False
+
+
+def _increment_plane(rows: Any, columns: Any, offsets: Any) -> Any:
+    """Return one plane of ``P - 1``, ``(rows + offsets) * columns``."""
+    return (rows + offsets) * columns
+
+
+_c_increment_plane = mx.compile(_increment_plane)
 # _nlse_mlx once any MLXBackend opened a segment on libnlse_metal: from then on every
 # evaluation, on any instance, checks the native runs (_evaluate).
 _extension: ModuleType | None = None
@@ -69,7 +77,6 @@ class MLXBackend(Backend):
     """
 
     has_linear_step = True
-    normalizes_on_host = True
     has_fused_split_step = True
     broadcasts_parameters_natively = True
     takes_nonlocal_segments = True
@@ -127,6 +134,12 @@ class MLXBackend(Backend):
         """Transfer from MLX device to CPU."""
         _evaluate(array)
         return np.array(array)
+
+    def handed_over(self, array: Any) -> np.ndarray:
+        """Return a NumPy view of an array its caller gives up."""
+        _evaluate(array)
+        # Unified memory needs no copy, and the view keeps the buffer alive.
+        return np.asarray(array)
 
     def from_numpy(self, array: np.ndarray) -> Any:
         """Transfer from CPU to MLX device.
@@ -189,6 +202,22 @@ class MLXBackend(Backend):
     def exp(self, array: Any) -> Any:
         """Exponentiate without leaving this backend."""
         return mx.exp(array)
+
+    def increment_grid(self, lead: tuple, planes: tuple, dtype: np.dtype) -> Any:
+        """Return ``P - 1`` from its factors, scheduled and not waited for.
+
+        An unscheduled graph can only be evaluated by the thread that built it,
+        and the grid is cached. Rounded at each operation: within 4e-7 of the
+        exact grid.
+        """
+        grids = []
+        for factors in planes:
+            rows, columns, offsets = map(self.from_numpy, factors)
+            rows = rows.reshape(-1, *(1,) * columns.ndim)
+            grids.append(_c_increment_plane(rows, columns, offsets))
+        grid = mx.stack(grids).reshape(*lead, *grids[0].shape)
+        mx.async_eval(grid)
+        return grid
 
     def open_segment(self, segment: Segment) -> "MetalStepper | None":
         """Open a 1D, 2D or 3D complex64 segment on libnlse_metal, where it can.

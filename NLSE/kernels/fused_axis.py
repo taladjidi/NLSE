@@ -1,0 +1,315 @@
+"""The fused-axis passes' shapes, media and launches, for CUDA and OpenCL.
+
+A 2D step in two passes over the field and a 1D step in one, each from real
+space to real space (``shared_source/fused_axis.h``), where a transform
+library's path takes four or more. Each adds the increment
+``IFFT((P - 1)/N FFT(A))`` to the field (``NLSE._steps_by_increment``); a 2D
+one through one field-sized buffer, col_pass's output, which line_pass reads.
+Nothing here imports cupy or pyopencl: ``cupy_fused_axis`` and
+``cl_fused_axis`` build and launch.
+"""
+
+import abc
+import threading
+from typing import Any, NamedTuple
+
+import numpy as np
+
+from .templating import FusedAxisMedium
+
+LENGTHS = (256, 512, 1024, 2048, 4096)  # points, what the kernels transform
+# The most axes the passes transform: a grid's, col_pass then line_pass.
+GRID_AXES = 2
+FLOAT_BYTES = 4  # bytes of a float32
+# A Kerr medium's floats per member, alpha, g and Isat.
+KERR_CONSTANTS = 3
+
+
+class PassShape(NamedTuple):
+    """How a pass shares a transform out among its threads, and its local memory.
+
+    Attributes:
+        n (int): The length, one of ``LENGTHS``.
+        slots (int): Points a thread holds, a power of 2 from 2 to 16.
+        tile (int): Columns per col_pass group; 1 for a line_pass.
+        planes (int): Float planes a line takes in local memory: 2, real and
+            imaginary exchanged at once, or 1, in turn, for twice the barriers.
+        pad_shift (int): One float of padding after every ``2**pad_shift`` of a
+            plane, against bank conflicts; 0 for none.
+    """
+
+    n: int
+    slots: int
+    tile: int = 1
+    planes: int = 2
+    pad_shift: int = 4
+
+    @property
+    def threads(self) -> int:
+        """Threads of a group."""
+        return self.tile * self.n // self.slots
+
+    @property
+    def plane(self) -> int:
+        """Floats of one line's plane, padding included."""
+        return self.n + (self.n >> self.pad_shift if self.pad_shift else 0)
+
+    @property
+    def local_bytes(self) -> int:
+        """Local memory of a group."""
+        return FLOAT_BYTES * self.planes * self.plane * self.tile
+
+    def defines(self, **others: int) -> dict:
+        """Return fused_axis.h's ``#define`` values of this shape.
+
+        Args:
+            **others (int): ``COLUMN_``, ``PART_`` or ``MEDIUM_``, where not a
+                line's of a uniform Kerr medium.
+        """
+        stages, combined = [], 1
+        for radix in radices(self.n, self.slots):
+            last = int(combined * radix == self.n)
+            stages.append(f"STAGE({radix}, {combined}, {last})")
+            combined *= radix
+        return {
+            "COLUMN_": 0,
+            "N_": self.n,
+            "E_": self.slots,
+            "C_": self.tile,
+            "STAGES_": " ".join(stages),
+            "EACH_SLOT_": " ".join(f"SLOT({m})" for m in range(self.slots)),
+            "PAD_SHIFT_": self.pad_shift,
+            "SPAD_": self.plane,
+            "PLANES_": self.planes,
+            "PART_": 0,
+            "MEDIUM_": int(FusedAxisMedium.KERR),
+            "KERR_CONSTANTS_": KERR_CONSTANTS,
+            **others,
+        }
+
+
+def radices(n: int, slots: int) -> tuple:
+    """Return the stage radices of a length: slots each, then what is left over."""
+    whole, rest = divmod(n.bit_length() - 1, slots.bit_length() - 1)
+    return (slots,) * whole + ((1 << rest,) if rest else ())
+
+
+class KerrMedium(NamedTuple):
+    """A Kerr medium as line_pass takes it: V, and each member's constants.
+
+    Attributes:
+        V (array or None): Flat float32 potential of whole lines on the
+            device, or None.
+        constants (array): ``(members, KERR_CONSTANTS)``: alpha, g and Isat of
+            each member, the field's lines split evenly among its rows,
+            float32. One row stays on the host, where the batch shares them,
+            and line_pass takes them as arguments.
+    """
+
+    V: Any
+    constants: Any
+
+
+class ChiMedium(NamedTuple):
+    """A chi(I) medium as line_pass takes it: ``_chi_arguments``'s, and V.
+
+    Attributes:
+        V (array or None): As ``KerrMedium``'s.
+        table (array): complex64 k/2 chi at the nodes, ``(*batch, points)``
+            or ``(points,)``, the field's lines split evenly among its rows.
+        below (array): complex64, one per table, flat.
+        offset (float): Node coordinate of ``|A|^2 = 1``.
+        step (float): ln I between nodes.
+        peak (array): One float32, raised to the largest ``|A|^2`` read.
+    """
+
+    V: Any
+    table: Any
+    below: Any
+    offset: float
+    step: float
+    peak: Any
+
+
+class GridKerrMedium(NamedTuple):
+    """A Kerr medium on the grid as line_pass takes it: V, and three maps.
+
+    Attributes:
+        V (array or None): As ``KerrMedium``'s.
+        alpha (array): Flat float32 map of whole lines on the device, line l
+            of the field reading line ``l % (alpha.size // n)``.
+        g (array): Likewise.
+        Isat (array): Likewise.
+    """
+
+    V: Any
+    alpha: Any
+    g: Any
+    Isat: Any
+
+
+def medium_launch(nonlinear: Any, lines: int, n: int) -> tuple:
+    """Return the build a medium takes and the arguments line_pass reads it by.
+
+    Args:
+        nonlinear (KerrMedium, GridKerrMedium or ChiMedium): The medium.
+        lines (int): Lines of the field.
+        n (int): Their length.
+
+    Returns:
+        tuple: ``(FusedAxisMedium, arguments)``.
+
+    Raises:
+        TypeError: If ``nonlinear`` is none of the media.
+    """
+    match nonlinear:
+        case ChiMedium():
+            return FusedAxisMedium.CHI, (
+                nonlinear.table,
+                nonlinear.below,
+                np.float32(nonlinear.offset),
+                np.float32(nonlinear.step),
+                np.int32(nonlinear.table.shape[-1]),
+                np.int64(lines // nonlinear.below.size),
+                nonlinear.peak,
+            )
+        case GridKerrMedium():
+            maps = (nonlinear.alpha, nonlinear.g, nonlinear.Isat)
+            counts = tuple(np.int64(m.size // n) for m in maps)
+            return FusedAxisMedium.GRID, (*maps, *counts)
+        case KerrMedium(constants=constants) if len(constants) == 1:
+            # shared by the batch: alpha, g and Isat as arguments
+            return FusedAxisMedium.KERR, tuple(constants[0])
+        case KerrMedium(constants=constants):
+            return FusedAxisMedium.SWEEP, (
+                constants,
+                np.uint32(lines // len(constants)),
+            )
+        case _:
+            raise TypeError(f"not a medium line_pass takes: {type(nonlinear).__name__}")
+
+
+class FusedAxisPasses(abc.ABC):
+    """line_pass and col_pass for lines or columns of one length and shape.
+
+    Each kernel is built at its first launch, one per medium and per line of a
+    grid or not. A build that raised is not tried again.
+
+    Args:
+        shape (PassShape): The length, and how a group shares it out.
+        tw (array): ``exp(-2i pi k / n)``, complex64, on the device.
+    """
+
+    def __init__(self, shape: PassShape, tw: Any) -> None:
+        self.shape, self.n, self.tw = shape, shape.n, tw
+        # a line's group holds one line, whatever the columns' tile
+        self._shapes = {"col_pass": shape, "line_pass": shape._replace(tile=1)}
+        self._built: dict = {}
+        self._building = threading.Lock()
+
+    @abc.abstractmethod
+    def _build(self, name: str, defines: dict) -> Any:
+        """Return kernel ``name`` compiled with fused_axis.h's defines."""
+
+    @abc.abstractmethod
+    def _launch(self, name: str, kernel: Any, groups: tuple, args: tuple) -> None:
+        """Launch groups of ``_shapes[name]``; a None argument is a null buffer."""
+
+    def _kernel(self, name: str, **defines: int) -> Any:
+        """Return a kernel, built now if it was never asked for.
+
+        Raises:
+            RuntimeError: After a build that raised.
+        """
+        key = (name, *defines.values())
+        # Held over the read: no thread may see the None of a build in progress.
+        with self._building:
+            if key not in self._built:
+                self._built[key] = None  # what a build that raises leaves
+                defined = self._shapes[name].defines(**defines)
+                self._built[key] = self._build(name, defined)
+            kernel = self._built[key]
+        if kernel is None:
+            raise RuntimeError(f"{name} did not build with {defines}")
+        else:
+            return kernel
+
+    def line_pass(
+        self,
+        src: Any,
+        dst: Any,
+        P: Any,
+        nonlinear: Any,
+        *,
+        part: Any = None,
+        W: Any = None,
+        pre_dz: float = 0.0,
+        fwd_first: bool = False,
+        inv: bool = False,
+        dz: float = 0.0,
+    ) -> None:
+        """Run line_pass on every line of src into dst (src may be dst).
+
+        Args:
+            src (array): C-contiguous complex64, whole lines of n.
+            dst (array): Same shape as src; may be src.
+            P (array or None): The n values of the increment, ``(P - 1)/N``
+                for a line, the columns factor for a grid; None for no step.
+            nonlinear (KerrMedium, GridKerrMedium or ChiMedium): The medium;
+                its V a flat float32 potential of whole lines, line l reading
+                its line l % (V.size // n), or None.
+            part (array or None): A grid's col_pass output, of src's shape,
+                whose transform is added to W times src's before P; None for a line.
+            W (array or None): The n weights of src's transform with ``part``.
+            pre_dz (float): Nonlinear step before the first transform; 0 skips it.
+            fwd_first (bool): Forward transform first.
+            inv (bool): Inverse transform after the multiply.
+            dz (float): Nonlinear step after the inverse; 0 skips it.
+
+        Raises:
+            ValueError: If P comes without both transforms or with a pre_dz,
+                which the step's ``+ src`` would skip, or part without W.
+        """
+        if P is not None and (pre_dz != 0.0 or not (fwd_first and inv)):
+            raise ValueError("an increment P takes both transforms and no pre_dz")
+        elif (part is None) != (W is None):
+            raise ValueError("part and W go together")
+        lines = src.size // self.n
+        V = nonlinear.V
+        medium, medium_args = medium_launch(nonlinear, lines, self.n)
+        self._launch(
+            "line_pass",
+            self._kernel("line_pass", PART_=int(part is not None), MEDIUM_=int(medium)),
+            (lines, 1),
+            (
+                src,
+                dst,
+                self.tw,
+                P,
+                part,
+                W,
+                V,
+                np.int64(1 if V is None else V.size // self.n),
+                np.float32(pre_dz),
+                np.int32(fwd_first),
+                np.int32(inv),
+                np.float32(dz),
+                *medium_args,
+            ),
+        )
+
+    def col_pass(self, A: Any, out: Any, rows: Any) -> None:
+        """Run col_pass on every (n, nx) grid of A into out.
+
+        Args:
+            A (array): C-contiguous complex64, last two axes (n, nx).
+            out (array): Of A's shape, not A: IFFT(rows FFT(A)) down each column.
+            rows (array): The increment's row factor, n long, 1/N in it.
+        """
+        nx = A.shape[-1]
+        self._launch(
+            "col_pass",
+            self._kernel("col_pass", COLUMN_=1),
+            (nx // self.shape.tile, A.size // (self.n * nx)),
+            (A, out, self.tw, rows, np.int32(nx)),
+        )

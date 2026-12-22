@@ -437,6 +437,34 @@ def test_an_excitation_calls_back_after_every_step_whatever_steps_ahead_asks(
     assert [i for _, i in asking.seen] == list(range(steps))
 
 
+def keeping_excitation(simu, A, t, i, kept) -> None:
+    """Drive nothing, and keep the field handed over."""
+    kept.append(A)
+
+
+def test_a_field_an_excitation_kept_misses_the_callers_writes(backend) -> None:
+    """The returned array shares no memory with what an excitation holds."""
+    n, steps, dt = 32, 10, 1e-3
+    simu = make_solver(backend, n=n)
+    if not simu._backend.is_device_backend:
+        pytest.skip("a host run returns the field itself, which is what was kept")
+    field = np.full((2, n, n), 0.9, dtype=PRECISION_COMPLEX)
+    kept = []
+    out = simu.out_field(
+        field,
+        steps * dt,
+        keeping_excitation,
+        plot=False,
+        verbose=False,
+        delta_z=dt,
+        callback_args=[[kept]],
+    )
+    before = np.array(as_numpy(simu, kept[-1]))
+    assert np.any(before != 0)
+    out[...] = 0
+    np.testing.assert_array_equal(as_numpy(simu, kept[-1]), before)
+
+
 def uniform_run(backend, duration=UNIFORM_T, **overrides):
     """Run two uniform components for a duration and return them on the host.
 

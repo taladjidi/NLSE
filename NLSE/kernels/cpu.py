@@ -102,6 +102,10 @@ _NATIVE_NL_V = _bind_widths(
 _NATIVE_PROPAGATOR = _bind_widths(
     "nlse_cpu_apply_propagator", _POINTER, _POINTER, _SIZE
 )
+# grid, rows, columns, offsets, n_rows, n_columns
+_NATIVE_INCREMENT_GRID = _bind(
+    "nlse_cpu_increment_grid_c64", *(_POINTER,) * 4, _SIZE, _SIZE
+)
 # field, scratch, multiplier, count, period, forward and inverse plans
 _NATIVE_INCREMENT = _bind(
     "nlse_cpu_linear_increment_c64", *(_POINTER,) * 3, _SIZE, _SIZE, *(_POINTER,) * 2
@@ -1758,6 +1762,40 @@ def apply_propagator(A: np.ndarray, propagator: np.ndarray) -> np.ndarray:
         )
     _require_contiguous("apply_propagator", (A,))
     return _apply_propagator(A, propagator)
+
+
+def increment_grid(
+    grid: np.ndarray, rows: np.ndarray, columns: np.ndarray, offsets: np.ndarray
+) -> None:
+    """Write ``(rows + offsets) * columns`` into one plane of a grid.
+
+    Args:
+        grid (np.ndarray): One complex64 plane, C-contiguous, written.
+        rows (np.ndarray): complex128, one value per point of the grid's first axis.
+        columns (np.ndarray): complex128, over the grid's other axes.
+        offsets (np.ndarray): As columns.
+    """
+    name = "increment_grid"
+    factors = (rows, columns, offsets)
+    # The kernel checks no shapes, widths or strides: it reads past the end.
+    if grid.shape != (rows.size, *columns.shape) or offsets.shape != columns.shape:
+        raise ValueError(
+            f"{name}: a {grid.shape} grid does not come from factors of shapes "
+            f"{[factor.shape for factor in factors]}"
+        )
+    if grid.dtype != np.complex64 or any(f.dtype != np.complex128 for f in factors):
+        raise ValueError(f"{name}: a complex64 grid from complex128 factors only")
+    if not all(array.flags.c_contiguous for array in (grid, *factors)):
+        raise ValueError(f"{name}: the grid and its factors have to be C-contiguous")
+    _check(
+        _NATIVE_INCREMENT_GRID(
+            grid.ctypes.data,
+            *(factor.ctypes.data for factor in factors),
+            rows.size,
+            columns.size,
+        ),
+        name,
+    )
 
 
 def _takes_blocked_step(A, shape, V_scaled, scalars) -> bool:

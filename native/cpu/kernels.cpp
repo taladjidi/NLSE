@@ -279,6 +279,45 @@ int apply_propagator(T *field, const T *propagator, std::size_t count) {
     }
 }
 
+// The rows [start, stop) of the increment grid. The product is written on the
+// parts: std::complex's NaN handling blocks vectorization.
+void increment_rows(float *grid, const double *rows, const double *columns,
+                    const double *offsets, std::size_t n_columns,
+                    std::size_t start, std::size_t stop) {
+    for (std::size_t y = start; y < stop; ++y) {
+        float *out = grid + 2 * y * n_columns;
+        const double row_re = rows[2 * y];
+        const double row_im = rows[2 * y + 1];
+        for (std::size_t x = 0; x < n_columns; ++x) {
+            const double re = row_re + offsets[2 * x];
+            const double im = row_im + offsets[2 * x + 1];
+            const double col_re = columns[2 * x];
+            const double col_im = columns[2 * x + 1];
+            out[2 * x] = static_cast<float>(re * col_re - im * col_im);
+            out[2 * x + 1] = static_cast<float>(re * col_im + im * col_re);
+        }
+    }
+}
+
+int increment_grid(float *grid, const double *rows, const double *columns,
+                   const double *offsets, std::size_t n_rows,
+                   std::size_t n_columns) {
+    if ((grid == nullptr || rows == nullptr || columns == nullptr ||
+         offsets == nullptr) &&
+        n_rows * n_columns != 0) {
+        return NLSE_CPU_BAD_ARGUMENT;
+    } else {
+        const std::size_t rows_per_task = std::max<std::size_t>(
+            1, SPAN / std::max<std::size_t>(1, n_columns));
+        Job<float *, const double *, const double *, const double *, std::size_t>
+            job{increment_rows,
+                {grid, rows, columns, offsets, n_columns},
+                n_rows,
+                rows_per_task};
+        return run(job);
+    }
+}
+
 template <class T>
 void copy_elements(T *out, const T *in, std::size_t start, std::size_t stop) {
     std::memcpy(out + 2 * start, in + 2 * start, 2 * (stop - start) * sizeof(T));
@@ -701,6 +740,12 @@ int nlse_cpu_apply_propagator_c64(float *field, const float *propagator,
 int nlse_cpu_apply_propagator_c128(double *field, const double *propagator,
                                    size_t count) {
     return apply_propagator(field, propagator, count);
+}
+
+int nlse_cpu_increment_grid_c64(float *grid, const double *rows,
+                                const double *columns, const double *offsets,
+                                size_t n_rows, size_t n_columns) {
+    return increment_grid(grid, rows, columns, offsets, n_rows, n_columns);
 }
 
 int nlse_cpu_linear_increment_c64(float *field, float *scratch, const float *multiplier,

@@ -220,6 +220,13 @@ class CPUBackend(Backend):
         """Allocate a real field array."""
         return np.zeros(shape, dtype=dtype)
 
+    def scaled_field(self, array: np.ndarray, factors: np.ndarray) -> np.ndarray:
+        """Return ``factors * array``, multiplied as real numbers in one pass."""
+        scaled = np.empty(array.shape, array.dtype)
+        real = factors.dtype
+        np.multiply(array.view(real), factors, out=scaled.view(real))
+        return scaled
+
     def broadcast_field(
         self, array: np.ndarray, batch: tuple, grid_rank: int
     ) -> np.ndarray:
@@ -234,6 +241,14 @@ class CPUBackend(Backend):
     def from_numpy(self, array: np.ndarray) -> np.ndarray:
         """Convert to contiguous array."""
         return np.ascontiguousarray(array)
+
+    def increment_grid(self, lead: tuple, planes: tuple, dtype: np.dtype) -> Any:
+        """Return ``P - 1``, multiplied out on the native pool."""
+        rows, columns, _ = planes[0]
+        grids = np.empty((len(planes), rows.size, *columns.shape), dtype)
+        for out, factors in zip(grids, planes, strict=True):
+            kernels_cpu.increment_grid(out, *map(np.ascontiguousarray, factors))
+        return grids.reshape(*lead, rows.size, *columns.shape)
 
     def _build_fft(
         self,

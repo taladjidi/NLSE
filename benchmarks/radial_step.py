@@ -19,7 +19,8 @@ import numpy as np
 DISTANCE = 0.2  # m
 STEP = 50e-6  # m
 # A disc wide enough that 50 um stays under the split-step limit at 4096
-# nodes: 1 rad of k_max^2 / 2k a step (step_size.py _dispersion_max_dz).
+# nodes: it is under 1 rad of k_max^2 / 2k a step there (step_size.py
+# _dispersion_max_dz allows 2.5 with a weak nonlinearity).
 WINDOW = 25e-3  # m, the diameter
 WAIST = 1e-3  # m, of the first beam; each next one 0.8 times the last's
 POWER = 1.0  # W

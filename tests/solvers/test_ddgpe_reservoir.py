@@ -100,7 +100,9 @@ ORDER_PARAMS = UNIFORM_PARAMS | {"omega": BATCH_OMEGA, "g": BATCH_G}
 ORDER_WAIST = UNIFORM_N / 4  # µm, the Gaussians' 1/e radius in amplitude
 ORDER_REFINEMENT = 2
 ORDER_REFERENCE_STEPS = 1024  # of Yoshida
-ORDER_STEPS = {Splitting.LIE: 32, Splitting.STRANG: 32, Splitting.YOSHIDA: 16}
+# Yoshida's longest sub-step is held to 1 rad of dispersion plus coupling, which
+# takes at least 18 steps over UNIFORM_T.
+ORDER_STEPS = {Splitting.LIE: 32, Splitting.STRANG: 32, Splitting.YOSHIDA: 20}
 # Measured (M3 Max): orders 1.003, 2.000 and 4.00; Strang with one whole R
 # beside S gives 1.43, and Yoshida built on it 0.2.
 ORDER_ATOL = 0.1

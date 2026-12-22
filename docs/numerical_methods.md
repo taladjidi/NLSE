@@ -101,9 +101,12 @@ the field fills, and the field itself is rounded once a step, where the change
 is added. On a plane wave over $10^4$ steps that is 50 to 450 times less phase
 error, by backend (the table is in the [changelog](changelog.md)).
 
-The factor $e^{-i\frac{\mathbf{k}^2}{2k_0}\delta z} - 1$ is computed on the
-host in `complex128` with `expm1` and rounded to `complex64` once: computed at
-the field's width, $e^{x} - 1$ would keep only the rounding of the 1 near
+The factor $e^{-i\frac{\mathbf{k}^2}{2k_0}\delta z} - 1$ is built from factors
+per axis, computed on the host in `complex128` with `expm1`. The backend
+multiplies them out over the grid, within 5 `float32` eps of the two terms: in
+double precision, rounded once, on the CPU, CUDA and OpenCL devices with double
+precision, and in `float32` on MLX and on OpenCL devices without it (Apple's).
+Computed at the field's width, $e^{x} - 1$ would keep only the rounding of the 1 near
 $\mathbf{k} = 0$. So `simu.propagator`, and what `split_step` takes, hold
 $P - 1$ in `complex64`, not $P$: a propagator assigned or passed by hand there
 has to be that difference too, built the same way, or the field comes out
@@ -305,13 +308,22 @@ not silently carry into the next.
 
 The step is a stability condition, not only an accuracy choice. Split step
 solves the linear part exactly at any step, but on a finite-amplitude
-background the real-space step couples the modes, and past about a radian of
-linear phase per step on the grid's shortest wave those modes grow out of
-round-off ([Weideman and Herbst 1986](https://doi.org/10.1137/0723033)). It
-reads as turbulence, not as a numerical fault. The dispersion bound
-[below](#automatic-step-limit-enforcement) holds every split step under it,
-whatever the accuracy asked for, and it falls as $\delta x^2$ as the grid gets
-finer. RK4 has a stability limit of its own.
+background the real-space step couples pairs of waves, and they grow out of
+round-off unless the linear phase a step $\phi$ and the nonlinear one at the
+peak intensity, $\theta = g|A|^2 \delta z$, keep
+
+$$
+\phi + 2 \arctan \theta < \pi
+$$
+
+([Weideman and Herbst 1986](https://doi.org/10.1137/0723033)). A Rabi coupling
+$\Omega$ adds $|\Omega|\,\delta z$ to $\phi$. It reads as turbulence, not as a
+numerical fault. The dispersion bound
+[below](#automatic-step-limit-enforcement) holds a split step under it for the
+density the run starts with, whatever the accuracy asked for, and it falls as
+$\delta x^2$ as the grid gets finer. It is settled once: a density that rises
+afterwards (a focus, a collision) is not covered. RK4 has a stability limit of
+its own.
 
 ### Automatic computation
 
@@ -378,10 +390,13 @@ lowered that way.
   imprint $\pi$ of phase. The potential counts by its magnitude: one of both
   signs whose mean over the beam vanishes still turns the phase where the
   beam is.
-- The step at which the shortest wave on the grid turns by
-  `SPLIT_STEP_DISPERSION_PHASE_LIMIT` = 1 rad: the stability bound
-  [above](#step-size). On a vortex dipole the density stops converging
-  between 1.3 and 1.6 rad (4.1.0 in the [changelog](changelog.md)).
+- The stability bound [above](#step-size), solved at the peak intensity:
+  $\phi + 2\arctan\theta$ is held to `SPLIT_STEP_DISPERSION_PHASE_LIMIT` = 2.5
+  rad. $\phi$ is the phase of the shortest wave on the grid plus that of the
+  Rabi coupling; the potential does not count. Under gain or a drive, which
+  raise the density after the step is settled, $\phi$ is also held to
+  `SPLIT_STEP_PUMPED_PHASE_LIMIT` = 1 rad. With a Rabi coupling and Strang
+  splitting the closed form is sufficient: growth may start later.
 - The loss ceiling above.
 - With a $\chi(I)$ table, the step over which $\chi$'s drift, as the
   absorption lowers the intensity, turns the phase by

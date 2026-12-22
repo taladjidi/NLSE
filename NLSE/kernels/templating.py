@@ -29,6 +29,7 @@ NONLINEAR_SOURCE = Path(__file__).parent / "cuda_source" / "nonlinear_step.cuh"
 MOMENTS_SOURCE = Path(__file__).parent / "shared_source" / "intensity_moments.h"
 CHI_SOURCE = Path(__file__).parent / "shared_source" / "chi_medium.h"
 RADIAL_SOURCE = Path(__file__).parent / "shared_source" / "radial_product.h"
+FUSED_AXIS_SOURCE = Path(__file__).parent / "shared_source" / "fused_axis.h"
 
 # How fft_callbacks.cu opens a callback. cuFFT calls a __device__ function,
 # so this is what expand_v_blocks renames in each callback twin.
@@ -96,6 +97,7 @@ PLACEHOLDERS = frozenset(
     {
         "FP_TYPE",  # the real type: float or double
         "FP2_TYPE",  # its two-component form, used for complex values
+        "FACTOR2_TYPE",  # OpenCL increment_grid factors: double2 where the device can
         "FP_SUFFIX",  # what a literal of that type is suffixed with
         "SINCOS_FUNC",  # the combined sine/cosine, which CUDA names per width
         "NONLINEAR_FIELDS",  # NlseNonlinear's scalars, from NONLINEAR_FIELDS
@@ -572,6 +574,10 @@ CHI_DIALECTS = {
         "PEAK_BITS(v)": "as_uint(v)",
         "GLOBAL_ID": "((long)get_global_id(0))",
         "PEAK_MAX(p, v)": "atomic_max((volatile __global uint *)(p), PEAK_BITS(v))",
+        "PEAK_RAISE(p, v)": (
+            "((void)(PEAK_BITS(v) > *(volatile __global const uint *)(p)"
+            " && PEAK_MAX(p, v)))"
+        ),
     },
     "CUDA": {
         "INDEX": "long long",
@@ -585,6 +591,11 @@ CHI_DIALECTS = {
     },
     "Metal": {"INDEX": "long", "PEAK_BITS(v)": "as_type<uint>(v)"},
 }
+
+# A word chi_source defines, by its first group.
+CHI_WORD = re.compile(r"^#define (\w+)", re.MULTILINE)
+# How nonlinear_step.cuh opens its one VBLOCK function.
+NONLINEAR_DECL = "__device__ inline {{FP2_TYPE}}"
 
 # The words that compile chi_medium.h's group reduction and kernel.
 CHI_KERNEL_WORDS = ("KERNEL", "CHI_GROUP")
@@ -601,7 +612,7 @@ def chi_source(dtype, dialect: str, *, kernel: bool = True) -> str:
         dialect (str): ``"OpenCL"``, ``"CUDA"`` or ``"Metal"``.
         kernel (bool): Whether to define ``CHI_KERNEL_WORDS``; without them the
             source is the device functions alone, which CUDA's fused steps
-            prepend to their own (fused_axis.cu).
+            prepend to their own (fused_axis.h).
 
     Returns:
         str: The source.
@@ -668,6 +679,95 @@ def radial_source(dtype, dialect: str) -> str:
         }
         defines = "".join(f"#define {word} {value}\n" for word, value in words.items())
         return fill_types(defines + RADIAL_SOURCE.read_text(), dtype, dialect)
+
+
+# fused_axis.h's words beyond CHI_DIALECTS'. UINDEX is INDEX unsigned;
+# CONSTANT_AT a load of what no kernel writes; PASS a kernel's opening, of its
+# group's threads and, on CUDA, MIN_GROUPS_: empty, or a comma and the groups an
+# SM holds at once. OpenCL's last words are CUDA's own that nonlinear_step.cuh is
+# written in.
+FUSED_AXIS_DIALECTS = {
+    "OpenCL": {
+        "INLINE": "static inline __attribute__((always_inline))",
+        "RESTRICT": "restrict",
+        "UINDEX": "ulong",
+        "LOCAL_ID": "((int)get_local_id(0))",
+        "GROUP_ARRAY(name, size)": "__local float name[size]",
+        "CONSTANT_AT(p, i)": "((p)[i])",
+        "PEAK_FLOAT(bits)": "as_float(bits)",
+        "PASS(threads)": (
+            "__kernel __attribute__((reqd_work_group_size(threads, 1, 1))) void"
+        ),
+        "__device__": "static",
+        "make_float2(a, b)": "((float2)((a), (b)))",
+        "sincosf(x, s, c)": "(*(s) = sincos((x), (c)))",
+        "fmaf": "fma",
+        "sqrtf": "sqrt",
+        "fmaxf": "fmax",
+        "expf": "exp",
+    },
+    "CUDA": {
+        "INLINE": "__device__ __forceinline__",
+        "RESTRICT": "__restrict__",
+        "UINDEX": "unsigned long long",
+        "GROUP_ARRAY(name, size)": "extern __shared__ float name[]",
+        "CONSTANT_AT(p, i)": "__ldg(&(p)[i])",
+        "PEAK_FLOAT(bits)": "__uint_as_float(bits)",
+        "PASS(threads)": (
+            'extern "C" __global__ void __launch_bounds__(threads MIN_GROUPS_)'
+        ),
+    },
+}
+
+
+class FusedAxisMedium(enum.IntEnum):
+    """The medium a line_pass is built for (fused_axis.h)."""
+
+    KERR = 0  # alpha, g and Isat as arguments
+    SWEEP = 1  # a row of them per member
+    GRID = 2  # a map of each
+    CHI = 3  # a chi(I) table per member, or one
+
+
+def fused_axis_source(dialect: str, defines: dict) -> str:
+    """Return fused_axis.h, ready to compile for complex64.
+
+    The dialect's words, the media, ``defines``, then the Kerr step's and the
+    chi(I) step's device functions, ahead of the passes.
+
+    Args:
+        dialect (str): ``"OpenCL"`` or ``"CUDA"``.
+        defines (dict): The shape of the pass, as ``PassShape.defines``
+            gives it.
+
+    Returns:
+        str: The source.
+
+    Raises:
+        ValueError: If the dialect has no source.
+    """
+    if dialect not in FUSED_AXIS_DIALECTS:
+        raise ValueError(f"no fused_axis for {dialect!r}")
+    else:
+        # chi_source defines the words it shares with intensity_moments.h
+        words = {
+            **FUSED_AXIS_DIALECTS[dialect],
+            **{f"MEDIUM_{m.name}": int(m) for m in FusedAxisMedium},
+            **defines,
+        }
+        chi = chi_source(np.complex64, dialect, kernel=False)
+        shared = set(CHI_WORD.findall(chi))
+        lines = "".join(
+            f"#undef {word}\n" for word in words if word in shared
+        ) + "".join(f"#define {word} {value}\n" for word, value in words.items())
+        step = expand_v_blocks(
+            NONLINEAR_SOURCE.read_text().replace("unsigned long long", "UINDEX"),
+            NONLINEAR_DECL,
+            f"{MOMENTS_DIALECTS[dialect]['GLOBAL']} ".lstrip(),
+        )
+        for placeholder, value in FLOAT_TYPES["CUDA"]["complex64"].items():
+            step = step.replace("{{" + placeholder + "}}", value)
+        return chi + lines + step + FUSED_AXIS_SOURCE.read_text()
 
 
 # The base name of the nonlinear store callback in fft_callbacks.cu. Its twins
