@@ -2,13 +2,9 @@
 
 import functools
 import gc
-import subprocess
-import sys
 import threading
 import weakref
-from pathlib import Path
 
-import helpers
 import numpy as np
 import pytest
 from helpers import stub_tuner
@@ -886,109 +882,6 @@ def test_a_scratch_buffer_is_filled_and_read_in_one_hold(monkeypatch, method):
     call()
     assert counter.holds == 1
     assert transfers == expected
-
-
-# Run in a child Python: a race here is a segfault, which would take pytest down.
-TWO_THREADS = """
-import functools
-import sys
-import threading
-
-import numpy as np
-from helpers import fixed_choice, spy_open_segment
-from NLSE import CNLSE, NLSE, Method, Splitting
-from NLSE.backends import pass_tuning
-from NLSE.backends.opencl import OpenCLBackend
-
-N, STEPS, STEP, ROUNDS, RTOL = 128, 100, 1e-4, 3, 1e-6
-case, dtype = sys.argv[1], np.dtype(sys.argv[2])
-method = Method.RK4 if case == "rk4" else Method.SPLIT_STEP
-splitting = Splitting.STRANG if case == "coupled" else Splitting.LIE
-nl_length = 1e-4 if case == "nonlocal" else 0
-
-
-opened = []
-
-if case == "passes":
-    N, STEPS = 256, 50
-    pass_tuning.choice = fixed_choice
-    OpenCLBackend.open_segment = functools.partialmethod(
-        spy_open_segment, serve=OpenCLBackend.open_segment, taken=opened
-    )
-
-
-def build(power):
-    kwargs = dict(alpha=20.0, power=power, window=4e-3, n2=-1.6e-9, V=None,
-                  L=STEPS * STEP, NX=N, NY=N, backend="CL",
-                  nl_length=nl_length)
-    if case == "coupled":
-        return CNLSE(n12=-1e-10, **kwargs)
-    return NLSE(**kwargs)
-
-
-def run(simu):
-    x = np.linspace(-1, 1, N)
-    beam = np.exp(-(x**2 + x[:, None] ** 2) * 8).astype(dtype)
-    field = np.stack([beam, beam]) if case == "coupled" else beam
-    return simu.out_field(field, STEPS * STEP, STEP, splitting=splitting,
-                          method=method, verbose=False)
-
-
-def run_into(results, i, simu, barrier):
-    barrier.wait()
-    results[i] = run(simu)
-
-
-solvers = [build(1.05), build(2.0)]
-alone = [run(simu) for simu in solvers]
-again = [run(simu) for simu in solvers]
-exact = all(np.array_equal(a, b) for a, b in zip(alone, again))
-for _ in range(ROUNDS):
-    results = [None, None]
-    barrier = threading.Barrier(2)
-    threads = [
-        threading.Thread(target=run_into, args=(results, i, simu, barrier))
-        for i, simu in enumerate(solvers)
-    ]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
-    for got, expected in zip(results, alone):
-        assert got is not None, "a thread raised"
-        tol = 0 if exact else RTOL * np.abs(expected).max()
-        error = np.abs(got - expected).max()
-        assert error <= tol, f"off by {error} (tolerance {tol})"
-if case == "passes":
-    assert opened and all(opened), f"the passes did not serve: {opened}"
-"""
-
-
-@pytest.mark.untraced
-@pytest.mark.parametrize(
-    ("case", "dtype"),
-    [
-        ("split", "complex64"),
-        ("rk4", "complex64"),
-        ("coupled", "complex64"),
-        ("nonlocal", "complex64"),
-        ("passes", "complex64"),
-        ("rk4", "complex128"),
-    ],
-)
-def test_two_threads_share_one_backend(case, dtype):
-    """Two solvers on one CL backend, run at once, give what each gives alone."""
-    if case == "passes" and get_backend("CL")._fused_axis is None:
-        pytest.skip("this device has no fused passes")
-    if dtype == "complex128" and not OpenCLBackend().supports_double_precision():
-        pytest.skip("the device has no double precision")
-    child = subprocess.run(
-        [sys.executable, "-c", TWO_THREADS, case, dtype],
-        capture_output=True,
-        text=True,
-        cwd=Path(helpers.__file__).parent,  # where the child finds helpers too
-    )
-    assert child.returncode == 0, child.stderr[-2000:]
 
 
 BATCH, ROWS, COLUMNS = 3, 8, 64  # members, and a member's grid

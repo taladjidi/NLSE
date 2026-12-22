@@ -9,7 +9,7 @@ from scipy.constants import c, epsilon_0
 from ..backends.backend import Coupling, LinearStep, Splitting
 from ..kernels import moments
 from ..kernels.batching import scalar_value
-from ..kernels.templating import Rk4StageMode
+from ..kernels.templating import RabiPlacement, Rk4StageMode
 from ..utils import __BACKEND__
 from .nlse import (
     CHI_WAVELENGTH_RTOL,
@@ -1156,6 +1156,13 @@ class CNLSE(NLSE):
     def _nonlinear_step(self, A, A_sq, V_scaled, dz):
         """Apply both components' real-space terms in a run, as ``NLSE`` its one."""
         potentials = (V_scaled, self._V2_scaled)
+        # MLX has none: its components are slices of a graph, not copies.
+        in_place = getattr(self._backend.kernels, "coupled_nonlinear_step", None)
+        if in_place is not None and self._can_fuse():
+            physics = (*self._coupled_constants(), None)
+            rank = len(self._last_axes)
+            in_place(A, *potentials, dz, physics, RabiPlacement.NONE, rank)
+            return A
         halves = self._interacted_components(A, A_sq, potentials, dz)
         self._set_components(A, *halves)
         return A

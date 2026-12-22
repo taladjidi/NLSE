@@ -129,9 +129,9 @@ WINDOW = N_PTS * PIXEL / CELLS_PER_PIXEL  # m
 # One step for both shapes: the triangle is sampled every T/192, so that T/4 and
 # T/2 fall on a sample (0.08 T does not: the nearest is 0.078 T), the disk every
 # T/56, for 2T/7, T and 2T.
-TIME_STEP = PERIOD / 10752  # s, under the split-step limit the solver derives
-TRIANGLE_STEPS_PER_SAMPLE = 56
-DISK_STEPS_PER_SAMPLE = 192
+TIME_STEP = PERIOD / 5376  # s, under the split-step limit the solver derives
+TRIANGLE_STEPS_PER_SAMPLE = 28
+DISK_STEPS_PER_SAMPLE = 96
 FRAME_STRIDE = 2  # one noisy image of the triangle in the animation every two samples
 # Fig. 5's points are about 0.05 T apart (read off the figure): one noisy image
 # every T/24 for the triangle, every T/28 for the disk, strides that keep the
