@@ -7160,6 +7160,12 @@ Both trees chose the same step in every row, and the same shapes on CUPY. On
 OpenCL shapes differ between rounds of one tree as between trees, by 0.2% on a
 2048² pair (RTX 3050).
 
+**Building the candidates' kernels on threads — rejected.** The first `out_field` on
+a grid builds every candidate. On 4 threads at 1024², from empty caches (RTX 3050), it
+takes 10.3 s instead of 14.5 on CUPY and 32 to 33 instead of 41.3 on OpenCL, a pair 5.4
+instead of 7.2 and 14.5 to 15.8 instead of 18.5 to 19.5; 8 threads do no better. A
+quarter off a cost paid once a grid does not carry the pool.
+
 ### Coupled pairs in the fused-axis passes (2026-12-22)
 
 **One group takes a line of both components — deployed**, since the medium and the
@@ -7239,7 +7245,12 @@ without the loss / without both:
 |---|---|---|---|
 | OpenCL, M3 Max, one field, a pass an axis | 0.108 / 0.102 / 0.096 | 0.423 / 0.402 / 0.376 | 2.304 / 2.175 / 2.023 |
 | OpenCL, M3 Max, a pair, two passes | 0.306 / 0.293 / 0.277 | 1.501 / 1.452 / 1.396 | no such pass fits |
-@@LS3BOX@@
+| CUPY, RTX 3050, one field, a pass an axis | 0.153 / 0.150 / 0.146 | 0.675 / 0.650 / 0.630 | 3.916 / 3.774 / 3.047 |
+| CUPY, RTX 3050, a pair, two passes | 0.568 / 0.564 / 0.561 | 2.592 / 2.533 / 2.441 | 16.73 / 15.24 / 14.98 |
+| OpenCL, RTX 3050, one field, a pass an axis | 0.155 / 0.147 / 0.145 | 0.684 / 0.652 / 0.645 | 3.748 / 3.797 / 3.879 |
+| OpenCL, RTX 3050, a pair, two passes | 0.552 / 0.542 / 0.521 | 2.529 / 2.490 / 2.437 | 15.55 / 15.42 / 15.12 |
+
+One cell of twelve loses: one field at 4096² on the RTX 3050's OpenCL, 1 to 3%.
 
 A batch builds a term if one member has it. Maps held on the device always have
 both: reading them would cost a round trip. The tuner times the full build.
@@ -7285,6 +7296,10 @@ measured, alone, 1 to 64 steps a launch: 11.99 to 1.71 us a step for one line of
   the opening and closing halves of a merged Strang run cost no launch.
 - **Potential.** Read at each step, not held in registers: it costs 0 to 3% of a
   step in eight of the nine cells above, 12% at 64 x 1024.
+- **Two flags fewer.** The kernel took one flag for each transform, always equal: a
+  null P now says both. A launch of 64 steps takes 0.84 to 0.94 of its time on CUPY and
+  0.91 to 0.95 on OpenCL, a grid's line pass 0.99 to 1.00 (RTX 3050, medians of
+  interleaved rounds, 1 to 1024 lines of 1024 or 4096).
 - **Grids.** Their line pass does not loop (`PART_` 1): the PTX of 40
   builds (five lengths, 8 and 16 slots, three media and the pair) is the base's.
   The half step that opens a Strang or Yoshida run on a grid uses the looping
