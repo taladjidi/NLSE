@@ -122,6 +122,18 @@ Kerr medium of one value a field. A coupled, non-local or chi(I) run takes its
 linear steps in the same passes. While it
 lasts, a run holds one more field in memory, four with RK4.
 
+A line of a power of two points, 64 or more (`NLSE_1d`, and the pairs of
+`CNLSE_1d`, with their Rabi coupling), fits in one core's cache. A thread takes
+one line, or one pair, through all the steps of a run, or up to the next callback,
+with the same transforms, then takes the next of the batch
+([optimization log](optimization-log.md#a-line-stays-in-its-core-2026-12-22)).
+With as many lines as threads, or more, nothing is tuned. With fewer, threads are
+left idle that FFTW and the kernels would use, so the first run on that many lines
+of that length and dtype races the two and keeps the usual step unless a line to a
+thread beats it by 10%. A pair is raced as one: its line step, coupled, against the
+usual step of as many uncoupled lines, which costs less. Each parameter must have
+one value a line; V may vary along it.
+
 On the other grids, a 2D split step can run in blocks sized to the processor's
 caches.
 

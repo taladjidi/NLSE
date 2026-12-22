@@ -4511,6 +4511,48 @@ Not done: low-storage forms of classic RK4 with three registers (Blum's) save
 one field of traffic in some stages and add a combination to each; and an
 out-of-place FFTW plan for the runs left on the host path, whose copy stays.
 
+### A line stays in its core (2026-12-22)
+
+A step of `NLSE_1d` or `CNLSE_1d` was a call from Python for each stage, over the
+whole batch: two transforms, the propagator, the nonlinear step. A line of 1024
+points holds 8 KB, less than a core's first cache, and its step cost more in calls and in
+waking threads than in arithmetic.
+
+A run now hands the native library all its steps up to the next callback
+(`native/cpu/line.cpp`). The threads share out the lines of the batch, one at a
+time, and each takes its line through every step, on the transforms of the
+mixed-domain step ("The CPU split step held in the mixed domain"): frequencies in
+bit-reversed order, the propagator put in that order once a run. The two lines of a
+`CNLSE_1d` pair are stepped together, so the coupled nonlinear step reads both
+densities from registers, and the Rabi rotation stands between the two nonlinear
+lengths around it. complex64 adds each step's change to the field in space, as the
+solver's own step does; complex128 takes the propagator whole.
+
+It takes lines of a power of two points from 64 up, split step, one value of each
+parameter a line, V real or complex. A pair's loss is solved in closed form where
+the solver's step solves it (`pair_solved`, `native/cpu/kernels_isa.cpp`). RK4, non-local and chi(I) runs and the other
+lengths keep the solver's steps.
+
+Accuracy, against the solver's own steps: complex128 within 1e-13 relative. complex64
+within 1e-6 a linear sub-step (Yoshida has three): Yoshida reads 1.07e-6, where each
+is about 1e-6 from complex128 (lossy: 8.8e-7 here, 1.1e-6 for the solver's steps).
+Over 1e5 lossless complex64 steps at 64 points the norm stays within 2e-5; the
+solver's own drifts by 1.2e-5, and taking the propagator whole at complex64 by 2.1e-3.
+
+With at least as many lines as threads, each thread has a line and nothing is
+measured. With fewer, threads are idle, and a long enough line runs faster on the
+solver's steps, whose transforms share it out: no length is written down for that,
+the first run races the two (`cpu_tuning.line_threads`), by the rounds, the control
+and the margin of the blocked step's race, and caches the answer by members,
+components, points, dtype and threads. A round covers at least the points of 4 steps
+of a 64 x 64 grid, 256 steps of a line of 64: 4 of those are over in microseconds.
+
+@@TABLE_Y1@@
+
+Not done: RK4 on a line, which needs a loop over the stages, three more arrays a
+thread and an entry of its own, about 100 lines; and one long line split over
+threads.
+
 ## OpenCL (PyOpenCL + VkFFT)
 
 **Native OpenCL C kernels instead of PyOpenCL array expressions — deployed.**

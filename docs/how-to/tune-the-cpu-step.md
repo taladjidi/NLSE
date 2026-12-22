@@ -42,7 +42,8 @@ every tuning of a process.
 - To stop runs from measuring, set
   `NLSE.backends.cpu_tuning.TUNE_ON_FIRST_RUN = False` before the first run;
   unmeasured grids then take the usual step until `tune_cpu_step` measures
-  them.
+  them. So do fewer lines than threads (`NLSE_1d`, `CNLSE_1d`), which only a run
+  measures; as many lines as threads need no measurement.
 
 ## Size the thread pool
 

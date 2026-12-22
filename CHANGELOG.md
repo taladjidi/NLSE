@@ -83,6 +83,10 @@
   from 3.49 to 2.18 us for one line of 256 points, 11.1 to 7.5 for 64 of 1024
   and 295 to 262 for 512 of 4096; one line of 4096 gains nothing (CUPY, RTX
   3050); pairs are not timed. The field is the same bit for bit.
+- **`NLSE_1d` and `CNLSE_1d` on the CPU take each line through a whole run on one
+  thread**, on a power of two points from 64, split step (`libnlse_cpu` ABI 24).
+  Fewer lines than threads are raced against the usual step, once, at their first
+  run. @@Y1@@ (`docs/optimization-log.md`, "A line stays in its core").
 - **The phase-front page's scan runs its points side by side on Metal**
   (`SCAN_THREADS = 4`; serial on CPU, where four attempts oversubscribe
   FFTW's and alkalichi's thread pools, and on CuPy, whose workers have no
