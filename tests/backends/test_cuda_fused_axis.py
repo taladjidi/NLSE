@@ -28,9 +28,12 @@ from NLSE.backends.steady_step import StepKind
 from NLSE.kernels import cupy_fused_axis
 from NLSE.kernels.fused_axis import (
     LENGTHS,
+    AxisPass,
     FusedAxisMedium,
     KerrMedium,
+    MediumTerms,
     PassShape,
+    medium_defines,
 )
 
 LINES = 4  # lines of a 1D batch: any count is served
@@ -1091,6 +1094,24 @@ def test_a_callback_set_medium_reopens_a_chi_run_in_the_passes(monkeypatch):
         results.append(cp.asarray(out))
     assert len(taken) == 2 and all(taken), taken
     assert relative_l2(*results) < MAIN_RTOL
+
+
+@pytest.mark.parametrize("stage", [1, 3])
+@pytest.mark.parametrize("n, tile", [(1024, 4), (2048, 2)])
+def test_rk4_s_columns_spill_no_register(n, tile, stage):
+    """In 256 threads a block, which may hold 255 registers each."""
+    medium = KerrMedium(None, None, MediumTerms(loss=True, saturation=True))
+    passes = cupy_fused_axis.FusedAxisKernels(PassShape(n, 16, tile, 2, 4))
+    kernel = passes._kernel(
+        "rk4_col",
+        AXIS_=int(AxisPass.RK4),
+        COLUMN_=1,
+        MEDIUM_=int(FusedAxisMedium.KERR),
+        STAGE_=stage,
+        LAST_=0,
+        **medium_defines(medium),
+    )
+    assert kernel.local_size_bytes == 0
 
 
 def test_a_shape_cufft_steps_faster_is_handed_back(monkeypatch):

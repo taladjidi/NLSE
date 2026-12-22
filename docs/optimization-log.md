@@ -7396,6 +7396,36 @@ One cell of twelve loses: one field at 4096² on the RTX 3050's OpenCL, 1 to 3%.
 A batch builds a term if one member has it. Maps held on the device always have
 both: reading them would cost a round trip. The tuner times the full build.
 
+**RK4's columns at one block an SM — deployed** (2026-12-22). `launch_bounds` asked every
+column kernel for two blocks an SM, which caps it at 128 registers a thread. RK4's column
+pass wants about 240, so NVRTC spilled 520 to 640 bytes a thread to memory. Asking for one
+block lifts the cap; the tuner then takes a narrower tile. Column shapes raced in one
+process, 5 rounds, median [min, max], `complex64`, loss and saturation, no potential (RTX
+3050, CuPy 14.2.0):
+
+| grid | points a thread, columns a block | blocks asked | ms a step | registers, bytes spilled (two kernels) |
+|---|---|---|---|---|
+| 1024² | 16, 8 (tuned before, one run) | 2 | 1.827 [1.824, 1.835] | 128, 616 and 128, 488 |
+| 1024² | 16, 4 | 1 | **1.301** [1.298, 1.305] | 234, 0 and 255, 0 |
+| 1024² | 16, 2 (tuned before, another run) | 1 | 1.506 [1.502, 1.508] | 234, 0 and 255, 0 |
+| 1024² | 8, 4 | 1 | 1.416 [1.412, 1.419] | 127, 32 and 128, 48 |
+| 2048² | 16, 4 (tuned before) | 2 | 8.548 [8.518, 8.563] | 128, 640 and 128, 520 |
+| 2048² | 16, 2 | 1 | **6.498** [6.484, 6.506] | 244, 0 and 255, 0 |
+| 2048² | 8, 2 | 1 | 6.583 [6.496, 6.653] | 128, 16 and 128, 24 |
+
+At 1024² the old tuner took 8 columns in one run and 2 in another; 2 columns do not spill
+under either bound (1.511 ms at two blocks, one timing), so its loss there was 14 % or 29 %.
+
+The other kernels keep their bound: Lie at 2048² spills 32 to 48 bytes and loses 10 % at
+one block (0.758 against 0.685 ms), a pair at 1024² and 2048² changes by 1 % or less. Whole
+runs, each tree on its own tuning, 3 alternated rounds, medians: RK4 1024² 1.492 → 1.291 ms,
+2048² 8.483 → 6.458 ms; 4096² 39.0 against 39.8 ms, inside its spread (30 to 47 ms), so
+unresolved. Lie at 1024² and 2048² and a pair at 1024² change by less than 1 %. The lazy increment grid, with a step resized after every step
+(`adapt_delta_z`): 1024² 0.99 → 0.87 ms a step (one round of three at 1.02), 2048² 2.19 → 1.99.
+
+**`--prec-div=false` on the passes — rejected.** RK4 2048² takes 9.999 ms instead of 8.489
+(before the bound above), a Lie step and a pair change by less than their spread.
+
 ### Many steps of a line in one launch (2026-12-22)
 
 **A 1D run takes up to 64 linear sub-steps a launch on CUPY and OpenCL —

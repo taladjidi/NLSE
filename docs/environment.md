@@ -94,7 +94,7 @@ import's own under `NLSE_FORCE_TUNING=1`. A process that finds
 `cpu_kernels.lock` held runs on the kernels' default task sizes for its whole
 lifetime: it measures at import only, and does not try again.
 
-`cuda_tuning.json` and `cl_tuning.json` are `{"version": "7", "entries": {key:
+`cuda_tuning.json` and `cl_tuning.json` are `{"version": "8", "entries": {key:
 entry}}`, the key `<shape> <axes>D[ V][ pair| polariton][ fused][ non-local|
 RK4][ per axis] <device>`: the field's shape, the transformed axes, ` V` when the
 run has a potential, what a coupled run is, ` fused` where cuFFT's step takes the

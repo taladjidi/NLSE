@@ -3,8 +3,8 @@
 ## Unreleased
 
 Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11
-(10 in 6.0.1), `cuda_tuning.json` version 7 (3), `metal_tuning.json` version 6
-(5), `cl_tuning.json` version 7, new; `libnlse_cpu` ABI 26 (19) and
+(10 in 6.0.1), `cuda_tuning.json` version 8 (3), `metal_tuning.json` version 6
+(5), `cl_tuning.json` version 8, new; `libnlse_cpu` ABI 26 (19) and
 `libnlse_metal` ABI 24 (20). Each grid is measured once more, at its first run.
 
 ### Added
@@ -54,6 +54,11 @@ Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11
   nodes, one row: 0.120 to 0.070 ms a Lie step, M3 Max).
 - **CUPY and OpenCL choose their steps with one tuner**: CUPY now races the
   fused-axis passes against cuFFT's step on grids and coupled pairs too.
+- **An RK4 step on CUPY no longer spills registers**: its column kernel is
+  compiled for one block a multiprocessor. 1.49 to 1.29 ms a step at 1024² and
+  8.48 to 6.46 at 2048²; 4096² is unresolved (RTX 3050, `complex64`) ([A pass an
+  axis, and no potential to test
+  for](docs/optimization-log.md#a-pass-an-axis-and-no-potential-to-test-for-2026-12-22)).
 - **A new step size costs a fraction of what it did.** The propagator is
   multiplied out on the device from one factor per axis, not exponentiated
   over the whole grid on the host: at 2048², `complex64`, 56.7 to 0.32 ms on

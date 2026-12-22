@@ -11,6 +11,8 @@ from .fused_axis import FusedAxisPasses, PassShape, turns
 NVRTC_OPTIONS = ("-std=c++17",)
 # col_pass blocks an SM is asked to hold at once, where their shared memory fits
 COLUMN_BLOCKS_PER_SM = 2
+# rk4_col's: at 2 its threads get 128 registers and spill some 500 bytes (RTX 3050)
+RK4_COLUMN_BLOCKS_PER_SM = 1
 _KERNELS: dict = {}
 
 
@@ -28,9 +30,11 @@ class FusedAxisKernels(FusedAxisPasses):
         """Compile kernel ``name``."""
         smem = self._shapes[name].local_bytes
         per_sm = cp.cuda.Device().attributes["MaxSharedMemoryPerMultiprocessor"]
-        if defines["COLUMN_"]:
-            held = COLUMN_BLOCKS_PER_SM * smem <= per_sm
-            bound = f", {COLUMN_BLOCKS_PER_SM if held else 1}"
+        if name == "rk4_col":
+            bound = f", {RK4_COLUMN_BLOCKS_PER_SM}"
+        elif defines["COLUMN_"]:
+            fit = COLUMN_BLOCKS_PER_SM * smem <= per_sm
+            bound = f", {COLUMN_BLOCKS_PER_SM if fit else 1}"
         else:
             # no bound: one of 1 lets nvcc take registers till a block an SM is left
             bound = ""

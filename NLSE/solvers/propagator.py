@@ -66,6 +66,65 @@ def _increment_factors(first: np.ndarray, rest: np.ndarray, n_fft: int) -> tuple
     return np.expm1(first) / n_fft, np.exp(rest), -np.expm1(-rest) / n_fft
 
 
+def _increment_planes(axes: tuple, delta_z: float) -> tuple | None:
+    """Return the factors of ``P - 1`` over delta_z, grid by grid.
+
+    Args:
+        axes (tuple): ``Propagator._dispersion_planes``'s planes.
+        delta_z (float): Step the propagator advances by.
+
+    Returns:
+        tuple or None: Per grid, the ``(rows, columns, offsets)`` of
+            ``_increment_factors``; None where a factor is not finite or is past
+            INCREMENT_FACTOR_BOUND.
+    """
+    # What overflows here is declined below, and the grid is built whole.
+    with np.errstate(over="ignore", invalid="ignore"):
+        planes = tuple(
+            _increment_factors(first * delta_z, rest * delta_z, 1)
+            for first, rest in axes
+        )
+        bounded = all(
+            np.abs(factor).max() <= INCREMENT_FACTOR_BOUND
+            for plane in planes
+            for factor in plane
+        )
+    return planes if bounded else None
+
+
+def _whole_increment(
+    operator: np.ndarray, delta_z: float, dtype: np.dtype
+) -> np.ndarray:
+    """Return ``P - 1`` over delta_z from the operator on the grid.
+
+    On the host in complex128, rounded once: exp(z) - 1 at the field's width would
+    keep only the rounding of the 1 near K = 0.
+    """
+    exponent = np.multiply(operator, delta_z, dtype=np.complex128, order="C")
+    return np.expm1(exponent, out=exponent).astype(dtype)
+
+
+def _increment_grid(
+    backend: Any, lead: tuple, axes: tuple, dtype: np.dtype, delta_z: float
+) -> Any:
+    """Return ``P - 1`` over the grid on backend, from the operator's terms per axis.
+
+    Args:
+        backend (Any): Where the grid goes.
+        lead (tuple): The operator's axes before the grid's.
+        axes (tuple): ``Propagator._dispersion_planes``'s planes.
+        dtype (np.dtype): complex64.
+        delta_z (float): Step the propagator advances by.
+    """
+    planes = _increment_planes(axes, delta_z)
+    if planes is not None:
+        return backend.increment_grid(lead, planes, dtype)
+    else:
+        operator = np.stack([np.add.outer(first, rest) for first, rest in axes])
+        operator = operator.reshape(lead + operator.shape[1:])
+        return backend.from_numpy(_whole_increment(operator, delta_z, dtype))
+
+
 class StepPropagator:
     """One linear step's propagator, each form of it built when first read, then kept.
 
@@ -384,8 +443,8 @@ class Propagator:
     ) -> StepPropagator:
         """Return ``_built_step``'s propagator, its grid not built yet.
 
-        Except the increment of a dispersion with no split, or past its bound: it
-        is computed here, from the solver as it is now.
+        Except the increment of a dispersion with no split: it is computed here,
+        from the solver as it is now.
         """
         built_for = (dtype, delta_z, cache_key)
         if not self._steps_by_increment(dtype):
@@ -397,18 +456,15 @@ class Propagator:
                 points,
                 built_for,
             )
-        split = self._increment_planes(delta_z)
+        split = self._dispersion_planes()
         if split is None:
-            # On the host in complex128, rounded once: exp(z) - 1 at the field's
-            # width would keep only the rounding of the 1 near K = 0.
-            exponent = np.multiply(
-                self._operator_on_grid(), delta_z, dtype=np.complex128, order="C"
-            )
-            increment = np.expm1(exponent, out=exponent).astype(dtype)
+            increment = _whole_increment(self._operator_on_grid(), delta_z, dtype)
             return self._wrapped(self._backend.from_numpy(increment), built_for)
         else:
             shape = split[0] + self._grid_shape
-            build = functools.partial(self._backend.increment_grid, *split, dtype)
+            build = functools.partial(
+                _increment_grid, self._backend, *split, dtype, delta_z
+            )
             points = self._unnormalized_points(shape)
             return StepPropagator(build, shape, points, built_for)
 
@@ -455,35 +511,6 @@ class Propagator:
             return math.prod(shape[ax] for ax in self._last_axes)
         else:
             return None
-
-    def _increment_planes(self, delta_z: float) -> tuple | None:
-        """Return the factors of ``P - 1`` over delta_z, grid by grid.
-
-        Args:
-            delta_z (float): Step the propagator advances by.
-
-        Returns:
-            tuple or None: ``(lead, planes)`` as ``_dispersion_planes``, each plane
-                the ``(rows, columns, offsets)`` of ``_increment_factors``; None
-                without a split, or where a factor is not finite or is past
-                INCREMENT_FACTOR_BOUND.
-        """
-        split = self._dispersion_planes()
-        if split is None:
-            return None
-        lead, axes = split
-        # What overflows here is declined below, and the grid is built whole.
-        with np.errstate(over="ignore", invalid="ignore"):
-            planes = tuple(
-                _increment_factors(first * delta_z, rest * delta_z, 1)
-                for first, rest in axes
-            )
-            bounded = all(
-                np.abs(factor).max() <= INCREMENT_FACTOR_BOUND
-                for plane in planes
-                for factor in plane
-            )
-        return (lead, planes) if bounded else None
 
     def _steps_by_increment(self, dtype: np.dtype) -> bool:
         """Whether a field of dtype takes its linear step as A + IFFT((P - 1) FFT(A)).
