@@ -11,8 +11,8 @@ import types
 
 import numpy as np
 import pytest
-from helpers import LINE_SOLVERS, make
-from NLSE import NLSE, Method, NLSE_1d
+from helpers import LINE_SOLVERS, WINDOW, make
+from NLSE import NLSE, Method, NLSE_1d, NLSE_3d
 from NLSE.backends import (
     get_backend,
     list_available_backends,
@@ -27,6 +27,7 @@ from NLSE.backends.steady_step import (
     Scheme,
     SteadyStep,
     StepKind,
+    VolumePasses,
 )
 from NLSE.kernels.fused_axis import PassShape, Stepped
 
@@ -44,6 +45,8 @@ BATCH_OF_LINES = StepKind((LINES, N), 1)
 PER_AXIS, NONLOCAL, RK4 = (
     StepKind((N, N), 2, scheme=scheme, per_axis=True) for scheme in Scheme
 )
+# Three lengths, so that no axis's shape passes for another's.
+VOLUME = StepKind((64, 128, N), 3, per_axis=True)
 SMOOTHED = 60e-6  # m, a non-local response's length
 # The kernels a step may launch on the backend's own path.
 STEP_KERNELS = (
@@ -155,6 +158,8 @@ def forbid(*args, **kwargs):
         PER_AXIS,
         NONLOCAL,
         RK4,
+        VOLUME,
+        dataclasses.replace(VOLUME, shape=(2, *VOLUME.shape)),
     ],
     ids=str,
 )
@@ -162,12 +167,13 @@ def test_a_choice_is_measured_once_and_read_back(kind, potential, device, monkey
     """A measured choice fits the device, and the next process reads it."""
     kind = dataclasses.replace(kind, potential=potential)
     first = pass_tuning.choice(kind, device)
+    shapes = (first.line, first.column, first.middle)
     if first == LIBRARY:
-        assert first.line is None and first.column is None
+        assert not any(shapes)
     else:
-        assert device.fits(first.line) and first.line.tile == kind.stepped.lines
-        assert (first.column is None) == (kind.axes == 1)
-        assert first.column is None or device.fits(first.column)
+        assert all(map(device.fits, shapes[: kind.axes]))
+        assert first.line.tile == kind.stepped.lines
+        assert not any(shapes[kind.axes :])
     cache = json.loads(device.tuning_path().read_text())
     assert cache["version"] == pass_tuning.CACHE_VERSION
     assert [e["step"] for e in cache["entries"].values()] == [first.step.value]
@@ -213,7 +219,11 @@ def as_library(kind, device, *, asked):
 @pytest.mark.parametrize("well", [False, True], ids=["no V", "a potential"])
 @pytest.mark.parametrize(
     ("solver", "scheme"),
-    [(NLSE_1d, Scheme.LOCAL), *((NLSE, scheme) for scheme in Scheme)],
+    [
+        (NLSE_1d, Scheme.LOCAL),
+        *((NLSE, scheme) for scheme in Scheme),
+        (NLSE_3d, Scheme.LOCAL),
+    ],
 )
 def test_the_library_step_raced_is_the_solver_s(
     solver, scheme, well, sweep, device, monkeypatch
@@ -227,9 +237,13 @@ def test_the_library_step_raced_is_the_solver_s(
         if hasattr(kernels, name):
             counted = functools.partialmethod(noted, getattr(kernels, name), calls)
             monkeypatch.setattr(kernels, name, counted)
-    grid = (N,) if solver in LINE_SOLVERS else (N, N)
+    grid, more = (N,) if solver in LINE_SOLVERS else (N, N), {}
+    if solver is NLSE_3d:
+        grid = (64, 64, 64)
+        more = {"NZ": 64, "energy": 1e-6, "D0": 1e-26, "vg": 2e8}
+        more["window"] = (WINDOW, WINDOW, 1e-12)
     V = np.full(grid, 1e-6, np.float32) if well and not sweep else None
-    simu = make(solver, device.backend.name, N, V=V)
+    simu = make(solver, device.backend.name, grid[0], V=V, **more)
     shape = grid
     if sweep:
         shape = (LINES, *grid)
@@ -263,6 +277,23 @@ def test_the_one_axis_passes_raced_run_a_field_of_zeros(scheme, batch, device):
         launch()
     assert not np.any(device.backend.to_numpy(steady.field))
     assert body.steps == (1 if scheme is Scheme.RK4 else 2)
+
+
+@pytest.mark.parametrize("batch", [(), (LINES,)], ids=["one", "a batch"])
+def test_the_passes_of_a_volume_raced_run_a_field_of_zeros(batch, device):
+    """A pass along each axis, and what a run repeats, within their buffers."""
+    kind = dataclasses.replace(VOLUME, shape=(*batch, *VOLUME.shape), potential=True)
+    steady = SteadyStep(device, kind)
+    passes = VolumePasses(steady)
+    ny, nx, nt = VOLUME.shape
+    line = device.built(PassShape(nt, 8, pad_shift=0))
+    column, middle = (device.built(PassShape(n, 8, 2, pad_shift=0)) for n in (nx, ny))
+    body = passes.body(line, column, middle)
+    launches = (passes.line(line), passes.column(column), passes.middle(middle))
+    for launch in (*launches, body.launch):
+        launch()
+    assert not np.any(device.backend.to_numpy(steady.field))
+    assert body.steps == 2
 
 
 def launch_small_groups(passes, name, *call, launch):
@@ -359,9 +390,9 @@ class StandInPasses:
         """Return a line pass's cost."""
         return cost_of_shape(shape)
 
-    column = line
+    column = middle = line
 
-    def body(self, line, column):
+    def body(self, *shapes):
         """Return what a run repeats, or fail as a device does."""
         if isinstance(self._share, Exception):
             raise self._share
@@ -392,6 +423,7 @@ def stand_in_step(monkeypatch, plans, fused=None, axes=None):
     monkeypatch.setattr(pass_tuning, "SteadyStep", step)
     by_axis = functools.partial(StandInPasses, step=Step.AXES)
     monkeypatch.setattr(pass_tuning, "AXIS_PASSES", dict.fromkeys(Scheme, by_axis))
+    monkeypatch.setattr(pass_tuning, "VolumePasses", by_axis)
     passes = functools.partial(StandInPasses, step=Step.PASSES)
     monkeypatch.setattr(pass_tuning, "FusedPasses", passes)
 
@@ -426,6 +458,8 @@ def test_the_passes_serve_only_where_they_beat_the_library_clearly(
         (NONLOCAL, 0.5, 1.0, Step.LIBRARY),
         (RK4, 0.5, 0.9, Step.AXES),
         (RK4, 0.5, 1.0, Step.LIBRARY),
+        (VOLUME, 0.5, 0.9, Step.AXES),
+        (VOLUME, 0.5, 1.0, Step.LIBRARY),
     ],
 )
 def test_the_fastest_step_a_kind_takes_wins(
@@ -463,6 +497,7 @@ def test_an_entry_of_passes_a_kind_is_not_in_is_measured_again(tmp_path, monkeyp
     device = StandInDevice(tmp_path / "tuning.json")
     axes = dataclasses.replace(PASSES, step=Step.AXES)
     kinds = {PER_AXIS: axes, NONLOCAL: axes, RK4: axes, GRID: LIBRARY}
+    kinds[StepKind((N, N, N), 3, per_axis=True)] = LIBRARY  # no middle pass named
     entries = {
         pass_tuning._cache_key(kind, device): pass_tuning._entry(axes) for kind in kinds
     }

@@ -859,36 +859,56 @@ class Propagator:
         return None if any(plane is None for plane in factors) else factors
 
     def _axis_increments(self, step: StepPropagator) -> tuple | None:
-        """Return the propagator as a step of one axis, then one of the other, if known.
+        """Return the propagator as a step of each axis, one after the other, if known.
 
         ``P = exp(f) exp(g)``, f along the first axis of a plane and g along the
         second, so ``A += IFFT(p FFT(A))`` along each axis with its increment, p =
         ``(exp(f) - 1) / NY`` and ``(exp(g) - 1) / NX``, is the step, in either
-        order. Known as ``_plane_factors`` are, and where the field steps by
-        increment.
+        order; a volume's has a third. Known as ``_plane_factors`` are, and where the
+        field steps by increment.
 
         Args:
             step (StepPropagator): The propagator the kernel is handed.
 
         Returns:
-            tuple or None: ``(along_y, along_x)`` on the device, the planes of
-                ``propagator.reshape(-1, NY, NX)`` end to end in each; None where
-                one is not finite or is past INCREMENT_FACTOR_BOUND.
+            tuple or None: ``(along_y, along_x)`` on the device, a volume's followed by
+                ``along_t``, the grids of ``propagator.reshape(-1, NY, NX)`` end to end
+                in each; None where one is not finite or is past
+                INCREMENT_FACTOR_BOUND.
         """
         built = self._built_now(step)
-        split = None if built is None else self._dispersion_planes()
-        if (
-            built is None
-            or split is None
-            or len(self._last_axes) != FUSED_TRANSFORM_AXES
-            or not self._steps_by_increment(built[0])
-        ):
+        grids = None if built is None else self._terms_per_axis()
+        if built is None or grids is None or not self._steps_by_increment(built[0]):
             return None
         else:
-            args = (split[1], *built)
+            args = (grids, *built)
             return self._cached(
                 step.factors, ("axes",), self._increments_by_axis, *args
             )
+
+    def _terms_per_axis(self) -> tuple | None:
+        """Return ``_dispersion_planes``'s planes, a volume's with a term an axis.
+
+        Returns:
+            tuple or None: Per grid, its axes' terms, first axis first; None for one
+                axis, or a cross term between any two.
+        """
+        split = self._dispersion_planes()
+        if split is None or len(self._last_axes) == FUSED_TRANSFORM_AXES:
+            return split and split[1]
+        else:
+            key = (*self._propagator_rk4_cache_key(), "terms")
+            return self._dispersion_cached(key, self._split_volumes, split[1])
+
+    def _split_volumes(self, volumes: tuple) -> tuple | None:
+        """Return ``_terms_per_axis``'s of volumes, each ``(first, (x, t) plane)``."""
+        grids = []
+        for first, plane in volumes:
+            axes = self._split_operator(plane)
+            if axes is None:
+                return None
+            grids.append((first, *axes))
+        return tuple(grids)
 
     def _increments_by_axis(
         self, planes: tuple, dtype: np.dtype, delta_z: float
@@ -896,7 +916,7 @@ class Propagator:
         """Return ``_axis_increments``'s, in complex128, then rounded once.
 
         Args:
-            planes (tuple): ``_dispersion_planes``'s planes.
+            planes (tuple): ``_terms_per_axis``'s.
             dtype (np.dtype): Complex dtype of the field.
             delta_z (float): Step the propagator advances by.
         """

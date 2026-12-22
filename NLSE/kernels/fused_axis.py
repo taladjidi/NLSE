@@ -1,7 +1,7 @@
 """The fused-axis passes' shapes, media and launches, for CUDA and OpenCL.
 
 A 2D step in two passes over the field, or n of them in n + 1 passes of one axis
-each, and 1D steps in one, many a launch, each from real space to real space
+each, n 3D ones in 2 n + 1, and 1D steps in one, many a launch, each from real space to real space
 (``shared_source/fused_axis.h``), where a transform library's path takes four or
 more. Each adds an increment, of one axis or the grid's
 ``IFFT((P - 1)/N FFT(A))`` to the field (``NLSE._steps_by_increment``); the
@@ -21,8 +21,11 @@ import numpy as np
 from .templating import AxisPass, FusedAxisMedium
 
 LENGTHS = (256, 512, 1024, 2048, 4096)  # points, what the kernels transform
-# The most axes the passes transform: a grid's, col_pass then line_pass.
-GRID_AXES = 2
+# Of a volume's axes: the shorter ones are measured on volumes alone, 128 x 128 x 128
+# and 256 x 256 x 64 (docs/optimization-log.md, "Volumes in passes of one axis").
+VOLUME_LENGTHS = (64, 128, *LENGTHS)
+GRID_AXES = 2  # a grid's, col_pass then line_pass
+VOLUME_AXES = 3  # a volume's, in passes of one axis each: the most transformed
 # The axes a run's one-axis passes take in turn: AxisStep's lines, then its columns.
 PASS_AXES = 2
 RK4_STAGES = 4  # of an RK4 step
@@ -59,7 +62,7 @@ class PassShape(NamedTuple):
     """How a pass shares a transform out among its threads, and its local memory.
 
     Attributes:
-        n (int): The length, one of ``LENGTHS``.
+        n (int): The length, one of ``VOLUME_LENGTHS``.
         slots (int): Points a thread holds, a power of 2 from 2 to 16.
         tile (int): Columns per group of a column pass; lines of a line pass's,
             ``Stepped.lines``.
@@ -285,19 +288,32 @@ class Kick(NamedTuple):
 
 
 class AxisStep(NamedTuple):
-    """A grid's linear sub-step as two steps of one axis each, in either order.
+    """A linear sub-step as steps of one axis each, in any order.
 
-    ``P = exp(f(ky)) exp(g(kx))``: each axis's increment, 1/n in it, complex64 on
-    the device, its grids' ``planes`` rows end to end, the field's grids taking them
-    in turn.
+    ``P = exp(f(ky)) exp(g(kx))`` on a grid, with ``exp(h(kt))`` on a volume: each
+    axis's increment, 1/n in it, complex64 on the device, its grids' ``planes`` rows
+    end to end, the field's grids taking them in turn.
 
     Attributes:
-        lines (array): ``(exp(g) - 1) / nx``, planes * nx values.
-        columns (array): ``(exp(f) - 1) / ny``, planes * ny values.
+        lines (array): The last axis's, ``(exp(g) - 1) / nx``, planes * nx values.
+        columns (array): The second to last's, ``(exp(f) - 1) / ny``, planes * ny.
+        middle (array or None): The first axis's of a volume, taken between the other
+            two; one row, the volume's. None on a grid.
     """
 
     lines: Any
     columns: Any
+    middle: Any = None
+
+
+def slab_shape(shape: tuple) -> tuple:
+    """Return the grids whose columns are a volume's first axis, in the same memory.
+
+    Args:
+        shape (tuple): The field's, ``(*batch, ny, nx, nt)``.
+    """
+    *batch, ny, nx, nt = shape
+    return (*batch, ny, nx * nt)
 
 
 class Smoothing(NamedTuple):

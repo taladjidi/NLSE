@@ -856,10 +856,10 @@ class CuPyFusedAxis(FusedAxisDevice):
     def passes(self, kind: StepKind) -> tuple | None:
         """Return a shape's passes as ``FusedAxisDevice.passes`` does.
 
-        None too where its grids outnumber a launch's.
+        None too where its grids, a volume's planes, outnumber a launch's.
         """
         grids = math.prod(kind.shape[:-GRID_AXES])
-        if kind.axes == GRID_AXES and grids > _max_grids():
+        if kind.axes >= GRID_AXES and grids > _max_grids():
             return None
         return super().passes(kind)
 

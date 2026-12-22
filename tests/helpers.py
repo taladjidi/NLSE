@@ -19,7 +19,7 @@ from NLSE import (
     Splitting,
 )
 from NLSE.backends import get_backend, list_available_backends, pass_tuning
-from NLSE.kernels.fused_axis import GRID_AXES, PassShape
+from NLSE.kernels.fused_axis import PassShape
 from NLSE.solvers.parameter import GridAttribute
 from scipy.constants import atomic_mass, c, epsilon_0
 
@@ -58,11 +58,10 @@ def fixed_choice(
     """Stand for the tuner: these passes serve in this shape, wherever they can."""
     if step not in pass_tuning.families(kind):
         return pass_tuning.LIBRARY
-    column = None
-    if kind.axes == GRID_AXES:
-        column = PassShape(kind.shape[-2], slots, tile, pad_shift=0)
-    line = PassShape(kind.shape[-1], slots, kind.stepped.lines, pad_shift=0)
-    return pass_tuning.Choice(step, line, column)
+    *others, n = kind.shape[-kind.axes :]
+    line = PassShape(n, slots, kind.stepped.lines, pad_shift=0)
+    columns = (PassShape(n, slots, tile, pad_shift=0) for n in reversed(others))
+    return pass_tuning.Choice(step, line, *columns)
 
 
 def stub_tuner(monkeypatch):
