@@ -12,6 +12,8 @@ from typing import Any, Protocol
 import numpy as np
 import numpy.typing as npt
 
+from .. import progress
+
 
 class DeviceError(Exception):
     """A device failed work it had accepted, so the fields that work wrote are wrong.
@@ -422,6 +424,9 @@ class Backend(ABC):
     # Held through a run. A lock where runs share state their steps write, as CUPY's
     # share a cuFFT plan's buffers: two threads' runs then take turns.
     run_lock: contextlib.AbstractContextManager = contextlib.nullcontext()
+
+    # Seconds of steps a native call takes, about: how long it holds off Ctrl-C.
+    run_seconds = progress.PROGRESS_SECONDS
 
     def __init__(self) -> None:
         """Start with no FFT plan cached: ``build_fft`` adds them."""

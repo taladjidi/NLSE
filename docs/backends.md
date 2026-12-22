@@ -36,12 +36,12 @@ a run in another thread. OpenCL and MLX interleave the runs' launches.
 
 ## Long runs
 
-Every backend cuts a run into calls of about 0.1 s, so Ctrl-C stops it between
-two calls. With a callback a call is one step, unless every callback says how
-many it can skip ([`steps_ahead`](callbacks.md#skipping-steps-steps_ahead)).
-An excitation of your own makes every call one step. So does
-`DDGPE.laser_excitation` beside another callback, or with time profiles that are
-not 1D NumPy arrays.
+Every backend cuts a run into calls of about 0.1 s (0.5 s on the CPU), so Ctrl-C
+stops it between two calls. With a callback a call is one step, unless every
+callback says how many it can skip
+([`steps_ahead`](callbacks.md#skipping-steps-steps_ahead)). An excitation of
+your own makes every call one step. So does `DDGPE.laser_excitation` beside
+another callback, or with time profiles that are not 1D NumPy arrays.
 
 ## NLSE_radial's transform
 

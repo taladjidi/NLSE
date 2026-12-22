@@ -36,6 +36,10 @@ PAIR = 2
 # bool, signed and unsigned integers.
 DOUBLE_KINDS = "biu"
 
+# Seconds of a native call; each opens and closes the mixed domain, 12 ms at
+# 4096² against 38 a step (Ryzen 3 4100, 2026-12-22).
+RUN_SECONDS = 0.5
+
 
 class CPUPlan:
     """What the CPU backend builds for a transform: FFTW plans, and a blocked step.
@@ -462,6 +466,8 @@ class CPUBackend(Backend):
     # Taken where the grid was measured to gain from it (cpu_tuning).
     has_linear_nonlinear_step = True
     has_blocked_linear_step = True
+
+    run_seconds = RUN_SECONDS
 
     @property
     def name(self) -> str:

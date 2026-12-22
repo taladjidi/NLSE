@@ -283,7 +283,8 @@ class Propagation:
 
     Each segment -- to L where the run leaves the medium, then on to z -- is
     opened on the backend where it takes it, else on a ``HostStepper``, and
-    advanced a run at a time: about ``progress.PROGRESS_SECONDS`` of steps
+    advanced a run at a time: about the
+    backend's ``run_seconds`` of steps
     without callbacks, so Ctrl-C stops a run between two; with them, as many
     as every callback's ``steps_ahead`` lets the run take unseen (``_steps_ahead``),
     within the same pace, and one step where one has none or the solver has an
@@ -329,7 +330,7 @@ class Propagation:
         )
         # A run's own, from FIRST_RUN_STEPS: the first chance to stop comes a
         # step in, whatever the last run timed.
-        self._pacer = progress.Pacer()
+        self._pacer = progress.Pacer(solver._backend.run_seconds)
         # The position is a compensated sum: a plain one drifts past
         # STEP_ROUNDOFF within 1e4 steps and the run then takes a sliver more.
         self._z_sum = self._z_lost = 0.0
