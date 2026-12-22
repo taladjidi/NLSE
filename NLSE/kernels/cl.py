@@ -1999,12 +1999,7 @@ class OpenCLKernels:
             return A
 
         # Linear step: FFT → propagator multiply → IFFT
-        plan.fft(A, A)
-        self.apply_propagator(A, propagator)
-        if unnorm_ifft:
-            plan.ifft_unnorm(A, A)
-        else:
-            plan.ifft(A, A)
+        self.linear_step(A, propagator, plan, unnorm_ifft)
 
         # Nonlinear step
         self._nonlinear_step(A, V_scaled, dz, alpha, g, Isat)
@@ -2292,12 +2287,7 @@ class OpenCLKernels:
             return A
 
         # Linear step: FFT → propagator multiply → IFFT (on full 2*N_sq)
-        plan.fft(A, A)
-        self.apply_propagator(A, propagator)
-        if unnorm_ifft:
-            plan.ifft_unnorm(A, A)
-        else:
-            plan.ifft(A, A)
+        self.linear_step(A, propagator, plan, unnorm_ifft)
 
         self._coupled_nonlinear(
             A, V1_scaled, V2_scaled, dz, physics, closing, plan.grid_rank

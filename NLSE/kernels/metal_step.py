@@ -615,13 +615,10 @@ class MetalStep:
             capacity,
             ctypes.byref(count),
         )
-        if failed == DEVICE_FAILED:
-            raise DeviceError(
-                f"libnlse_metal: {lib.nlse_metal_last_error(self._handle)}"
-            )
-        elif failed:
-            raise RuntimeError(
-                f"libnlse_metal: {lib.nlse_metal_last_error(self._handle)}"
+        if failed:
+            error = lib.nlse_metal_last_error(self._handle).decode()
+            raise (DeviceError if failed == DEVICE_FAILED else RuntimeError)(
+                f"libnlse_metal: {error}"
             )
         elif count.value > capacity:
             raise RuntimeError(f"{count.value} passes, past the capacity {capacity}")

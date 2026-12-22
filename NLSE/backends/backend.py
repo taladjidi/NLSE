@@ -612,6 +612,7 @@ class Backend(ABC):
         """
         return float(np.linalg.norm(self.to_numpy(array)))
 
+    @abstractmethod
     def exp(self, array: Any) -> Any:
         """Return the element-wise exponential, where the array already is.
 
@@ -627,7 +628,6 @@ class Backend(ABC):
         Returns:
             Any: The exponential, on the same side as the input.
         """
-        return self.from_numpy(np.exp(self.to_numpy(array)))
 
     def copy_field(self, array: Any) -> Any:
         """Return a duplicate of a field, without it leaving the device.
@@ -638,9 +638,7 @@ class Backend(ABC):
         Returns:
             Any: The copy, on the same side as the original.
         """
-        if hasattr(array, "copy"):
-            return array.copy()
-        return self.from_numpy(np.asarray(self.to_numpy(array)).copy())
+        return array.copy()
 
     @abstractmethod
     def broadcast_field(self, array: Any, batch: tuple, grid_rank: int) -> Any:

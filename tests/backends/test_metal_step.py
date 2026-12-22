@@ -1932,7 +1932,8 @@ def test_a_failed_profiled_pass_raises_and_the_context_profiles_again(step):
 
 def test_a_profile_of_fewer_values_than_the_field_is_refused(step):
     """The library reads the context's field bytes: fewer is refused, not over-read."""
-    with pytest.raises(RuntimeError, match="the values hold"):
+    refusal = r"libnlse_metal: (?!b').*the values hold"
+    with pytest.raises(RuntimeError, match=refusal):
         step.profile(run_params(1, after=(0.0,)), np.zeros(NX), PROFILE_CAPACITY)
 
 
