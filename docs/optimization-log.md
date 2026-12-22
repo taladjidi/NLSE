@@ -7330,6 +7330,29 @@ The solver's Lie step on the M3 Max's OpenCL, before and after in ms (medians of
 | a step with a no-op callback | 0.503 / 0.263 | 1.220 / 0.671 | 8.608 / 4.722 |
 | a run of one step | 3.522 / 3.563 | 6.224 / 6.289 | 23.062 / 22.008 |
 
+The solver's Lie step on the RTX 3050, before and after in ms (medians of 7
+interleaved rounds, the same medium, load 2 to 3; relative L2 distance to
+`complex128` after 10 steps 1.42e-7 to 1.45e-7 before, 1.82e-7 to 1.84e-7 after):
+
+| run | 128³ | 256² x 64 | 256³ |
+|---|---|---|---|
+| CUPY 14.2.0, a step of a long run | 1.302 / 0.376 | 2.628 / 0.836 | 10.724 / 2.676 |
+| CUPY, a step with a no-op callback | 1.324 / 0.518 | 2.676 / 1.058 | 11.167 / 4.396 |
+| CUPY, a run of one step | 2.214 / 1.556 | 3.934 / 2.461 | 14.184 / 7.532 |
+| OpenCL (PyOpenCL 2026.1.2), a step of a long run | 1.491 / 0.372 | 3.291 / 0.812 | 13.242 / 2.609 |
+| OpenCL, a step with a no-op callback | 1.524 / 0.553 | 3.388 / 1.167 | 14.236 / 5.235 |
+| OpenCL, a run of one step | 3.991 / 4.000 | 6.584 / 5.628 | 21.962 / 14.654 |
+
+CUPY takes column passes of up to 8 tiles: with 4 at most, 256³ took 3.490 ms.
+The step alone, tiles to 4 and to 8, ms (7 interleaved rounds):
+
+| 1024² | 2048² | 4096² | 128³ | 256² x 64 | 256³ |
+|---|---|---|---|---|---|
+| 0.1525 / 0.1526 | 0.6810 / 0.6808 | 3.952 / 3.964 | 0.3819 / 0.3801 | 0.8554 / 0.8411 | 3.536 / 2.906 |
+
+The wider race makes the first run on a shape longer, once a machine: 1.1 to
+3.2 s at 1024², 1.3 to 6.2 s at 256² x 64, 3.2 to 3.3 s at 256³.
+
 The prototype's, which the design rests on: one Lie step in ms, the library's
 then the passes', and the relative L2 distance to `complex128` after 10 steps;
 the same medium, slope between two run lengths:
@@ -7362,7 +7385,6 @@ the same medium, slope between two run lengths:
 
 **Open:** axes of 32 points, and of 512 or more, are not measured on a volume;
 the first stay on the library's step, the second are the tuner's to settle.
-@@VOLBOX@@
 
 ### What Python costs a CuPy step
 

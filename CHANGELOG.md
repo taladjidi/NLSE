@@ -121,6 +121,8 @@ Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11
   powers of two ([Fused-axis passes](docs/backends.md#fused-axis-passes)). Each
   volume is measured once. OpenCL on an M3 Max, Lie: 0.451 → 0.173 ms a step at
   128³, 6.48 → 1.70 at 256³; with a callback 0.503 → 0.263 and 8.61 → 4.72.
+  On an RTX 3050: 1.30 → 0.38 and 10.7 → 2.7 on CUPY, 1.49 → 0.37 and 13.2 → 2.6
+  on OpenCL.
 - **A 1D run takes many steps in one launch on CUPY and OpenCL**, up to 64
   linear sub-steps (`NLSE_1d`, `CNLSE_1d` and batches of them, complex64, 256
   to 4096 points): the lines stay in the GPU's local memory between steps. A
