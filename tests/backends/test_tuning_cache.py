@@ -1,6 +1,7 @@
 """tuning_cache.measuring: the lock it takes is released on every way out."""
 
 import functools
+import math
 import warnings
 
 import pytest
@@ -86,3 +87,26 @@ def test_a_directory_without_a_lock_is_warned_of_unless_asked_not_to(tmp_path):
         warnings.simplefilter("error")
         with tuning_cache.measuring(lock, LABEL, warn=False) as held:
             assert held
+
+
+def recorded_seconds(calls, seconds, candidate):
+    """Record the call, and return the candidate's next seconds."""
+    calls.append(candidate)
+    return seconds[candidate].pop(0)
+
+
+def test_best_times_keeps_the_least_in_alternating_order():
+    """In order, then reversed; inf stays for a candidate that always fails."""
+    calls = []
+    seconds = {"a": [3.0, 1.0, 2.0], "b": [4.0, 5.0, 6.0], "c": [math.inf] * 3}
+    measure = functools.partial(recorded_seconds, calls, seconds)
+    best = tuning_cache.best_times(["a", "b", "c"], 3, measure)
+    assert best == {"a": 1.0, "b": 4.0, "c": math.inf}
+    assert calls == ["a", "b", "c", "c", "b", "a", "a", "b", "c"]
+
+
+def test_a_stamped_entry_is_fresh_and_keeps_its_fields():
+    """The timestamp added is the one ``fresh`` reads."""
+    entry = tuning_cache.stamped({"a": 1})
+    assert tuning_cache.fresh(entry)
+    assert entry["a"] == 1
