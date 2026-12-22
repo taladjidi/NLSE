@@ -61,6 +61,13 @@ inline {{FP_TYPE}} nlse_pair_loss(
 // under a quarter of it (LOSS_PER_STEP_LIMIT in solvers/step_size.py).
 #define NLSE_LOSS_SOLVED_LIMIT 0.1
 
+// A launch is (points,), or (points, members) for members that share their grids
+// and numbers; get_global_id(1) is 0 in the former. A coupled member holds a pair.
+#define FIELD_ID ((int)get_global_id(0) + (int)get_global_id(1) * (int)get_global_size(0))
+#define PAIR_ID ((int)get_global_id(0) + 2 * (int)get_global_id(1) * (int)get_global_size(0))
+// The point of the grid a work item reads: the launch's offset is its members' start.
+#define GRID_ID ((int)get_global_id(0) - (int)get_global_offset(0))
+
 // Whether a coupled step is solved: a loss at least, and none past the limit.
 // Without loss the frozen step is exact, and unchanged to the bit.
 inline bool nlse_pair_solved(const {{FP_TYPE}} u1, const {{FP_TYPE}} u2) {
@@ -101,7 +108,7 @@ __kernel void square_mod_nl_prop(
     const {{FP_TYPE}} g,
     const {{FP_TYPE}} Isat
 ) {
-    int idx = get_global_id(0);
+    int idx = FIELD_ID;
 
     // Compute square modulus inline
     {{FP2_TYPE}} A_val = A[idx];
@@ -123,8 +130,8 @@ __kernel void square_mod_nl_prop(
     // times the result instead, d small and the one rounding near |A| the final add.
     {{FP_TYPE}} x = P * u;
     {{FP_TYPE}} d = solved ? -x / (1.0{{FP_SUFFIX}} + sqrt(fmax(1.0{{FP_SUFFIX}} - x, 0.0{{FP_SUFFIX}}))) : 0.0{{FP_SUFFIX}};
-    {{FP_TYPE}} arg_real = -(alpha_left * sat V_LOSS(V, idx - (int)get_global_offset(0))) * dz;
-    {{FP_TYPE}} arg_imag = (g * A_sq_val * P V_PHASE(V, idx - (int)get_global_offset(0))) * dz;
+    {{FP_TYPE}} arg_real = -(alpha_left * sat V_LOSS(V, GRID_ID)) * dz;
+    {{FP_TYPE}} arg_imag = (g * A_sq_val * P V_PHASE(V, GRID_ID)) * dz;
     {{FP2_TYPE}} out = exp(arg_real) * nlse_rotate(A_val, arg_imag);
     A[idx] = solved ? ({{FP2_TYPE}})(fma(out.x, d, out.x), fma(out.y, d, out.y)) : out;
 }
@@ -136,9 +143,9 @@ __kernel void apply_propagator(
     __global {{FP2_TYPE}}* A,
     __global const {{FP2_TYPE}}* propagator
 ) {
-    int idx = get_global_id(0);
+    int idx = FIELD_ID;
     {{FP2_TYPE}} A_val = A[idx];
-    {{FP2_TYPE}} prop_val = propagator[idx - (int)get_global_offset(0)];
+    {{FP2_TYPE}} prop_val = propagator[GRID_ID];
 
     // Complex multiplication: A *= propagator
     A[idx] = ({{FP2_TYPE}})(
@@ -187,7 +194,7 @@ __kernel void square_mod(
     __global const {{FP2_TYPE}}* A,
     __global {{FP_TYPE}}* A_sq
 ) {
-    int idx = get_global_id(0);
+    int idx = FIELD_ID;
     {{FP2_TYPE}} A_val = A[idx];
     A_sq[idx] = A_val.x * A_val.x + A_val.y * A_val.y;
 }
@@ -204,7 +211,7 @@ __kernel void nl_prop(
     const {{FP_TYPE}} g,
     const {{FP_TYPE}} Isat
 ) {
-    int idx = get_global_id(0);
+    int idx = FIELD_ID;
     // See square_mod_nl_prop above, and nlse_loss_factor for why P and not sat.
     {{FP_TYPE}} u = 2.0{{FP_SUFFIX}} * alpha * dz;
     {{FP_TYPE}} sat = 1.0{{FP_SUFFIX}} / (1.0{{FP_SUFFIX}} + A_sq[idx] / Isat);
@@ -218,8 +225,8 @@ __kernel void nl_prop(
     // times the result instead, d small and the one rounding near |A| the final add.
     {{FP_TYPE}} x = P * u;
     {{FP_TYPE}} d = solved ? -x / (1.0{{FP_SUFFIX}} + sqrt(fmax(1.0{{FP_SUFFIX}} - x, 0.0{{FP_SUFFIX}}))) : 0.0{{FP_SUFFIX}};
-    {{FP_TYPE}} arg_real = -(alpha_left * sat V_LOSS(V, idx - (int)get_global_offset(0))) * dz;
-    {{FP_TYPE}} arg_imag = (g * A_sq[idx] * P V_PHASE(V, idx - (int)get_global_offset(0))) * dz;
+    {{FP_TYPE}} arg_real = -(alpha_left * sat V_LOSS(V, GRID_ID)) * dz;
+    {{FP_TYPE}} arg_imag = (g * A_sq[idx] * P V_PHASE(V, GRID_ID)) * dz;
     {{FP2_TYPE}} out = exp(arg_real) * nlse_rotate(A[idx], arg_imag);
     A[idx] = solved ? ({{FP2_TYPE}})(fma(out.x, d, out.x), fma(out.y, d, out.y)) : out;
 }
@@ -242,7 +249,7 @@ __kernel void nl_prop_c(
     const {{FP_TYPE}} Isat2,
     const {{FP_TYPE}} alpha2
 ) {
-    int idx = get_global_id(0);
+    int idx = FIELD_ID;
     // coupled_nl_prop_c's step, of this component alone
     {{FP_TYPE}} u1 = 2.0{{FP_SUFFIX}} * alpha * dz;
     {{FP_TYPE}} u2 = 2.0{{FP_SUFFIX}} * alpha2 * dz;
@@ -258,8 +265,8 @@ __kernel void nl_prop_c(
         sq1 *= q1;
         sq2 *= q2;
     }
-    {{FP_TYPE}} arg_real = -(alpha_left * sat V_LOSS(V, idx - (int)get_global_offset(0))) * dz;
-    {{FP_TYPE}} arg_imag = (g11 * sq1 * sat + g12 * sq2 * sat V_PHASE(V, idx - (int)get_global_offset(0))) * dz;
+    {{FP_TYPE}} arg_real = -(alpha_left * sat V_LOSS(V, GRID_ID)) * dz;
+    {{FP_TYPE}} arg_imag = (g11 * sq1 * sat + g12 * sq2 * sat V_PHASE(V, GRID_ID)) * dz;
     {{FP2_TYPE}} out = exp(arg_real) * nlse_rotate(A1[idx], arg_imag);
     A1[idx] = solved ? nlse_lose(out, sat * u1 * q1) : out;
 }
@@ -307,7 +314,7 @@ __kernel void rk4_axpy(
     const {{FP_TYPE}} c,
     __global const {{FP2_TYPE}}* k
 ) {
-    int idx = get_global_id(0);
+    int idx = FIELD_ID;
     {{FP2_TYPE}} A_val = A[idx];
     {{FP2_TYPE}} k_val = k[idx];
     out[idx] = ({{FP2_TYPE}})(A_val.x + c * k_val.x, A_val.y + c * k_val.y);
@@ -319,7 +326,7 @@ __kernel void rk4_accumulate(
     const {{FP_TYPE}} w,
     __global const {{FP2_TYPE}}* k
 ) {
-    int idx = get_global_id(0);
+    int idx = FIELD_ID;
     {{FP2_TYPE}} acc_val = acc[idx];
     {{FP2_TYPE}} k_val = k[idx];
     acc[idx] = ({{FP2_TYPE}})(acc_val.x + w * k_val.x, acc_val.y + w * k_val.y);
@@ -340,11 +347,11 @@ __kernel void rk4_nl_rhs(
     const {{FP_TYPE}} g,
     const {{FP_TYPE}} Isat
 ) {
-    int idx = get_global_id(0);
+    int idx = FIELD_ID;
     {{FP_TYPE}} sat = 1.0{{FP_SUFFIX}} / (1.0{{FP_SUFFIX}} + A_sq[idx] / Isat);
     // coeff = -alpha*sat + 1j*(g*A_sq*sat + V)
-    {{FP_TYPE}} coeff_r = -(alpha * sat V_LOSS(V, idx - (int)get_global_offset(0)));
-    {{FP_TYPE}} coeff_i = g * A_sq[idx] * sat V_PHASE(V, idx - (int)get_global_offset(0));
+    {{FP_TYPE}} coeff_r = -(alpha * sat V_LOSS(V, GRID_ID));
+    {{FP_TYPE}} coeff_i = g * A_sq[idx] * sat V_PHASE(V, GRID_ID);
     {{FP2_TYPE}} A_val = A[idx];
     {{FP_TYPE}} contrib_r = coeff_r * A_val.x - coeff_i * A_val.y;
     {{FP_TYPE}} contrib_i = coeff_r * A_val.y + coeff_i * A_val.x;
@@ -364,12 +371,12 @@ __kernel void square_mod_rk4_nl_rhs(
     const {{FP_TYPE}} g,
     const {{FP_TYPE}} Isat
 ) {
-    int idx = get_global_id(0);
+    int idx = FIELD_ID;
     {{FP2_TYPE}} A_val = A[idx];
     {{FP_TYPE}} A_sq_val = A_val.x * A_val.x + A_val.y * A_val.y;
     {{FP_TYPE}} sat = 1.0{{FP_SUFFIX}} / (1.0{{FP_SUFFIX}} + A_sq_val / Isat);
-    {{FP_TYPE}} coeff_r = -(alpha * sat V_LOSS(V, idx - (int)get_global_offset(0)));
-    {{FP_TYPE}} coeff_i = g * A_sq_val * sat V_PHASE(V, idx - (int)get_global_offset(0));
+    {{FP_TYPE}} coeff_r = -(alpha * sat V_LOSS(V, GRID_ID));
+    {{FP_TYPE}} coeff_i = g * A_sq_val * sat V_PHASE(V, GRID_ID);
     {{FP2_TYPE}} slope = rk4_nl_slope(A_val, coeff_r, coeff_i);
     {{FP2_TYPE}} A_prop_val = A_prop[idx];
     A_prop[idx] = ({{FP2_TYPE}})(A_prop_val.x + slope.x, A_prop_val.y + slope.y);
@@ -392,13 +399,13 @@ __kernel void rk4_nl_rhs_c(
     const {{FP_TYPE}} Isat1,
     const {{FP_TYPE}} Isat2
 ) {
-    int idx = get_global_id(0);
+    int idx = FIELD_ID;
     {{FP_TYPE}} sat = 1.0{{FP_SUFFIX}} / (1.0{{FP_SUFFIX}} + A_sq_1[idx] / Isat1 + A_sq_2[idx] / Isat2);
     // NL coefficient: (1j*interact - alpha*sat + 1j*V) * A_orig
     {{FP_TYPE}} interact_i = (g11 * A_sq_1[idx] + g12 * A_sq_2[idx]) * sat;
     {{FP2_TYPE}} A_val = A_orig[idx];
-    {{FP_TYPE}} coeff_r = -(alpha * sat V_LOSS(V, idx - (int)get_global_offset(0)));
-    {{FP_TYPE}} coeff_i = interact_i V_PHASE(V, idx - (int)get_global_offset(0));
+    {{FP_TYPE}} coeff_r = -(alpha * sat V_LOSS(V, GRID_ID));
+    {{FP_TYPE}} coeff_i = interact_i V_PHASE(V, GRID_ID);
     {{FP_TYPE}} nl_r = coeff_r * A_val.x - coeff_i * A_val.y;
     {{FP_TYPE}} nl_i = coeff_r * A_val.y + coeff_i * A_val.x;
     {{FP2_TYPE}} A_prop_val = A_prop[idx];
@@ -419,7 +426,7 @@ __kernel void rk4_set_and_axpy(
     __global const {{FP2_TYPE}}* k,
     const {{FP_TYPE}} c
 ) {
-    int idx = get_global_id(0);
+    int idx = FIELD_ID;
     {{FP2_TYPE}} k_val = k[idx];
     acc[idx] = k_val;
     out[idx] = rk4_axpy_element(A[idx], c, k_val);
@@ -435,7 +442,7 @@ __kernel void rk4_acc_and_axpy(
     const {{FP_TYPE}} w,
     const {{FP_TYPE}} c
 ) {
-    int idx = get_global_id(0);
+    int idx = FIELD_ID;
     {{FP2_TYPE}} k_val = k[idx];
     acc[idx] = rk4_axpy_element(acc[idx], w, k_val);
     out[idx] = rk4_axpy_element(A[idx], c, k_val);
@@ -461,12 +468,12 @@ __kernel void square_mod_rk4_stage(
     const {{FP_TYPE}} c,
     const int mode
 ) {
-    int idx = get_global_id(0);
+    int idx = FIELD_ID;
     {{FP2_TYPE}} A_val = A_orig[idx];
     {{FP_TYPE}} A_sq_val = A_val.x * A_val.x + A_val.y * A_val.y;
     {{FP_TYPE}} sat = 1.0{{FP_SUFFIX}} / (1.0{{FP_SUFFIX}} + A_sq_val / Isat);
-    {{FP_TYPE}} coeff_r = -(alpha * sat V_LOSS(V, idx - (int)get_global_offset(0)));
-    {{FP_TYPE}} coeff_i = g * A_sq_val * sat V_PHASE(V, idx - (int)get_global_offset(0));
+    {{FP_TYPE}} coeff_r = -(alpha * sat V_LOSS(V, GRID_ID));
+    {{FP_TYPE}} coeff_i = g * A_sq_val * sat V_PHASE(V, GRID_ID);
     {{FP2_TYPE}} slope = rk4_nl_slope(A_val, coeff_r, coeff_i);
     {{FP2_TYPE}} lin_val = lin[idx];
     {{FP2_TYPE}} rhs = ({{FP2_TYPE}})(lin_val.x + slope.x, lin_val.y + slope.y);
@@ -478,8 +485,8 @@ __kernel void square_mod_rk4_stage(
 
 // The same, for an interleaved (2, N_sq) coupled field. half_omega adds the
 // Rabi slope, -1j*half_omega*(other component); it is 0 without a coupling.
-// A batch launches once per member at its pair's offset, V1 and V2 being that
-// member's blocks, read from their start.
+// A batch launches at its first pair's offset (_coupled_launches), V1 and V2
+// being the blocks its members read, from their start.
 // {{VBLOCK}}
 __kernel void coupled_rk4_stage_c(
     __global const {{FP2_TYPE}}* lin,
@@ -503,7 +510,7 @@ __kernel void coupled_rk4_stage_c(
     const {{FP_TYPE}} c,
     const int mode
 ) {
-    int idx = get_global_id(0);
+    int idx = PAIR_ID;
     {{FP2_TYPE}} a1 = A_orig[idx];
     {{FP2_TYPE}} a2 = A_orig[idx + N_sq];
     {{FP_TYPE}} sq1 = a1.x * a1.x + a1.y * a1.y;
@@ -511,13 +518,13 @@ __kernel void coupled_rk4_stage_c(
     {{FP_TYPE}} sat = 1.0{{FP_SUFFIX}} / (1.0{{FP_SUFFIX}} + sq1 / Isat1 + sq2 / Isat2);
 
     {{FP_TYPE}} interact1_i = (g11 * sq1 + g12 * sq2) * sat;
-    {{FP_TYPE}} coeff1_r = -(alpha1 * sat V_LOSS(V1, idx - (int)get_global_offset(0)));
-    {{FP_TYPE}} coeff1_i = interact1_i V_PHASE(V1, idx - (int)get_global_offset(0));
+    {{FP_TYPE}} coeff1_r = -(alpha1 * sat V_LOSS(V1, GRID_ID));
+    {{FP_TYPE}} coeff1_i = interact1_i V_PHASE(V1, GRID_ID);
     {{FP2_TYPE}} nl1 = rk4_nl_slope(a1, coeff1_r, coeff1_i);
 
     {{FP_TYPE}} interact2_i = (g22 * sq2 + g21 * sq1) * sat;
-    {{FP_TYPE}} coeff2_r = -(alpha2 * sat V_LOSS(V2, idx - (int)get_global_offset(0)));
-    {{FP_TYPE}} coeff2_i = interact2_i V_PHASE(V2, idx - (int)get_global_offset(0));
+    {{FP_TYPE}} coeff2_r = -(alpha2 * sat V_LOSS(V2, GRID_ID));
+    {{FP_TYPE}} coeff2_i = interact2_i V_PHASE(V2, GRID_ID);
     {{FP2_TYPE}} nl2 = rk4_nl_slope(a2, coeff2_r, coeff2_i);
 
     {{FP2_TYPE}} lin1 = lin[idx];
@@ -553,7 +560,7 @@ __kernel void rabi_coupling(
     const {{FP_TYPE}} cosm1_val,
     const {{FP_TYPE}} sin_val
 ) {
-    int idx = get_global_id(0);
+    int idx = FIELD_ID;
     {{FP2_TYPE}} a1 = A1[idx];
     {{FP2_TYPE}} a2 = A2[idx];
     rabi_rotate(&a1, &a2, cosm1_val, sin_val);
@@ -572,7 +579,7 @@ __kernel void reservoir_step(
     const {{FP_TYPE}} phase_n,
     const {{FP_TYPE}} phase_i
 ) {
-    int idx = get_global_id(0);
+    int idx = FIELD_ID;
     {{FP2_TYPE}} a1 = A1[idx];
     {{FP2_TYPE}} a2 = A2[idx];
     {{FP_TYPE}} n0 = n[idx];
@@ -591,7 +598,7 @@ __kernel void rabi_slope(
     __global const {{FP2_TYPE}}* A2,
     const {{FP_TYPE}} omega
 ) {
-    int idx = get_global_id(0);
+    int idx = FIELD_ID;
     {{FP2_TYPE}} a1 = A1[idx];
     {{FP2_TYPE}} a2 = A2[idx];
     // -1j * omega * (x + iy) = omega * (y, -x)
@@ -619,7 +626,7 @@ __kernel void add_to_component(
     const int indexed,
     const int per_member
 ) {
-    int idx = get_global_id(0);
+    int idx = FIELD_ID;
     int member = idx / size;
     int point = idx - member * size;
     int block = indexed ? blocks[member] : member;
@@ -642,8 +649,8 @@ __kernel void add_to_component(
 
 // Coupled NL propagation on interleaved (2, N_sq) array. placement (a
 // RabiPlacement, templating.py) puts the Rabi rotation in the same pass.
-// A batch launches once per member, as for coupled_rk4_stage_c. Its increment
-// twin steps A + increment, as square_mod_nl_prop's does.
+// A batch launches as for coupled_rk4_stage_c. Its increment twin steps
+// A + increment, as square_mod_nl_prop's does.
 // {{INCREMENT_BLOCK}}
 // {{VBLOCK}}
 __kernel void coupled_nl_prop_c(
@@ -665,7 +672,7 @@ __kernel void coupled_nl_prop_c(
     const {{FP_TYPE}} sin_val,
     const int placement
 ) {
-    int idx = get_global_id(0);
+    int idx = PAIR_ID;
     {{FP2_TYPE}} a1 = A[idx];
     {{FP2_TYPE}} a2 = A[idx + N_sq];
     INCREMENT_ADD(a1, idx)
@@ -688,14 +695,14 @@ __kernel void coupled_nl_prop_c(
     }
 
     // Component 1
-    {{FP_TYPE}} r1 = -(alpha1_left * sat V_LOSS(V1, idx - (int)get_global_offset(0))) * dz;
-    {{FP_TYPE}} i1 = (g11 * sq1 * sat + g12 * sq2 * sat V_PHASE(V1, idx - (int)get_global_offset(0))) * dz;
+    {{FP_TYPE}} r1 = -(alpha1_left * sat V_LOSS(V1, GRID_ID)) * dz;
+    {{FP_TYPE}} i1 = (g11 * sq1 * sat + g12 * sq2 * sat V_PHASE(V1, GRID_ID)) * dz;
     {{FP2_TYPE}} out1 = exp(r1) * nlse_rotate(a1, i1);
     if (solved) out1 = nlse_lose(out1, sat * u1 * q1);
 
     // Component 2
-    {{FP_TYPE}} r2 = -(alpha2_left * sat V_LOSS(V2, idx - (int)get_global_offset(0))) * dz;
-    {{FP_TYPE}} i2 = (g22 * sq2 * sat + g21 * sq1 * sat V_PHASE(V2, idx - (int)get_global_offset(0))) * dz;
+    {{FP_TYPE}} r2 = -(alpha2_left * sat V_LOSS(V2, GRID_ID)) * dz;
+    {{FP_TYPE}} i2 = (g22 * sq2 * sat + g21 * sq1 * sat V_PHASE(V2, GRID_ID)) * dz;
     {{FP2_TYPE}} out2 = exp(r2) * nlse_rotate(a2, i2);
     if (solved) out2 = nlse_lose(out2, sat * u2 * q2);
     if (placement == RABI_AFTER) rabi_rotate(&out1, &out2, cosm1_val, sin_val);
