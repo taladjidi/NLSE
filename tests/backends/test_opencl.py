@@ -5,9 +5,12 @@ import gc
 import subprocess
 import sys
 import weakref
+from pathlib import Path
 
+import helpers
 import numpy as np
 import pytest
+from helpers import stub_tuner
 from NLSE import NLSE, Method, NLSE_radial, Splitting
 from NLSE.backends import get_backend, list_available_backends
 from NLSE.kernels import templating
@@ -20,8 +23,6 @@ OpenCLBackend = pytest.importorskip("NLSE.backends.opencl").OpenCLBackend
 cl = pytest.importorskip("pyopencl")
 cla = pytest.importorskip("pyopencl.array")
 cl_kernels = pytest.importorskip("NLSE.kernels.cl")
-cl_tuning = pytest.importorskip("NLSE.backends.cl_tuning")
-PassShape = pytest.importorskip("NLSE.kernels.fused_axis").PassShape
 VkFFTApp = pytest.importorskip("pyvkfft.opencl").VkFFTApp
 
 # Relative error of add_to_component against numpy: float32 rounding of one
@@ -447,7 +448,7 @@ class TestIncrementKernels:
         step = (V1, V2, INCREMENT_PHYSICS[0], COUPLED_PHYSICS, placement, 2)
         fused = cla.to_device(self.queue, A)
         increment = cla.to_device(self.queue, B)
-        self.kernels.coupled_nonlinear_step(fused, *step, increment)
+        self.kernels._launch_coupled_nonlinear(fused, *step, increment)
         plain = cla.to_device(self.queue, A + B)
         self.kernels.coupled_nonlinear_step(plain, *step)
         np.testing.assert_array_equal(fused.get(), plain.get())
@@ -659,12 +660,6 @@ def _record_upload(seen, original, values, device):
     return original(values, device)
 
 
-def _fixed_choice(shape, axes, device, *, potential):
-    """Stand for the tuner: 8 points a thread, one column a group, the passes serve."""
-    column = PassShape(shape[-2], 8, pad_shift=0)
-    return cl_tuning.Choice(PassShape(shape[-1], 8, pad_shift=0), column)
-
-
 def _split_step(size, **changes):
     """Run one complex64 split step of an NLSE on a size x size grid."""
     simu = NLSE(
@@ -721,7 +716,7 @@ def test_every_launch_holds_the_lock(monkeypatch):
         simu.out_field(field, LOCK_STEP, LOCK_STEP, method=method, verbose=False)
     _split_step(LOCK_GRID, nl_length=LOCK_NL_LENGTH)
     if backend._fused_axis is not None:
-        monkeypatch.setattr(cl_tuning, "choice", _fixed_choice)
+        stub_tuner(monkeypatch)
         _split_step(PASSES_GRID)
         assert any("pass" in name for name, _ in seen), "the passes did not serve"
     plan = backend.build_fft(field.shape, (-2, -1), np.complex64)[0]
@@ -750,9 +745,9 @@ import sys
 import threading
 
 import numpy as np
+from helpers import fixed_choice
 from NLSE import CNLSE, NLSE, Method, Splitting
-from NLSE.backends import cl_tuning
-from NLSE.kernels.fused_axis import PassShape
+from NLSE.backends import pass_tuning
 
 N, STEPS, STEP, ROUNDS, RTOL = 128, 100, 1e-4, 3, 1e-6
 case, dtype = sys.argv[1], np.dtype(sys.argv[2])
@@ -761,14 +756,9 @@ splitting = Splitting.STRANG if case == "coupled" else Splitting.LIE
 nl_length = 1e-4 if case == "nonlocal" else 0
 
 
-def fixed_choice(shape, axes, device, *, potential):
-    column = PassShape(shape[-2], 8, pad_shift=0)
-    return cl_tuning.Choice(PassShape(shape[-1], 8, pad_shift=0), column)
-
-
 if case == "passes":
     N, STEPS = 256, 50
-    cl_tuning.choice = fixed_choice
+    pass_tuning.choice = fixed_choice
 
 
 def build(power):
@@ -838,5 +828,6 @@ def test_two_threads_share_one_backend(case, dtype):
         [sys.executable, "-c", TWO_THREADS, case, dtype],
         capture_output=True,
         text=True,
+        cwd=Path(helpers.__file__).parent,  # where the child finds helpers too
     )
     assert child.returncode == 0, child.stderr[-2000:]

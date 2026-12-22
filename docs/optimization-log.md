@@ -6739,6 +6739,31 @@ Reproduce: `python benchmarks/parameter_sweep.py --sizes 1024 2048 --batches
 gpu__time_duration.sum,dram__bytes_read.sum,dram__bytes_write.sum` on a run
 warmed 10 steps, then 20 (nsys) or 4 (ncu) in an NVTX range `timed`.
 
+### One tuner for the fused-axis passes (2026-12-22)
+
+`backends/pass_tuning.py` replaces `cuda_tuning.py` and `cl_tuning.py`. CUDA
+gains OpenCL's last race: the fastest passes against the step the run would
+take on cuFFT, for grids and coupled pairs too, where it raced lines only.
+Kept only under 0.95 of the library's time. Both files are at version 5.
+
+Each tree tuned each case 3 times from an empty cache, then every shape either
+chose was raced again, 7 rounds of 0.1 s or more, medians. No potential, no
+constants of a member's own. RTX 3050, CuPy 14.2.0; M3 Max, OpenCL. ms a step,
+library / passes:
+
+| field | CUPY, RTX 3050 | OpenCL, RTX 3050 | OpenCL, M3 Max |
+|---|---|---|---|
+| 1024² | 0.434 / 0.274 | 0.635 / 0.247 | 0.209 / 0.146 |
+| 1024² pair | 1.032 / 0.579 | 1.254 / 0.498 | 0.514 / 0.301 |
+| 2048² | 1.749 / 1.115 | 3.472 / 1.037 | 1.283 / 0.582 |
+| 2048² pair | 4.214 / 2.588 | 6.598 / 2.410 | 3.171 / 1.434 |
+| 4096² | 9.159 / 5.726 | 19.22 / 5.286 | 6.696 / 2.823 |
+| 4096² pair | 21.62 / 17.64 | 38.33 / 16.75 | VkFFT chosen |
+
+Both trees chose the same step in every row, and the same shapes on CUPY. On
+OpenCL shapes differ between rounds of one tree as between trees, by 0.2% on a
+2048² pair (RTX 3050).
+
 ### What Python costs a CuPy step
 
 A CPU or Metal run steps in a native loop; a CuPy run issues its launches

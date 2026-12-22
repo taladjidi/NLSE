@@ -10,12 +10,14 @@ import functools
 import math
 import warnings
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import numpy as np
 
 from ..kernels import batching, fused_axis as fa, templating
 from ..kernels.templating import RabiPlacement
+from . import pass_tuning
 from .backend import (
     NONLINEAR_SHARES,
     RUN_CACHE_SIZE,
@@ -25,6 +27,7 @@ from .backend import (
     Method,
     Segment,
 )
+from .steady_step import StepKind
 
 # What this module has warned about, each once a process, and the key of a
 # failed fused-axis pass.
@@ -32,6 +35,10 @@ _WARNED: set = set()
 FUSED_AXIS_FAILURE = "fused-axis failure"
 # A grid's increment, (rows + offsets) columns: NLSE._separable_factors' three.
 GRID_FACTORS = 3
+# Share of a step's nonlinear part (dimensionless) that opens a merged Strang run.
+HALF_STEP = 0.5
+# The Rabi rotation takes omega / 2 (dimensionless).
+HALF_OMEGA = 0.5
 # Warning stacklevels (frames, the warning's own included), to the line in
 # NLSE/solvers/: nlse.py's, past open_segment and the backend's method.
 OPEN_STACKLEVEL = 4
@@ -48,10 +55,20 @@ class FusedAxisDevice(abc.ABC):
         library (str): The transform library of that path.
         errors (tuple of type): What a pass raises that failed to build, launch
             or allocate, where the backend's own path still steps.
+        out_of_memory (tuple of type): Those of ``errors`` a later run may not meet.
+        label (str): What the tuner's messages call the device's API.
+        tuning_path (Callable[[], Path]): The ``utils`` getter of its tuning cache.
+        tiles (tuple of int): Columns a col_pass group may take, widest first.
+        layouts (tuple): The ``(planes, pad_shift)`` of ``fa.PassShape`` to try.
     """
 
     library: str
     errors: tuple
+    out_of_memory: tuple
+    label: str
+    tuning_path: Callable[[], Path]
+    tiles: tuple
+    layouts: tuple
 
     def __init__(self, backend: Backend) -> None:
         self.backend = backend
@@ -89,19 +106,61 @@ class FusedAxisDevice(abc.ABC):
         """Return one-dimensional arrays end to end."""
 
     @abc.abstractmethod
-    def passes(
-        self, shape: tuple, axes: int, *, potential: bool, stepped: fa.Stepped
-    ) -> tuple | None:
-        """Return a shape's ``(line passes, column passes or None)``, or None.
+    def identity(self) -> str:
+        """Return what a measurement holds for: device, driver and library versions."""
 
-        None where the backend's own path stepped it faster, or no pass fits.
+    @abc.abstractmethod
+    def fits(self, shape: fa.PassShape) -> bool:
+        """Whether a group of the shape is within the device's limits."""
+
+    @abc.abstractmethod
+    def built(self, shape: fa.PassShape) -> fa.FusedAxisPasses:
+        """Return a shape's passes, made once."""
+
+    @abc.abstractmethod
+    def seconds_of(self, step: Callable[[], Any], calls: int, *, warmup: int) -> float:
+        """Return the seconds the device takes to run a step a number of times.
+
+        Launched as ``execute_loop`` launches it, after ``warmup`` untimed calls.
+        """
+
+    @abc.abstractmethod
+    def library_step(
+        self, field: Any, V: Any, P: Any, plan: Any, *, fused: bool
+    ) -> Callable:
+        """Return a field's Lie step as the solver takes it on the backend's path.
+
+        In ``steady_step.TUNE_MEDIUM``, over ``TUNE_DZ``.
 
         Args:
-            shape (tuple): The field's.
-            axes (int): Transformed axes, 1 or 2.
-            potential (bool): Whether the run applies a potential.
-            stepped (fa.Stepped): What the passes step.
+            field (Any): Stepped in place.
+            V (Any): The potential, of the field's shape, or None.
+            P (Any): The increment, on the grid.
+            plan (Any): The backend's, of the field.
+            fused (bool): As ``library_fuses`` says.
         """
+
+    def library_fuses(self, segment: Segment) -> bool:
+        """Whether the backend's own path steps a segment as ``StepKind.fused`` says.
+
+        False here: a backend with one kind of step races that one.
+        """
+        return False
+
+    def passes(self, kind: StepKind) -> tuple | None:
+        """Return a shape's ``(line passes, column passes or None)``, or None.
+
+        None where the backend's own path stepped it faster, no pass fits, or
+        another process is measuring still.
+
+        Args:
+            kind (StepKind): What is stepped.
+        """
+        best = pass_tuning.choice(kind, self)
+        if best is None or best.line is None:
+            return None
+        else:
+            return self.built(best.line), best.column and self.built(best.column)
 
 
 def open_segment(device: FusedAxisDevice, segment: Segment) -> Any:
@@ -127,12 +186,13 @@ def open_segment(device: FusedAxisDevice, segment: Segment) -> Any:
         if args is None:
             return None
         _line, _column, ops, *_ = args
-        if segment.coupling is None:
-            stepper = FusedAxisStepper
-        elif isinstance(ops[0], fa.PolaritonStep):
-            stepper = PolaritonStepper
-        else:
-            stepper = PairStepper
+        match segment.coupling, ops[0]:
+            case None, _:
+                stepper = FusedAxisStepper
+            case _, fa.PolaritonStep():
+                stepper = PolaritonStepper
+            case _:
+                stepper = PairStepper
         return stepper(device, segment, args)
     except device.errors as e:
         _warn_fused_axis_failure(e, device.library, OPEN_STACKLEVEL)
@@ -191,7 +251,7 @@ class FusedAxisStepper:
         nexts = (*lengths[1:], lengths[0])
         joins = tuple(self._join(after * a, before * b) for a, b in zip(lengths, nexts))
         # merged Strang: N(dz/2) opens the run and N(-dz/2) closes it
-        half = segment.delta_z / 2 if segment.merged else 0.0
+        half = HALF_STEP * segment.delta_z if segment.merged else 0.0
         closing = (*joins[:-1], self._join(after * lengths[-1], -half))
         # one of the two is 0: a merged run's body is Lie
         opening = half + before * lengths[0]
@@ -383,14 +443,14 @@ class PairStepper(FusedAxisStepper):
         self._potentials = (segment.V_scaled, pair.V_scaled)
         # half the Rabi frequency, per pair and in float64; None for no coupling
         self._half_omega = (
-            np.asarray(_per_pair(segment, pair.omega)) / 2
+            HALF_OMEGA * np.asarray(_per_pair(segment, pair.omega))
             if np.any(pair.omega)
             else None
         )
         # as the kernels' split_step_coupled_fused takes them
         self._physics = (
             *_pair_constants(segment, pair),
-            None if self._half_omega is None else pair.omega / 2,
+            None if self._half_omega is None else HALF_OMEGA * pair.omega,
         )
         super().__init__(device, segment, args)
 
@@ -682,12 +742,14 @@ def _fused_axis_args(
     stepped = _stepped(segment, linear)
     if segment.drive is not None and stepped is not fa.Stepped.POLARITON:
         return None  # the others add no drive
-    passes = device.passes(
+    kind = StepKind(
         segment.field.shape,
         segment.transform_axes,
         potential=medium.V is not None,
         stepped=stepped,
+        fused=device.library_fuses(segment),
     )
+    passes = device.passes(kind)
     if passes is None:
         return None
     # One field's asked last: it may build the propagators.

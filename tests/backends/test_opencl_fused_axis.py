@@ -1,16 +1,15 @@
-"""OpenCL's fused-axis step: its transforms, closed forms, VkFFT's answer, its tuner."""
+"""OpenCL's fused-axis step: its transforms, closed forms, VkFFT's answer."""
 
 import dataclasses
 import functools
-import json
 import sys
-import types
 import warnings
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
 import pytest
+from helpers import stub_tuner
 from NLSE import NLSE, ChiTable, Method, NLSE_1d, Splitting
 from NLSE.backends import get_backend, list_available_backends
 
@@ -18,11 +17,11 @@ if "CL" not in list_available_backends():
     pytest.skip("the passes need an OpenCL device", allow_module_level=True)
 
 import pyopencl as cl
-from NLSE.backends import cl_tuning, fused_axis, tuning_cache
+from NLSE.backends import fused_axis, pass_tuning
 from NLSE.backends.backend import LinearStep, Segment
 from NLSE.backends.opencl import OpenCLBackend, OpenCLFusedAxis
 from NLSE.kernels import cl_fused_axis
-from NLSE.kernels.fused_axis import LENGTHS, KerrMedium, PassShape, Stepped
+from NLSE.kernels.fused_axis import LENGTHS, KerrMedium, PassShape
 from NLSE.solvers import nlse as nlse_module, run as run_module
 from scipy.constants import c, epsilon_0
 
@@ -31,6 +30,8 @@ if CL._fused_axis is None:
     pytest.skip("the passes serve GPUs alone", allow_module_level=True)
 
 DEVICE = CL.queue.device
+PLANES, PAD_SHIFTS = map(sorted, map(set, zip(*OpenCLFusedAxis.layouts, strict=True)))
+FEW_SLOTS = 4  # points a thread up to which a line is tested unpadded
 N = 256  # the shortest of LENGTHS
 NON_SQUARE = ((N, 2 * N), (2 * N, N))  # (NY, NX)
 LINES = 4  # lines of a batch of them
@@ -82,13 +83,6 @@ def passes_of(shape):
     return cl_fused_axis.OpenCLPasses(CL.queue, shape)
 
 
-def fixed_choice(shape, axes, device, *, potential, stepped):
-    """Stand for the tuner: 8 points a thread, one column a group, the passes serve."""
-    column = PassShape(shape[-2], 8, pad_shift=0) if axes == 2 else None
-    line = PassShape(shape[-1], 8, stepped.lines, pad_shift=0)
-    return cl_tuning.Choice(line, column)
-
-
 def count_opened(backend, opened, segment):
     """Open a segment in the passes, noting whether they took it."""
     stepper = SERVE(backend, segment)
@@ -101,18 +95,18 @@ def served(monkeypatch):
     """Serve every segment without measuring, and count those the passes stepped."""
     opened = []
     counting = functools.partialmethod(count_opened, opened)
-    monkeypatch.setattr(cl_tuning, "choice", fixed_choice)
+    stub_tuner(monkeypatch)
     monkeypatch.setattr(OpenCLBackend, "open_segment", counting)
     monkeypatch.setattr(fused_axis, "_WARNED", set())
     return opened
 
 
-@pytest.mark.parametrize("planes", cl_tuning.PLANES)
-@pytest.mark.parametrize("slots", cl_tuning.SLOTS)
+@pytest.mark.parametrize("planes", PLANES)
+@pytest.mark.parametrize("slots", pass_tuning.SLOTS)
 @pytest.mark.parametrize("n", LENGTHS)
 def test_line_pass_is_the_transform(n, slots, planes):
     """line_pass's two transforms are numpy's, the inverse unnormalized."""
-    line = passes_of(PassShape(n, slots, 1, planes, cl_tuning.PAD_SHIFTS[slots > 4]))
+    line = passes_of(PassShape(n, slots, 1, planes, PAD_SHIFTS[slots > FEW_SLOTS]))
     x = random_field((LINES, n))
     src, out = CL.from_numpy(x), CL.allocate_field(x.shape, x.dtype)
     line.line_pass(src, out, None, KerrMedium(None, VACUUM), fwd_first=True)
@@ -121,8 +115,8 @@ def test_line_pass_is_the_transform(n, slots, planes):
     assert relative_l2(out.get(), n * np.fft.ifft(x)) < FFT_RTOL
 
 
-@pytest.mark.parametrize("tile", cl_tuning.TILES)
-@pytest.mark.parametrize("planes", cl_tuning.PLANES)
+@pytest.mark.parametrize("tile", OpenCLFusedAxis.tiles)
+@pytest.mark.parametrize("planes", PLANES)
 @pytest.mark.parametrize("n", LENGTHS)
 def test_col_pass_propagates_each_column(n, planes, tile):
     """col_pass is ifft(fft(.) x rows) down each column of each grid."""
@@ -452,7 +446,7 @@ def refuse_build(passes, name, defines):
     raise cl.RuntimeError("refused")
 
 
-def refuse_choice(shape, axes, device, *, potential, stepped):
+def refuse_choice(kind, device):
     """Stand for a tuner whose every launch failed."""
     raise cl.RuntimeError("refused")
 
@@ -460,8 +454,8 @@ def refuse_choice(shape, axes, device, *, potential, stepped):
 @pytest.mark.parametrize(
     ("target", "name", "stand_in", "caller"),
     [
-        (cl_tuning, "choice", refuse_choice, nlse_module),
-        (cl_fused_axis.OpenCLPasses, "_build", refuse_build, run_module),
+        (pass_tuning, "choice", refuse_choice, nlse_module.__file__),
+        (cl_fused_axis.OpenCLPasses, "_build", refuse_build, run_module.__file__),
     ],
     ids=["at the open", "in a run"],
 )
@@ -470,171 +464,10 @@ def test_a_failure_s_warning_points_at_the_solver(
 ):
     """The warning names the solver's line that called, not the backend's."""
     monkeypatch.setattr(CL, "_fused_axis", OpenCLFusedAxis(CL))
-    monkeypatch.setattr(cl_tuning, "choice", fixed_choice)
+    stub_tuner(monkeypatch)
     monkeypatch.setattr(target, name, stand_in)
     monkeypatch.setattr(fused_axis, "_WARNED", set())
     simu, field = solver_case("a grid")
     with pytest.warns(UserWarning, match="fused-axis passes failed") as record:
         run(simu, field)
-    assert Path(record[0].filename) == Path(caller.__file__)
-
-
-@pytest.fixture
-def cache(monkeypatch, tmp_path):
-    """Give the tuner an empty cache directory and a memory of nothing."""
-    monkeypatch.setenv("NLSE_CACHE_DIR", str(tmp_path))
-    monkeypatch.delenv(tuning_cache.FORCE_TUNING_VARIABLE, raising=False)
-    monkeypatch.setattr(cl_tuning, "_SETTLED", {})
-    return tmp_path / "cl_tuning.json"
-
-
-# A field without a potential, as the tuner is asked about it.
-FIELD = {"potential": False, "stepped": Stepped.FIELD}
-
-
-def choose(shape=(N, N), axes=2, **kind):
-    """Ask the tuner for a shape's choice."""
-    return cl_tuning.choice(shape, axes, CL._fused_axis, **{**FIELD, **kind})
-
-
-def forbid(*args, **kwargs):
-    """Fail the test that measures."""
-    raise AssertionError("measured again")
-
-
-@pytest.mark.parametrize(
-    ("shape", "axes", "stepped"),
-    [
-        ((N, N), 2, Stepped.FIELD),
-        ((LINES, N), 1, Stepped.FIELD),
-        ((2, N, N), 2, Stepped.PAIR),
-        ((2, N), 1, Stepped.PAIR),
-        ((2, N, N), 2, Stepped.POLARITON),
-    ],
-)
-def test_the_tuner_measures_once_and_reads_its_cache(
-    shape, axes, stepped, cache, monkeypatch
-):
-    """A measured choice fits the device and is read back by the next process."""
-    first = choose(shape, axes, stepped=stepped)
-    assert first is not None
-    for built in filter(None, (first.line, first.column)):
-        assert cl_fused_axis.fits(DEVICE, built)
-    if first.line is not None:
-        assert first.line.tile == stepped.lines
-    monkeypatch.setattr(cl_tuning, "_measured", forbid)
-    assert choose(shape, axes, stepped=stepped) == first
-    cl_tuning._SETTLED.clear()
-    assert choose(shape, axes, stepped=stepped) == first
-
-
-def test_a_pair_s_choice_is_not_a_field_s():
-    """Two fields and a pair of one shape are measured apart."""
-    key = functools.partial(cl_tuning._cache_key, DEVICE, (2, N, N), 2, potential=False)
-    kinds = {key(stepped=kind) for kind in Stepped}
-    assert len(kinds) == len(Stepped)
-
-
-def test_the_tuner_passes_over_a_shape_the_driver_refuses(cache, monkeypatch):
-    """A group size only the launch refuses is no candidate, and no failure."""
-    monkeypatch.setattr(cl_fused_axis.OpenCLPasses, "_launch", launch_small_groups)
-    line = cl_tuning._fastest(
-        N, (1,), OpenCLFusedAxis(CL), functools.partial(line_launch, LINES)
-    )
-    assert line.threads <= SMALL_GROUP
-
-
-def refuse_launch(passes, name, kernel, groups, args):
-    """Stand for a driver that launches nothing."""
-    raise cl.RuntimeError("OUT_OF_RESOURCES")
-
-
-def test_a_tuning_where_every_launch_fails_is_not_vkfft_s_win(cache, monkeypatch):
-    """It raises, caches nothing, and this process does not measure again."""
-    monkeypatch.setattr(cl_fused_axis.OpenCLPasses, "_launch", refuse_launch)
-    with pytest.raises(cl.RuntimeError, match="OUT_OF_RESOURCES"):
-        choose()
-    assert not cache.exists()
-    monkeypatch.setattr(cl_tuning, "_measured", forbid)
-    assert choose() == cl_tuning.VKFFT
-
-
-def launch_small_groups(passes, name, kernel, groups, args):
-    """Stand for a driver that takes no group of over SMALL_GROUP threads."""
-    if passes._shapes[name].threads > SMALL_GROUP:
-        raise cl.RuntimeError("INVALID_WORK_GROUP_SIZE")
-    LAUNCH(passes, name, kernel, groups, args)
-
-
-def line_launch(lines, passes):
-    """Return a lone transform of ``lines`` lines, to time."""
-    field = CL.from_numpy(random_field((lines, passes.n)))
-    return functools.partial(
-        passes.line_pass, field, field, None, KerrMedium(None, VACUUM), fwd_first=True
-    )
-
-
-@pytest.mark.parametrize(("share", "serves"), [(0.5, True), (0.97, False)])
-def test_the_passes_serve_only_where_they_win_clearly(share, serves, monkeypatch):
-    """Two steps the rounds cannot tell apart leave a field on VkFFT's path."""
-    shape = PassShape(N, 8, pad_shift=0)
-    monkeypatch.setattr(cl_tuning, "_fastest", lambda *a: shape)
-    monkeypatch.setattr(
-        cl_tuning,
-        "_best_times",
-        lambda steps, *a: {k: 1.0 if k == cl_tuning.VKFFT else share for k in steps},
-    )
-    best = cl_tuning._measured((N,), 1, CL._fused_axis, **FIELD)
-    assert best == (cl_tuning.Choice(shape, None) if serves else cl_tuning.VKFFT)
-
-
-def test_a_short_step_is_timed_over_more_calls(monkeypatch):
-    """A timing lasts the seconds asked for: a GPU just woken answers slowly."""
-    ticks = []  # one a call, each a millisecond of the stand-in clock
-    clock = types.SimpleNamespace(perf_counter=lambda: len(ticks) * 1e-3)
-    monkeypatch.setattr(cl_tuning, "time", clock)
-    queue = types.SimpleNamespace(finish=lambda: None)
-    each = cl_tuning._timed(lambda: ticks.append(None), queue, 0.1)
-    assert each == pytest.approx(1e-3)
-    fixed = cl_tuning.WARMUP_STEPS + cl_tuning.TUNE_STEPS
-    assert len(ticks) - fixed == pytest.approx(100, abs=1)
-
-
-@pytest.mark.parametrize(
-    "broken",
-    [
-        {"line": [N, 3, 1, 2, 0]},
-        {"line": [N // 2, 8, 1, 2, 0]},
-        {"line": "fast"},
-        {"column": None},
-        {"timestamp": "2000-01-01T00:00:00"},
-    ],
-)
-def test_an_entry_the_tuner_could_not_have_written_is_measured_again(
-    broken, cache, monkeypatch
-):
-    """A malformed or stale entry is not a choice."""
-    good = fixed_choice((N, N), 2, None, **FIELD)
-    key = cl_tuning._cache_key(DEVICE, (N, N), 2, **FIELD)
-    entries = {key: {**cl_tuning._entry(good), **broken}}
-    cache.write_text(json.dumps({"version": "1", "entries": entries}))
-    again = cl_tuning.Choice(good.line._replace(slots=16), good.column)
-    monkeypatch.setattr(cl_tuning, "_measured", lambda *a, **k: again)
-    assert choose() == again
-
-
-def test_the_passes_are_declined_where_vkfft_won(cache, monkeypatch):
-    """The winner of the race steps the shape, and is cached as such."""
-    monkeypatch.setattr(cl_tuning, "_measured", lambda *a, **k: cl_tuning.VKFFT)
-    assert CL._fused_axis.passes((N, N), 2, **FIELD) is None
-    monkeypatch.setattr(cl_tuning, "_measured", forbid)
-    cl_tuning._SETTLED.clear()
-    assert choose() == cl_tuning.VKFFT
-
-
-def test_vkfft_steps_while_another_process_measures(cache, monkeypatch):
-    """No choice is made, nor kept, while the lock is another's."""
-    cache.with_name(cl_tuning.LOCK_NAME).write_text("another process")
-    monkeypatch.setattr(cl_tuning, "_measured", forbid)
-    assert choose() is None
-    assert not cl_tuning._SETTLED
+    assert Path(record[0].filename) == Path(caller)

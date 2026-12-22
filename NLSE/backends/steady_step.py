@@ -1,14 +1,17 @@
-"""A steady step of a field's shape, as ``cuda_tuning`` and ``cl_tuning`` time it."""
+"""A steady step of a field's shape, as ``pass_tuning`` times it."""
 
+import dataclasses
 import functools
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 from ..kernels import fused_axis as fa
 from .backend import Splitting
-from .fused_axis import FusedAxisDevice
+
+if TYPE_CHECKING:
+    from .fused_axis import FusedAxisDevice
 
 # What the timed passes apply: the cost does not depend on the values. A run
 # with a potential is timed with one of the field's shape, each line its own.
@@ -17,42 +20,53 @@ TUNE_MEDIUM = (0.0, 1.0, 1.0)  # (alpha, g, Isat)
 TUNE_PAIR = (0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0)  # as fa.PAIR_CONSTANTS
 
 
+@dataclasses.dataclass(frozen=True)
+class StepKind:
+    """What a step is measured for.
+
+    Attributes:
+        shape (tuple): The field's, its last ``axes`` transformed.
+        axes (int): Transformed axes, 1 or 2.
+        potential (bool): Whether the run applies a potential.
+        stepped (fa.Stepped): What the passes step.
+        fused (bool): Whether the backend's own path would take the nonlinear step
+            inside its transform, where it has the two (``library_fuses``).
+    """
+
+    shape: tuple
+    axes: int
+    potential: bool = False
+    stepped: fa.Stepped = fa.Stepped.FIELD
+    fused: bool = False
+
+
 class SteadyStep:
     """A Lie step without Rabi coupling, loss or drive, on a field of zeros.
 
     Attributes:
+        kind (StepKind): What it is a step of.
         field (array): The field, stepped in place.
         V (array or None): The potential, of the field's shape, or of a pair's
             component's, the same one for the two.
-        axes (int): Transformed axes.
-        stepped (fa.Stepped): What the passes step.
     """
 
-    def __init__(
-        self,
-        device: FusedAxisDevice,
-        shape: tuple,
-        axes: int,
-        *,
-        potential: bool,
-        stepped: fa.Stepped,
-    ) -> None:
+    def __init__(self, device: "FusedAxisDevice", kind: StepKind) -> None:
         """Allocate the field and what its passes read.
 
         Args:
             device (FusedAxisDevice): Whose passes, and backend's own path.
-            shape (tuple): The field's.
-            axes (int): Transformed axes, 1 or 2.
-            potential (bool): Whether the run applies a potential.
-            stepped (fa.Stepped): What the passes step.
+            kind (StepKind): What to step.
         """
         backend = device.backend
-        self._device, self.axes, self.stepped = device, axes, stepped
+        shape, axes, stepped = kind.shape, kind.axes, kind.stepped
+        self._device, self.kind = device, kind
         self.field = backend.allocate_field(shape, np.complex64)
         own = shape
         if stepped is not fa.Stepped.FIELD:
             own = (*shape[: -axes - 1], *shape[-axes:])
-        self.V = backend.allocate_real_field(own, np.float32) if potential else None
+        self.V = None
+        if kind.potential:
+            self.V = backend.allocate_real_field(own, np.float32)
         self._part = None
         if axes == fa.GRID_AXES:
             held = own if stepped is fa.Stepped.POLARITON else shape
@@ -70,19 +84,19 @@ class SteadyStep:
 
     def _increment(self) -> Any:
         """Return an increment on the grid, a pair's of its two components."""
-        lead = () if self.stepped is fa.Stepped.FIELD else (fa.COMPONENTS,)
-        grid = self.field.shape[-self.axes :]
+        lead = () if self.kind.stepped is fa.Stepped.FIELD else (fa.COMPONENTS,)
+        grid = self.field.shape[-self.kind.axes :]
         return self._device.backend.allocate_field((*lead, *grid), np.complex64)
 
     def _factors(self, n: int) -> Any:
         """Return an increment's factor of an axis of length n, per component."""
         return self._device.backend.allocate_field(
-            (n * self.stepped.lines,), np.complex64
+            (n * self.kind.stepped.lines,), np.complex64
         )
 
     def _line_run(self, n: int) -> fa.LineRun:
         """Return the step on lines of length n: its joins, then the closing one's."""
-        if self.stepped is fa.Stepped.PAIR:
+        if self.kind.stepped is fa.Stepped.PAIR:
             joins = [(TUNE_DZ, 0.0)] * 2
         else:
             joins = [TUNE_DZ] * 2
@@ -100,7 +114,7 @@ class SteadyStep:
             run = self._line_run(line.n)
             return functools.partial(line.line_steps, field, field, run, medium, 1)
         join = fa.PairJoin(TUNE_DZ, None, 0.0)
-        match self.stepped:
+        match self.kind.stepped:
             case fa.Stepped.FIELD:
                 P = self._factors(line.n)
                 return functools.partial(
@@ -145,7 +159,7 @@ class SteadyStep:
         Args:
             column (fa.FusedAxisPasses): The first axis's passes.
         """
-        if self.stepped is fa.Stepped.POLARITON:
+        if self.kind.stepped is fa.Stepped.POLARITON:
             return functools.partial(column.polariton_col, self._part, self._linear)
         else:
             rows = self._factors(column.n)
@@ -161,16 +175,29 @@ class SteadyStep:
         if column is None:
             return self.line(line)
         else:
-            return functools.partial(_in_turn, self.column(column), self.line(line))
+            return functools.partial(in_turn, self.column(column), self.line(line))
 
-    def pair_on_backend(self) -> Callable[[], Any]:
-        """Return a coupled pair's step on the backend's own path."""
-        backend, axes = self._device.backend, tuple(range(-self.axes, 0))
-        plan = backend.build_fft(self.field.shape, axes, self.field.dtype)[0]
+    def plans(self) -> list:
+        """Return the backend's plans of the field."""
+        axes = tuple(range(-self.kind.axes, 0))
+        backend = self._device.backend
+        return backend.build_fft(self.field.shape, axes, self.field.dtype)
+
+    def on_library(self, plan: Any) -> Callable[[], Any]:
+        """Return the step on the backend's own path.
+
+        Args:
+            plan (Any): The first of ``plans``.
+        """
+        P = self._increment()
+        if self.kind.stepped is fa.Stepped.FIELD:
+            return self._device.library_step(
+                self.field, self.V, P, plan, fused=self.kind.fused
+            )
         return functools.partial(
-            backend.kernels.split_step_coupled_fused,
+            self._device.backend.kernels.split_step_coupled_fused,
             self.field,
-            self._increment(),
+            P,
             self.V,
             self.V,
             TUNE_DZ,
@@ -181,7 +208,7 @@ class SteadyStep:
         )
 
 
-def _in_turn(first: Callable, second: Callable) -> None:
+def in_turn(first: Callable, second: Callable) -> None:
     """Call two launches, one after the other."""
     first()
     second()

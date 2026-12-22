@@ -9,7 +9,6 @@ from . import templating
 from .fused_axis import FusedAxisPasses, PassShape
 
 NVRTC_OPTIONS = ("-std=c++17",)
-COLUMN_TILES = (4, 2, 1)  # columns per col_pass block, the tuner's candidates
 # col_pass blocks an SM is asked to hold at once, where their shared memory fits
 COLUMN_BLOCKS_PER_SM = 2
 _KERNELS: dict = {}
@@ -61,40 +60,12 @@ def fits(shape: PassShape) -> bool:
     )
 
 
-def column_tiles(n: int, slots: int) -> tuple:
-    """Return the ``COLUMN_TILES`` a col_pass block of length n may take here.
-
-    Those whose threads and shared memory a block of the current device may
-    take, widest first.
-
-    Args:
-        n (int): The length, one of ``LENGTHS``.
-        slots (int): Points a thread holds.
-    """
-    return tuple(t for t in COLUMN_TILES if fits(PassShape(n, slots, t)))
-
-
-def kernels(n: int, slots: int, tile: int | None = None) -> FusedAxisKernels | None:
-    """Return the kernels of length n, or None where the tile does not fit.
+def kernels(shape: PassShape) -> FusedAxisKernels:
+    """Return a shape's kernels on the current device, made once.
 
     Each kernel is built at its first launch (``FusedAxisPasses``).
-
-    Args:
-        n (int): The length, one of ``LENGTHS``.
-        slots (int): Points a thread holds.
-        tile (int or None): Columns per col_pass block, the tuner's
-            (``cuda_tuning.slots``); None for the widest that fits, as lines
-            and an untuned run take it.
     """
-    device = cp.cuda.Device()
-    key = (device.id, n, slots, tile)
+    key = (cp.cuda.Device().id, shape)
     if key not in _KERNELS:
-        tiles = column_tiles(n, slots)
-        if tile is None:
-            # The widest tile's kernels, shared with a call that names it.
-            _KERNELS[key] = kernels(n, slots, tiles[0]) if tiles else None
-        elif tile in tiles:
-            _KERNELS[key] = FusedAxisKernels(PassShape(n, slots, tile))
-        else:
-            _KERNELS[key] = None
+        _KERNELS[key] = FusedAxisKernels(shape)
     return _KERNELS[key]
