@@ -66,6 +66,10 @@ POTENTIAL_SCALE = 1e-3
 SECOND_POTENTIAL_FACTOR = 2
 # Shape of the field handed to a refused step: two components on a 16 x 16 grid.
 REFUSED_FIELD_SHAPE = (2, 16, 16)
+# A coupled step and each component's loss: 2 * loss * step is 0.04 and 0.02, inside
+# the solved step's range.
+GENERAL_STEP = 1e-2
+GENERAL_LOSSES = (2.0, 1.0)
 
 
 def one_dimensional(cls):
@@ -567,6 +571,36 @@ def test_mlx_fused_coupled_step_keeps_each_component_its_potential(
     assert spy.called, "the run never reached split_step_coupled_fused"
     error = np.linalg.norm(outs["MLX"] - outs["CPU"])
     assert error / np.linalg.norm(outs["CPU"]) < BATCH_RTOL
+
+
+@pytest.mark.skipif("MLX" not in FUSED_BACKENDS, reason="MLX has no fused path")
+@pytest.mark.parametrize("splitting", [Splitting.LIE, Splitting.STRANG])
+def test_mlx_general_coupled_step_is_the_solved_one(splitting):
+    """Losses only the device knows compile, and step as the ones the host reads."""
+    kernels = get_backend("MLX").kernels
+    rng = np.random.default_rng(0)
+    parts = rng.standard_normal((2, *REFUSED_FIELD_SHAPE))
+    field = kernels.mx.array((parts[0] + 1j * parts[1]).astype(np.complex64))
+    propagator = kernels.mx.ones(REFUSED_FIELD_SHAPE, dtype=kernels.mx.complex64)
+    medium = (1.0, 0.5, 0.5, 1.0, 10.0, 20.0)
+    solved, general = (
+        kernels.split_step_coupled_fused(
+            field,
+            propagator,
+            None,
+            None,
+            GENERAL_STEP,
+            *alphas,
+            *medium,
+            splitting,
+            (-2, -1),
+            None,
+        )
+        for alphas in (GENERAL_LOSSES, map(kernels.mx.array, GENERAL_LOSSES))
+    )
+    np.testing.assert_allclose(np.asarray(general), np.asarray(solved), atol=1e-5)
+    modes = {key[-1] for key in kernels._SPLIT_STEP_COUPLED_CACHE}
+    assert {kernels.LossMode.SOLVED, kernels.LossMode.GENERAL} <= modes
 
 
 @pytest.mark.skipif("MLX" not in FUSED_BACKENDS, reason="MLX has no fused path")
