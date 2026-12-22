@@ -2346,6 +2346,59 @@ def test_a_plan_s_release_frees_its_blocked_step_s_buffer():
     assert step.increment is None
 
 
+def note_plan_buffer(simu, A, z, i, held):
+    """Append to held whether the plan of the run has its increment mapped."""
+    held.append(simu.plans[0]._increment is not None)
+
+
+def test_an_unblocked_run_gives_the_plan_s_buffer_back():
+    """A plan holds its increment during an unblocked run, and none after it.
+
+    Catches a field-sized buffer kept on a cached plan.
+    """
+    simu = make(NLSE, "CPU", n=N)
+    delta_z = SOLVERS["NLSE"][2]
+    held = []
+    simu.out_field(
+        random_field((N, N), np.complex64),
+        2 * delta_z,
+        delta_z=delta_z,
+        verbose=False,
+        plot=False,
+        callback=note_plan_buffer,
+        callback_args=(held,),
+    )
+    assert held and all(held), "no increment held during the run"
+    assert simu.plans[0]._increment is None, "the plan kept its buffer"
+
+
+def note_locked(step, seen, build, *arguments):
+    """Append whether the step is locked to seen, then call build."""
+    seen.append(step._lock.locked())
+    return build(*arguments)
+
+
+@pytest.mark.parametrize(
+    "builder, entry",
+    [("_arguments", "__call__"), ("_linear_arguments", "linear")],
+)
+def test_a_step_reads_its_arguments_under_its_lock(monkeypatch, builder, entry):
+    """The increment's address is read with the step's lock held.
+
+    Catches a release by another thread freeing it before the native call.
+    """
+    dtype = np.dtype(np.complex64)
+    step = BlockedStep((NY, NX), dtype, ROWS, THREADS)
+    seen = []
+    recorder = partial(note_locked, step, seen, getattr(step, builder))
+    monkeypatch.setattr(step, builder, recorder)
+    factors = tuple(np.ones(n, dtype) for n in (NY, NX, NX))
+    field = random_field((NY, NX), dtype)
+    rest = (None, (DZ, 0.0, G, ISAT)) if entry == "__call__" else ()
+    getattr(step, entry)(field, factors, *rest)
+    assert seen == [True]
+
+
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
 def test_the_increment_is_mapped_by_the_first_step(dtype):
     """A fresh step holds no increment; a complex64 one holds it once it steps.
