@@ -18,7 +18,7 @@ import pyopencl.clmath as clmath
 from pyopencl import array as cla
 from pyvkfft.opencl import VkFFTApp
 
-from ..kernels.cl import LAUNCH_LOCK
+from ..kernels.cl import LAUNCH_LOCK, OpenCLKernels
 from ..kernels.cl_fused_axis import OpenCLPasses
 from ..kernels.fused_axis import PassShape
 
@@ -415,13 +415,7 @@ class OpenCLBackend(Backend):
             list: List containing VkFFTApp instance (for consistency with CPU backend)
 
         """
-        plan = _VkFFTPlan(
-            shape,
-            dtype,
-            queue=self._queue,
-            axes=axes,
-            ndim=len(axes),
-        )
+        plan = _VkFFTPlan(shape, dtype, queue=self._queue, axes=axes, ndim=len(axes))
         return [plan]
 
     def fft(self, array: Any, plan: list) -> Any:
@@ -478,8 +472,6 @@ class OpenCLBackend(Backend):
     def kernels(self) -> Any:
         """Return OpenCL kernels."""
         if self._kernels is None:
-            from ..kernels.cl import OpenCLKernels
-
             self._kernels = OpenCLKernels(self._context, self._queue)
         return self._kernels
 
