@@ -753,9 +753,9 @@ class NLSE(Propagator, StepSize):
                 - ``Splitting.LIE``: one nonlinear application per step,
                   O(dz), one transform pair.
                 - ``Splitting.STRANG``: the nonlinear step split around the
-                  linear one, O(dz^2) globally, one transform pair. The scalar
-                  solvers also merge the touching half steps of consecutive
-                  steps.
+                  linear one, O(dz^2) globally, one transform pair. A run
+                  without a callback also merges the touching half steps of
+                  consecutive steps where that is exact.
                 - ``Splitting.YOSHIDA``: three Strang sub-steps
                   composed to O(dz^4), three transform pairs. Worth it only in
                   complex128 -- see the warning it raises otherwise.

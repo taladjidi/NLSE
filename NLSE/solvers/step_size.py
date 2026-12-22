@@ -790,13 +790,11 @@ class StepSize:
     def _loss_max_dz(self) -> float:
         """Return the largest step the lossy real-space step is solved at.
 
-        The scalar kernels solve the lossy step by an iteration
-        (``loss_factor`` in native/cpu/kernels_math.h) while its ``u``, ``alpha*dz`` in
-        the medium's ``alpha``, is under their ``_LOSS_SOLVED_LIMIT``; past it
+        The kernels solve the lossy step by an iteration (``loss_factor`` and
+        ``pair_loss`` in native/cpu/kernels_math.h) while its ``u``, ``alpha*dz``
+        in the medium's ``alpha``, is under their ``_LOSS_SOLVED_LIMIT``; past it
         they fall back to the frozen step, which is first order.
-        ``LOSS_PER_STEP_LIMIT`` holds ``u`` to a quarter of that. The coupled
-        kernels always freeze the step, so there the limit is an accuracy
-        ceiling.
+        ``LOSS_PER_STEP_LIMIT`` holds ``u`` to a quarter of that.
 
         Written against the largest component's ``alpha``
         (``_loss_constants``), not the loss energy rate: the iteration has to

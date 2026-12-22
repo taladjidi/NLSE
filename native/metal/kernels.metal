@@ -451,11 +451,25 @@ kernel void coupled_step(device float2* field [[buffer(0)]],
             rotate_pair(a1, a2, turn);
         }
         if ((p.parts & NLSE_COUPLED_INTERACT) != 0u) {
-            const float i_1 = pair_intensity(smoothed, a1, m1, gid.x, p.size, p.inner, p.padded);
-            const float i_2 = pair_intensity(smoothed, a2, m2, gid.x, p.size, p.inner, p.padded);
-            const float sat = 1.0f / (1.0f + i_1 * q1.z + i_2 * q2.z);
-            a1 = cexp_mul(a1, dz * float2(-q1.x * sat - v1.y, (q1.y * i_1 + g12 * i_2) * sat + v1.x));
-            a2 = cexp_mul(a2, dz * float2(-q2.x * sat - v2.y, (q2.y * i_2 + g21 * i_1) * sat + v2.x));
+            float i_1 = pair_intensity(smoothed, a1, m1, gid.x, p.size, p.inner, p.padded);
+            float i_2 = pair_intensity(smoothed, a2, m2, gid.x, p.size, p.inner, p.padded);
+            float sat = 1.0f / (1.0f + i_1 * q1.z + i_2 * q2.z);
+            float2 alpha = float2(q1.x, q2.x);
+            const float2 u = 2.0f * dz * alpha;
+            // a loss at least and none past the limit; else frozen, exact without loss
+            const bool solved = any(u != 0.0f) && all(u <= (float)NLSE_LOSS_SOLVED_LIMIT)
+                && all(u >= -(float)NLSE_LOSS_SOLVED_LIMIT);
+            if (solved) {
+                const float3 loss = nlse_pair_loss(sat, i_1 * q1.z, i_2 * q2.z, u.x, u.y);
+                sat = loss.x;
+                i_1 *= loss.y;
+                i_2 *= loss.z;
+                a1 = nlse_lose(a1, sat * u.x * loss.y);
+                a2 = nlse_lose(a2, sat * u.y * loss.z);
+                alpha = float2(0.0f);
+            }
+            a1 = cexp_mul(a1, dz * float2(-alpha.x * sat - v1.y, (q1.y * i_1 + g12 * i_2) * sat + v1.x));
+            a2 = cexp_mul(a2, dz * float2(-alpha.y * sat - v2.y, (q2.y * i_2 + g21 * i_1) * sat + v2.x));
         }
         if (rotate && !first) {
             rotate_pair(a1, a2, turn);

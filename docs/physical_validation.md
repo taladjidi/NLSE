@@ -136,8 +136,8 @@ the repository):
   at one separation is worse than none. The gallery's
   [precessing pair](auto_examples/vortex_precession_animation) is animated,
   not asserted.
-- **The absorbing potential and the coupled solvers.** Their real-space step is
-  still frozen: see [Open](optimization-log.md#open).
+- **The absorbing potential.** Its real-space step is still frozen: see
+  [Open](optimization-log.md#open).
 - **Whether the grid resolves your problem.** Every check here is
   self-consistent on its own grid. None of them says that the grid you chose is
   fine enough for the physics you are running.

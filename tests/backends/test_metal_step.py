@@ -1457,7 +1457,11 @@ def rabi(a1: np.ndarray, a2: np.ndarray, theta: float) -> tuple:
 
 
 def coupled_interaction(a1, a2, dz, *, v, alpha, response) -> tuple:
-    """Return one coupled interaction of dz, in complex128: the loss frozen."""
+    """Return one coupled interaction of dz, in complex128.
+
+    The loss is frozen: u = 2 alpha dz <= 2e-3 here, so the solved step is u^2
+    from it, far below COUPLED_SPLIT_TOL.
+    """
     i1, i2 = (
         np.abs(a) ** 2 if response is None else smoothed(a, response) for a in (a1, a2)
     )

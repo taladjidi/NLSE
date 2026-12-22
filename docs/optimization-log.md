@@ -22,7 +22,7 @@ step times of each machine are in [Performance](performance.md).
 | [Against upstream](#against-upstream) | this fork against the published package | CPU, CL, CUPY | 2026-02-12 to 2026-12-04 |
 | [Where the time goes](#where-the-time-goes) | per-kernel and per-byte accounting | CUDA, Metal | 2026-12-04 |
 | [Doing less work](#doing-less-work) | step size | all | 2026-11-28 to 2026-12-08 |
-| [Solving the lossy real-space step](#solving-the-lossy-real-space-step) | the lossy step in closed form | all | 2026-08-01 |
+| [Solving the lossy real-space step](#solving-the-lossy-real-space-step) | the lossy step in closed form, one component and two | all | 2026-08-01 to 2026-12-22 |
 | [Cross-cutting](#cross-cutting) | DDGPE noise, NonlocalChi, batched rates | all | 2026-07-31 to 2026-12-08 |
 | [CPU (native kernels and FFTW)](#cpu-native-kernels-and-fftw) | native CPU kernels, FFTW, tuning; numba and scipy.fft before them | CPU | 2026-07-31 to 2026-12-04 |
 | [OpenCL (PyOpenCL + VkFFT)](#opencl-pyopencl--vkfft) | CL kernels, VkFFT, fused-axis passes | OpenCL | 2026-11-28 to 2026-12-22 |
@@ -1026,7 +1026,7 @@ RK4's stage kernel (`square_mod_rk4_stage`) is a third of its step and its
 four launches differ (0.661 to 1.010 ms at 2048²). The coupled nonlinear
 kernel is at 99 % of its floor on the 64 MiB pair, so a coupled step is its
 transforms; its Strang step takes 1.15 of its Lie step, the second
-`coupled_nl_prop_c` (no merge, see Open). A complex128 step takes 16 times
+`coupled_nl_prop_c` (merged [since](#solving-the-coupled-lossy-step)). A complex128 step takes 16 times
 the complex64 fused step.
 
 The host: `cudaGraphLaunch` takes 4.0 to 5.4 µs a fused-axis launch (median),
@@ -1347,8 +1347,8 @@ makes the accuracy it buys unpriced rather than cheap.
 **Where it does not reach.** The identity holds for one decay channel and a real
 potential. An absorbing (complex) potential is a second channel and is still
 applied frozen, so it still costs the order — and still blocks the Strang merge.
-The coupled kernels are untouched: two components decaying at their own rates do
-not give `dphi/dy = const`.
+Two components decaying at their own rates do not give `dphi/dy = const`
+either: they take the step of [the next entry](#solving-the-coupled-lossy-step).
 
 **A ceiling came with it.** The iteration is a contraction only while the step
 takes out a small fraction of the intensity, and past `u ~ 1` it diverges and
@@ -1379,6 +1379,52 @@ free. It cost a lossless run 1.45x, which is a regression the NVIDIA guard
 could not see, and it costs a lossy MLX step ~1.5x where CPU and CL pay
 nothing measurable. Both are written up under *MLX (Metal)*; the lossless half
 is fixed and pinned by a test, the lossy half stands.
+
+### Solving the coupled lossy step
+
+**Deployed**, 2026-12-22, every backend. `CNLSE`, `CNLSE_1d` and `DDGPE` still
+read both intensities frozen at the step's start, so with a loss every splitting
+of theirs was first order.
+
+**Method.** The two intensities decay on one clock, the integral of the shared
+saturation, which leaves one scalar equation for its mean P over the step
+([Loss and the order of a
+splitting](numerical_methods.md#loss-and-the-order-of-a-splitting)). The guess
+`P = s (1 + s^2 (x1 u1 + x2 u2) / 2)`, `x = I/Isat`, `u = 2 alpha dz`, is exact to
+first order in u; one Newton pass, with the inverse of its slope expanded to
+first order, leaves an error in u^4 without a division. `u` is at most 0.05 / 2
+in a run, and past 0.1 a kernel called directly freezes the step, as the scalar
+one does. Without loss the old path runs: the lossless CPU runs that do not merge
+keep their bits (`complex64` and `complex128`, with and without a potential and a
+Rabi coupling).
+
+**Errors.** Relative L2 distance to 512 Yoshida steps, `CNLSE`, 32²,
+`complex128`, CPU, alpha 20 and 7 1/m over 1 cm, 16 / 32 / 64 steps:
+
+| medium | splitting | frozen | solved | ratio at the last halving |
+|---|---|---|---|---|
+| no saturation | Lie | 3.4e-2 / 1.7e-2 / 8.3e-3 | 7.5e-4 / 3.4e-4 / 1.7e-4 | 2.0 to 2.0 |
+| no saturation | Strang | 1.6e-2 / 8.3e-3 / 4.1e-3 | 1.8e-4 / 4.2e-5 / 1.0e-5 | 2.0 to 4.1 |
+| no saturation | Yoshida | 1.0e-1 / 5.4e-2 / 2.7e-2 | 4.7e-6 / 3.6e-7 / 2.2e-8 | 2.0 to 16.3 |
+| Isat 5e4 W/m² | Lie | 2.9e-3 / 1.5e-3 / 7.3e-4 | 7.3e-4 / 3.7e-4 / 1.8e-4 | 2.0 to 2.0 |
+| Isat 5e4 W/m² | Strang | 1.4e-3 / 7.2e-4 / 3.6e-4 | 1.0e-5 / 2.5e-6 / 6.4e-7 | 2.0 to 4.0 |
+| Isat 5e4 W/m² | Yoshida | 9.5e-3 / 4.7e-3 / 2.4e-3 | 1.1e-8 / 6.6e-10 / 4.1e-11 | 2.0 to 16.0 |
+
+An undriven `DDGPE` (64², losses 0.1 and 0.2 1/ps, 1 ps in 128 steps) goes from
+5.4e-4 to 3.6e-8 under Yoshida, fourth order again; its Strang error was already
+the splitting's own (4.9e-5, now 5.8e-5).
+
+**The halves merge.** A Strang run of `CNLSE` or `CNLSE_1d` with no callback, no
+Rabi coupling and no complex potential takes one real-space step between two
+linear ones, as `NLSE` does. The solved step makes that exact with a loss: two
+steps of dz/2 are one of dz. `DDGPE` never merges, its drive standing between the
+halves.
+
+**What it costs and saves.** @@K1@@
+
+**Rejected.** A constant `dphi/dy`, as in the scalar step: it needs one decay
+rate. Solving the complex potential's step too: its decay does not follow the
+saturation, so the clock is not shared.
 
 ## Cross-cutting
 
@@ -7485,12 +7531,10 @@ and one OpenCL sample read 0.13 ms under miniforge against 0.20 to 0.22. The unb
 step and RK4 do not differ. Not looked into; until it is, compare trees under one
 interpreter.
 
-**The absorbing-potential and coupled halves of the lossy step.** The solved
-real-space step above covers one decay channel against a real potential. A
-complex potential adds a second, and the coupled solvers have one per component,
-and in neither case is `dphi/dy` constant, so both still freeze `|A|^2` and both
-are still first order. The coupled case is the one worth measuring first: it is
-where DDGPE lives, and DDGPE is driven and dissipative by construction.
+**The absorbing-potential half of the lossy step.** The solved real-space steps
+cover the medium's losses against a real potential. A complex potential adds a
+decay that saturation does not touch, so it is applied with `|A|^2` frozen, and
+such a run is still first order and does not merge its Strang halves.
 
 **Whether a 1D plan can be made to take a callback.** `NLSE_1d` and `CNLSE_1d`
 cannot fuse, because CuPy's one-dimensional plan path raises on the way into
@@ -7527,13 +7571,6 @@ out-of-place linear step.
 was rejected against loops that could not vectorize at all (see above). Now
 that the lossless ones do, the question is live again, and `backends/cpu.py`
 allocates with plain `np.zeros` since pyFFTW's aligned allocator went away.
-
-**A coupled Strang step that merges its half steps.** `CNLSE` runs
-`coupled_nl_prop_c` twice a Strang step where the scalar solvers merge the
-touching halves (`_merges_strang_halves`): 0.652 ms twice in a 4.887 ms step
-at 2048² on the RTX 3050, against 4.234 for Lie
-([the CUDA step by kernel](#the-cuda-step-on-the-rtx-3050-by-kernel-and-by-byte-2026-12-04)).
-Merging saves 13% of that step. It needs a coupled bracket step. Not built.
 
 **The 4096² rows of the RTX 3050's roofline, and its CPU rows.** Both are
 waiting for the box to have free memory (see the re-run of 2026-12-04 under

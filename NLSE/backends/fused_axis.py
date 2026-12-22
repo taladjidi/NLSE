@@ -622,16 +622,9 @@ class PairStepper(FusedAxisStepper):
         super().__init__(device, segment, args)
 
     def _join(self, a: float, b: float) -> fa.PairJoin:
-        """Return N(a) R(a + b) N(b), one N where nothing comes between the two.
-
-        N(a) N(b) is N(a + b) only without a loss, which the pair's step freezes
-        at each one's start (``nlse_coupled_element``).
-        """
-        alpha1, alpha2, *_ = self._physics
+        """Return N(a) R(a + b) N(b), one N where nothing comes between the two."""
         if self._half_omega is not None:
             return fa.PairJoin(a, self._rotation(a + b), b)
-        elif np.any(alpha1) or np.any(alpha2):
-            return fa.PairJoin(a, None, b)
         else:
             return fa.PairJoin(a + b, None, 0.0)
 
@@ -1039,13 +1032,10 @@ def _smooths_by_axis(segment: Segment) -> bool:
 
 
 def _is_kerr_pair(segment: Segment) -> bool:
-    """Whether a coupled segment is a Kerr one over (*batch, 2, *grid), unmerged."""
+    """Whether a coupled segment is a Kerr one over (*batch, 2, *grid)."""
     shape, axes = segment.field.shape, segment.transform_axes
     return (
-        segment.chi is None
-        and not segment.merged
-        and len(shape) > axes
-        and shape[-axes - 1] == fa.COMPONENTS
+        segment.chi is None and len(shape) > axes and shape[-axes - 1] == fa.COMPONENTS
     )
 
 

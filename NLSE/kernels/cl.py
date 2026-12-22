@@ -838,6 +838,7 @@ class OpenCLKernels:
         g12: float,
         Isat1: float,
         Isat2: float,
+        alpha2: float,
     ) -> cla.Array:
         """Fused coupled nonlinear propagation (with potential).
 
@@ -846,18 +847,19 @@ class OpenCLKernels:
             A_sq_1 (cla.Array): Intensity of component 1
             A_sq_2 (cla.Array): Intensity of component 2
             dz (float): Propagation step
-            alpha (float): Loss coefficient
+            alpha (float): Loss coefficient (component 1)
             V (cla.Array): Potential array
             g11 (float): Self-interaction strength
             g12 (float): Cross-interaction strength
             Isat1 (float): Saturation intensity (component 1)
             Isat2 (float): Saturation intensity (component 2)
+            alpha2 (float): Loss coefficient (component 2)
 
         Returns:
             cla.Array: The modified field array A1.
         """
         kernels = self._get_kernels(A1.dtype)
-        params = (dz, alpha, g11, g12, Isat1, Isat2)
+        params = (dz, alpha, g11, g12, Isat1, Isat2, alpha2)
         for offset, gs, ls, (*values, V_m) in self._launches(A1, params, V):
             self._v_kernel(kernels, "nl_prop_c", V)(
                 self.queue,
@@ -883,6 +885,7 @@ class OpenCLKernels:
         g12: float,
         Isat1: float,
         Isat2: float,
+        alpha2: float,
     ) -> cla.Array:
         """Fused coupled nonlinear propagation (without potential).
 
@@ -891,17 +894,18 @@ class OpenCLKernels:
             A_sq_1 (cla.Array): Intensity of component 1
             A_sq_2 (cla.Array): Intensity of component 2
             dz (float): Propagation step
-            alpha (float): Loss coefficient
+            alpha (float): Loss coefficient (component 1)
             g11 (float): Self-interaction strength
             g12 (float): Cross-interaction strength
             Isat1 (float): Saturation intensity (component 1)
             Isat2 (float): Saturation intensity (component 2)
+            alpha2 (float): Loss coefficient (component 2)
 
         Returns:
             cla.Array: The modified field array A1.
         """
         kernels = self._get_kernels(A1.dtype)
-        params = (dz, alpha, g11, g12, Isat1, Isat2)
+        params = (dz, alpha, g11, g12, Isat1, Isat2, alpha2)
         for offset, gs, ls, values in self._launches(A1, params):
             kernels["nl_prop_c"](
                 self.queue,
@@ -959,18 +963,20 @@ class OpenCLKernels:
         self._grid_launch("nl_prop", A.dtype, A.shape, (A, A_sq), (dz,), medium, None)
         return A
 
-    def grid_nl_prop_c(self, A1, A_sq_1, A_sq_2, dz, alpha, V, g11, g12, Isat1, Isat2):
+    def grid_nl_prop_c(
+        self, A1, A_sq_1, A_sq_2, dz, alpha, V, g11, g12, Isat1, Isat2, alpha2
+    ):
         """``nl_prop_c`` with every medium term a grid."""
-        medium = (alpha, g11, g12, Isat1, Isat2)
+        medium = (alpha, g11, g12, Isat1, Isat2, alpha2)
         buffers = (A1, A_sq_1, A_sq_2)
         self._grid_launch("nl_prop_c", A1.dtype, A1.shape, buffers, (dz,), medium, V)
         return A1
 
     def grid_nl_prop_without_V_c(
-        self, A1, A_sq_1, A_sq_2, dz, alpha, g11, g12, Isat1, Isat2
+        self, A1, A_sq_1, A_sq_2, dz, alpha, g11, g12, Isat1, Isat2, alpha2
     ):
         """``nl_prop_without_V_c`` with every medium term a grid."""
-        medium = (alpha, g11, g12, Isat1, Isat2)
+        medium = (alpha, g11, g12, Isat1, Isat2, alpha2)
         buffers = (A1, A_sq_1, A_sq_2)
         self._grid_launch("nl_prop_c", A1.dtype, A1.shape, buffers, (dz,), medium, None)
         return A1

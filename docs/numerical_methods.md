@@ -166,9 +166,9 @@ of the time (CPU backend, M3 Max, at 3f8a5db8, 2026-12-08;
 Lie applies the nonlinear operator once per step. Strang puts a half
 nonlinear step either side of the linear one, for the same transform pair;
 consecutive steps also merge their touching half steps into one real-space
-pass, except with a callback, a non-local interaction, a complex potential, or
-in the coupled solvers (`CNLSE`, `CNLSE_1d`, `DDGPE`). Yoshida composes three
-Strang sub-steps, the middle one backwards. It is only worth it with a
+pass, except with a callback, a non-local interaction, a complex potential, a
+Rabi coupling, or in `DDGPE`. Yoshida composes three Strang sub-steps, the
+middle one backwards. It is only worth it with a
 `complex128` field: in `complex64`, round-off accumulating over steps sets the
 error long before the splitting does
 ([Round-off in `complex64`](#round-off-in-complex64)). It is valid with loss,
@@ -225,8 +225,23 @@ $y = |\psi|^2$, the phase over a step is
 $\frac{g}{\alpha}\left(y_\text{out} - y_\text{in}\right)$ whatever the
 saturation does in between, and $y_\text{out}$ follows from
 $\ln y + y/I_\text{sat}$ falling by $\alpha\,\delta z$. Each splitting keeps
-its order with loss. The coupled solvers and a complex potential still freeze
-the step (see [Physical validation](physical_validation.md#what-this-does-not-cover)).
+its order with loss. A complex potential is still applied with $|\psi|^2$ frozen
+(see [Physical validation](physical_validation.md#what-this-does-not-cover)).
+
+The coupled solvers have two intensities $y_c$, losses $\alpha_c$ and
+saturation intensities $I_c$ under one saturation,
+$s = 1/(1 + y_1/I_1 + y_2/I_2)$, so the phase is no longer a
+function of one intensity. Both still decay on the same clock,
+$\tau = \int s\,dz$: $y_c = y_{c,0}\,e^{-\alpha_c\tau}$. With
+$P = \tau/\delta z$ the mean saturation over the step,
+$u_c = \alpha_c\,\delta z$ and $q(v) = (1 - e^{-v})/v$, integrating
+$d\tau/dz = s$ leaves one equation for $P$:
+
+$$P\left[1 + \frac{y_{1,0}}{I_1}\,q(P u_1) + \frac{y_{2,0}}{I_2}\,q(P u_2)\right] = 1.$$
+
+Each component then loses the share $P u_c\,q(P u_c)$ of its intensity, and
+$\int y_c s\,dz = y_{c,0}\,q(P u_c)\,P\,\delta z$ is what the interaction reads.
+The kernels take one Newton pass from a guess exact to first order in $u$.
 
 A step may take out only a few percent of the intensity: $2\alpha\,\delta z$
 stays under `LOSS_PER_STEP_LIMIT` = 0.05. A coarser step is lowered, like
