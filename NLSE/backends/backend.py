@@ -475,6 +475,15 @@ class Backend(ABC):
         """
         pass
 
+    def cast(self, array: Any, dtype: np.dtype) -> Any:
+        """Return a device array at dtype, itself if it has it, without the host.
+
+        Args:
+            array (Any): Array on device.
+            dtype (np.dtype): The dtype, numpy's.
+        """
+        return array if array.dtype == dtype else array.astype(dtype)
+
     @abstractmethod
     def _build_fft(
         self,

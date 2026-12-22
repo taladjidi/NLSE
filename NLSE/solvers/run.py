@@ -143,22 +143,25 @@ class StepFactory:
     def _rk4_step(self, dz: float) -> None:
         """Take one RK4 step of dz."""
         solver = self.solver
+        # The array, which RK4 has built: split_step_RK4 is public.
         self.state[0] = solver.split_step_RK4(
-            self.state[0], self.V, solver._linear, solver.plans, dz
+            self.state[0], self.V, solver._linear.grid, solver.plans, dz
         )
 
     def _yoshida_step(self, dz: float, sub: Any) -> None:
         """Take one Yoshida step of dz on its three sub-steps' propagators."""
         solver = self.solver
+        handed = [solver._handed_to("split_step_yoshida", step) for step in sub]
         self.state[0] = solver.split_step_yoshida(
-            self.state[0], self.A_sq, self.V, sub, solver.plans, dz
+            self.state[0], self.A_sq, self.V, handed, solver.plans, dz
         )
 
     def _split_step(self, dz: float, body: Splitting) -> None:
         """Take one split step of dz, as body splits it."""
         solver = self.solver
+        linear = solver._handed_to("_split_step", solver._linear)
         self.state[0] = solver._split_step(
-            self.state[0], self.A_sq, self.V, solver._linear, solver.plans, dz, body
+            self.state[0], self.A_sq, self.V, linear, solver.plans, dz, body
         )
 
 

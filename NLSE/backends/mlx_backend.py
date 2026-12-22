@@ -153,6 +153,10 @@ class MLXBackend(Backend):
             array = array.astype(np.float32)
         return mx.array(array)
 
+    def cast(self, array: Any, dtype: np.dtype) -> Any:
+        """Return an array at MLX's dtype for a numpy one, itself if it has it."""
+        return super().cast(array, _mlx_dtype(dtype, mx.complex64))
+
     def _build_fft(
         self,
         shape: tuple,

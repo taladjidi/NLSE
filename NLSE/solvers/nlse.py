@@ -787,7 +787,7 @@ class NLSE(Propagator, StepSize):
             self._warn_about_splitting(splitting, field_dtype)
         # Rebuilt below once delta_z is settled; drop the previous run's so
         # the transfer does not carry it.
-        self.propagator = None
+        self._linear = None
         with self._arrays_on_device(field_dtype):
             V = self.V
             A, A_sq = self._set_up_run(E_in, method, field_dtype, normalize=normalize)
@@ -858,7 +858,7 @@ class NLSE(Propagator, StepSize):
             float: The step, signed like the one given.
         """
         field_dtype = self._field_dtype(E_in)
-        self.propagator = None  # as out_field drops it: not carried to the device
+        self._linear = None  # as out_field drops it: not carried to the device
         with self._arrays_on_device(field_dtype):
             A, _ = self._set_up_run(E_in, method, field_dtype, normalize=False)
             return self._settle_delta_z(A, z, delta_z, method, splitting, warn=warn)
@@ -970,11 +970,19 @@ class NLSE(Propagator, StepSize):
                 operator rather than multiplying by an exponential.
         """
         if method is Method.RK4:
-            self._linear = self._wrapped(self._dispersion_on_device(field_dtype))
+            step = self._wrapped(self._dispersion_on_device(field_dtype))
         else:
             # Yoshida builds its own three alongside this one, which is still
             # what a partial step and the solver's own reporting read.
-            self._linear = self._step_for(field_dtype, delta_z)
+            step = self._step_for(field_dtype, delta_z)
+        self._put_in_force(step)
+
+    def _put_in_force(self, step: StepPropagator) -> None:
+        """Step with step from now on; the cached others keep one array each."""
+        self._linear = step
+        for kept in self._propagator_cache.values():
+            if kept is not step:
+                kept.leave_force()
 
     def split_step(
         self,
@@ -1030,7 +1038,9 @@ class NLSE(Propagator, StepSize):
         """Take ``split_step``'s step, ``splitting`` already a member.
 
         The per-step path calls this, so the member check runs once per call
-        to a public entry rather than once per step.
+        to a public entry rather than once per step. A run hands it a
+        `StepPropagator`, whose grid it need not build, or the array itself where
+        another package overrides this method (``_handed_to``).
         """
         V_scaled = self._scaled_potential(V, A)
 
@@ -1643,8 +1653,9 @@ class NLSE(Propagator, StepSize):
             np.ndarray: The field.
         """
         for step, weight in zip(propagators, YOSHIDA_WEIGHTS, strict=True):
+            linear = self._handed_to("_split_step", step)
             A = self._split_step(
-                A, A_sq, V, step, plans, weight * delta_z, Splitting.STRANG
+                A, A_sq, V, linear, plans, weight * delta_z, Splitting.STRANG
             )
         return A
 
@@ -2554,11 +2565,12 @@ class NLSE(Propagator, StepSize):
         Built when read, if the run's kernels took it as factors. A run leaves it on
         the device; read after the run, it comes back to the host, once.
 
-        Assigned in a callback, an array of the same shape is what every step takes
-        from the next on, until a callback returns a new step, which builds that
-        step's own. Edited in place it may not be read: assign it. A cut step that
-        ends a segment, and Yoshida's three sub-steps, keep the ones built for their
-        own lengths. Assigned between runs, the next run drops it.
+        Assigned in a callback, an array of the same shape is what every step takes from
+        the next on, until a callback returns a new step, which builds that step's own:
+        returned in the same round, the one assigned is not used. Edited in place it may
+        not be read: assign it. A cut step that ends a segment, and Yoshida's three
+        sub-steps, keep the ones built for their own lengths. Assigned between runs, the
+        next run drops it.
 
         Not always P: where the field steps by increment (complex64,
         ``_steps_by_increment``) it holds ``P - 1``, and one assigned there is
@@ -2573,7 +2585,11 @@ class NLSE(Propagator, StepSize):
 
     @propagator.setter
     def propagator(self, value: Any) -> None:
-        if value is None:
+        if value is None and self._in_run():
+            raise ValueError(
+                "a run steps with its propagator: assign an array of its shape, not None"
+            )
+        elif value is None:
             self._linear = None
             return
         # An array edited in place is no longer what the cache built.
@@ -2589,14 +2605,14 @@ class NLSE(Propagator, StepSize):
                     "assigned is not used",
                     stacklevel=2,
                 )
-        self._linear = self._wrapped(value)
+        self._put_in_force(self._wrapped(value))
 
     def _run_propagator(self, value: Any) -> Any:
         """Return an array assigned in a run as its kernels read it.
 
         Args:
-            value (Any): The array: a host one is sent at the field's width, a device
-                one is taken as it is.
+            value (Any): The array, a host one or the device's: taken at the
+                field's dtype, which a kernel reads whatever the array's.
 
         Raises:
             ValueError: If it has another shape than the run's: a kernel would read
@@ -2607,11 +2623,11 @@ class NLSE(Propagator, StepSize):
                 f"the propagator assigned has shape {tuple(value.shape)}, "
                 f"not the run's {self._linear.shape}"
             )
-        elif isinstance(value, np.ndarray):
-            dtype = np.result_type(self._k_half, np.complex64)
+        dtype = np.result_type(self._k_half, np.complex64)
+        if isinstance(value, np.ndarray):
             return self._backend.from_numpy(np.ascontiguousarray(value, dtype))
         else:
-            return value
+            return self._backend.cast(value, dtype)
 
     def _as_host_array(self, value: Any) -> Any:
         """Return a parameter as a host numpy array, or None if unset.
@@ -2642,7 +2658,7 @@ class NLSE(Propagator, StepSize):
         backend they would reach kernels that cannot read them: MLX to CPU
         raises, and CPU to MLX propagates with a propagator built on the host.
         """
-        self.propagator = None
+        self._linear = None
         self.plans = None
         # Each bounded, least-recently-used, through _cached. The dispersion
         # cache holds the operators and the grids a run sends with them.
@@ -2964,7 +2980,8 @@ class NLSE(Propagator, StepSize):
         try:
             step_factory(remainder)()
         finally:
-            self._current_delta_z, self._linear = in_force
+            self._current_delta_z, linear = in_force
+            self._put_in_force(linear)
 
     def _merges_strang_halves(self, splitting: Splitting) -> bool:
         """Whether consecutive Strang steps may share their half steps.
@@ -3228,7 +3245,7 @@ class NLSE(Propagator, StepSize):
             if self._linear.built_for is None:
                 # Assigned: the stepper would keep it for this step size.
                 self._media_set += 1
-            self._linear = self._step_for(dtype, requested)
+            self._put_in_force(self._step_for(dtype, requested))
         return requested
 
     def _max_dz_in_force(

@@ -119,6 +119,11 @@ class StepPropagator:
         """Whether array is the grid itself, built already."""
         return vars(self).get("grid") is array
 
+    def leave_force(self) -> None:
+        """Drop the multiplier of a step whose grid is kept: one array, not two."""
+        if "grid" in vars(self):
+            vars(self).pop("multiplier", None)
+
 
 class Propagator:
     """The linear half of a solver, mixed into NLSE and never instantiated alone."""
@@ -135,8 +140,11 @@ class Propagator:
     _eigenvalues: tuple[tuple, np.ndarray] | None
     _propagator_cache: OrderedDict[tuple, StepPropagator]
     _dispersion_cache: OrderedDict[tuple, Any]
+    _linear: Any
 
     if TYPE_CHECKING:
+
+        def _in_run(self) -> bool: ...
 
         @property
         def _grid_shape(self) -> tuple: ...
@@ -350,7 +358,8 @@ class Propagator:
 
         Returns:
             np.ndarray: The propagator matrix: ``P - 1`` where the field steps
-                by increment, else P.
+                by increment, else P. The solver keeps it and may step with its
+                factors: change a copy, an edit in place may not be read.
         """
         return self._built_step(dtype, delta_z).grid
 
@@ -402,8 +411,9 @@ class Propagator:
     def _step_for(self, dtype: np.dtype, delta_z: float) -> StepPropagator:
         """Return the propagator a run steps delta_z with.
 
-        ``_built_step``'s, or around the array of a subclass's ``_build_propagator``,
-        read again at every call: its buffer may have been refilled.
+        ``_built_step``'s, also where a subclass's ``_build_propagator`` returns its
+        array; else around the subclass's own, read again at every call: its buffer
+        may have been refilled, so the step in force around it is not looked up.
 
         Args:
             dtype (np.dtype): Complex dtype of the field.
@@ -413,12 +423,20 @@ class Propagator:
             return self._built_step(dtype, delta_z)
         else:
             grid = self._build_propagator(dtype, delta_z)
-            return self._wrapped(grid, (np.dtype(dtype), delta_z, None))
+            built = self._built_holding(grid)
+            return built or self._wrapped(grid, (np.dtype(dtype), delta_z, None))
+
+    def _built_holding(self, array: Any) -> StepPropagator | None:
+        """Return the solver's own cached step whose grid is array, None if none is."""
+        steps = self._propagator_cache.values()
+        return next((step for step in steps if step.holds(array)), None)
 
     def _wrapped(self, grid: Any, built_for: tuple | None = None) -> StepPropagator:
         """Return a run's step around a grid ``_built_step`` did not build."""
         points = self._unnormalized_points(grid.shape)
-        return StepPropagator(lambda: grid, grid.shape, points, built_for)
+        step = StepPropagator(lambda: grid, grid.shape, points, built_for)
+        step.grid = grid  # built already, which ``holds`` and ``leave_force`` read
+        return step
 
     def _unnormalized_points(self, shape: tuple) -> int | None:
         """Return N where the kernels' inverse transform leaves out its 1/N.
@@ -672,16 +690,32 @@ class Propagator:
         """Return the step of what a step method is handed.
 
         Args:
-            propagator (Any): A run's `StepPropagator`, or the array a step taken by
-                hand is given: applied as it is, through a transform that divides by
-                N. The factors of a cached one only where the run's would too.
+            propagator (Any): A `StepPropagator`, or an array: that of the run's step
+                in force or of a cached one stands for the step; another is applied
+                as it is, through a transform that divides by N.
         """
         if isinstance(propagator, StepPropagator):
             return propagator
-        for step in self._propagator_cache.values():
-            if step.holds(propagator) and not step.unnorm:
-                return step
-        return StepPropagator(lambda: propagator, propagator.shape)
+        # In a run only: after it, the array may have been refilled.
+        elif self._in_run() and self._linear and self._linear.holds(propagator):
+            return self._linear
+        else:
+            built = self._built_holding(propagator)
+            return built or StepPropagator(lambda: propagator, propagator.shape)
+
+    def _handed_to(self, hook: str, step: Any) -> Any:
+        """Return what a run hands its step method ``hook`` as the propagator.
+
+        Args:
+            hook (str): The method's name.
+            step (Any): A `StepPropagator`, or an array.
+
+        Returns:
+            Any: step; its grid for a method another package overrides or sets, which
+                is promised an array. ``_as_step`` finds the step again from it.
+        """
+        own = getattr(self, hook).__module__.startswith(__package__)
+        return step if own or not isinstance(step, StepPropagator) else step.grid
 
     def _fused_propagator(self, propagator: Any) -> tuple:
         """Return the array a kernel multiplies by, and whether it carries 1/N.
