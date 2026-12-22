@@ -10,7 +10,6 @@ from helpers import (
     whole_propagator,
 )
 from NLSE import CNLSE, DDGPE, GPE, NLSE, CNLSE_1d, NLSE_1d, NLSE_3d
-from scipy.constants import c, epsilon_0
 
 N = 256
 # A list is refused before any step runs, so the grid and step only need to be valid.
@@ -72,6 +71,7 @@ NORM_PARAMETERS = {
     },
 }
 NORM_SOLVERS = [NLSE, NLSE_1d, NLSE_3d, CNLSE, CNLSE_1d, GPE, DDGPE]
+DZ_TEST = 1e-4  # m
 RUN_STEPS = 4  # steps of DZ_TEST: a run short enough to repeat
 CUT_STEPS = 4.5  # a run that ends on half a step
 WEAK_AMPLITUDE = 1e-36  # V/m: its factor to the power is past float32's range
