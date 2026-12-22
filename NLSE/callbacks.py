@@ -197,11 +197,11 @@ def adapt_delta_z(
     # The solver's own phase rate: k n2 I for NLSE, with the cross coupling for
     # the coupled solvers, and g n for GPE, whose k, n2 and optical intensity
     # are not physical quantities.
-    peak = simu._max_interaction_rate(A)
+    peak, rates = simu._peak_and_rates(A)
     if peak == 0:
         # The nonlinear length is infinite, which is not a step.
         return None
-    return min(1 / (STEPS_PER_NONLINEAR_LENGTH * peak), simu._max_dz_in_force(A))
+    return min(1 / (STEPS_PER_NONLINEAR_LENGTH * peak), simu._max_dz_in_force(A, rates))
 
 
 def _trial_propagation(simu: NLSE, A: np.ndarray, step: float, count: int):

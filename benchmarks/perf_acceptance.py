@@ -84,7 +84,8 @@ MIN_SLOPE_STEPS = 25
 # PROGRESS_SECONDS (NLSE/progress.py:7, Pacer.next at :21-30), so a chunk's
 # cost reaches the slope only as the chunks its two runs differ by:
 # SLOPE_CHUNKS of them hold the error of a chunk at either end to a fifth of a
-# chunk's cost.
+# chunk's cost. On the CPU a chunk lasts `CPUBackend.run_seconds`, and the
+# slope then holds up to one chunk's cost over SLOPE_SECONDS, 2 % at 4096².
 PROGRESS_SECONDS = 0.1  # s, NLSE/progress.py:7 at 7c5d02f
 SLOPE_CHUNKS = 5
 SLOPE_SECONDS = SLOPE_CHUNKS * PROGRESS_SECONDS

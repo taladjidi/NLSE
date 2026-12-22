@@ -3,6 +3,7 @@
 import functools
 import gc
 import threading
+import types
 import weakref
 
 import numpy as np
@@ -250,6 +251,46 @@ def test_a_component_round_trips_through_the_device(shape, grid_rank, component)
     np.testing.assert_array_equal(field.get(), expected)
 
 
+@pytest.mark.parametrize("kind", ["contiguous", "read only", "one element"])
+def test_an_uploaded_array_keeps_its_values(kind):
+    """The device array is a copy: overwriting the host's does not reach it."""
+    backend = OpenCLBackend()
+    host = np.arange(1 if kind == "one element" else 12, dtype=np.complex64) + 1j
+    host.flags.writeable = kind != "read only"
+    expected = host.copy()
+    sent = backend.from_numpy(host)
+    host.flags.writeable = True
+    host[:] = 0
+    np.testing.assert_array_equal(sent.get(), expected)
+
+
+def test_an_array_over_the_limit_round_trips(monkeypatch):
+    """One past CREATED_UPLOAD_LIMIT goes by to_device."""
+    monkeypatch.setattr(cl_kernels, "CREATED_UPLOAD_LIMIT", 8)
+    host = np.arange(12, dtype=np.float32).reshape(3, 4)
+    np.testing.assert_array_equal(OpenCLBackend().from_numpy(host).get(), host)
+
+
+def test_a_device_not_sharing_memory_uploads_by_to_device(monkeypatch):
+    """Where the GPU has its own memory, a small array goes by to_device."""
+    device = types.SimpleNamespace(host_unified_memory=0)
+    queue = types.SimpleNamespace(device=device)
+    calls = []
+    monkeypatch.setattr(cla, "to_device", lambda *args: calls.append(args))
+    host = np.zeros(4, np.float32)
+    cl_kernels.upload(queue, host)
+    assert len(calls) == 1
+    assert calls[0][0] is queue
+    assert calls[0][1] is host
+
+
+def test_an_empty_array_round_trips():
+    """A buffer cannot be created from no bytes."""
+    host = np.empty((0, 3), np.complex64)
+    sent = OpenCLBackend().from_numpy(host)
+    assert sent.get().shape == host.shape
+
+
 # One field and a shared grid, a batch and a shared grid, a batch and a grid
 # per member, a batch of rank 2 and a shared grid.
 @pytest.mark.parametrize(
@@ -378,7 +419,8 @@ def test_a_dropped_backend_frees_its_context():
     backend = OpenCLBackend()
     kernels = backend.kernels
     kernels._get_kernels(np.complex64)
-    kernels._moments_kernel(np.complex64)
+    for name in cl_kernels.REDUCTIONS:
+        kernels._reduction_kernel(name, np.complex64)
     kernels._chi_kernel(np.complex64)
     kernels.add_noise(
         backend.from_numpy(np.zeros((2, 8, 8), np.complex64)), 2, np.ones(2), 1, 0
@@ -869,12 +911,14 @@ def test_a_scratch_buffer_is_filled_and_read_in_one_hold(monkeypatch, method):
         monkeypatch.setattr(module, "LAUNCH_LOCK", counter)
     # The host transfers take no lock of their own, so the count alone misses
     # them where there is one launch: the scales' upload, and the moments'
-    # saturation written and partials read back.
+    # partials read back, after their saturation's copy to a memory of its own.
     match method:
         case "add_to_component" | "add_noise":
             owner, name, expected = backend.kernels, "_upload_scales", [1]
         case "intensity_moments":
-            owner, name, expected = cl_kernels.cl, "enqueue_copy", [1, 1]
+            shared = backend.queue.device.host_unified_memory
+            owner, name = cl_kernels.cl, "enqueue_copy"
+            expected = [1] if shared else [1, 1]
         case _:
             owner, name, expected = backend.kernels, "_upload_scales", []
     transfer = functools.partial(_record_hold, counter, transfers, getattr(owner, name))

@@ -36,6 +36,10 @@ PAIR = 2
 # bool, signed and unsigned integers.
 DOUBLE_KINDS = "biu"
 
+# Seconds of a native call; each opens and closes the mixed domain, 12 ms at
+# 4096² against 38 a step (Ryzen 3 4100, 2026-12-22).
+RUN_SECONDS = 0.5
+
 
 class CPUPlan:
     """What the CPU backend builds for a transform: FFTW plans, and a blocked step.
@@ -378,11 +382,12 @@ def _linear_factors(linear: LinearStep, step: SpectralStep | LineStep) -> Any:
         own = linear.propagator
         takes = own.shape == step.shape and own.dtype == step.dtype
         return step.ordered(np.ascontiguousarray(own)) if takes else None
-    elif linear.factors is None:
-        return None
     else:
-        takes = _takes_factors(linear.factors, step.shape, step.dtype)
-        return linear.factors if takes else None
+        factors = linear.factors
+        if factors is None:
+            return None
+        takes = _takes_factors(factors, step.shape, step.dtype)
+        return factors if takes else None
 
 
 def _spectral_program(
@@ -461,6 +466,8 @@ class CPUBackend(Backend):
     # Taken where the grid was measured to gain from it (cpu_tuning).
     has_linear_nonlinear_step = True
     has_blocked_linear_step = True
+
+    run_seconds = RUN_SECONDS
 
     @property
     def name(self) -> str:

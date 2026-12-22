@@ -23,7 +23,7 @@ from pyopencl import array as cla
 from pyvkfft.opencl import VkFFTApp
 from pyvkfft.version import __version__ as PYVKFFT_VERSION, vkfft_version
 
-from ..kernels.cl import LAUNCH_LOCK, OpenCLKernels
+from ..kernels.cl import LAUNCH_LOCK, OpenCLKernels, upload
 from ..kernels.cl_fused_axis import OpenCLPasses, fits
 from ..kernels.fused_axis import PassShape
 
@@ -125,7 +125,7 @@ class OpenCLFusedAxis(FusedAxisDevice):
 
     def upload(self, host: np.ndarray) -> Any:
         """Return a host array on the device."""
-        return cla.to_device(self._queue, host)
+        return upload(self._queue, host)
 
     def copy(self, field: Any, out: Any) -> None:
         """Copy a field into ``out``, of its shape."""
@@ -288,7 +288,7 @@ class OpenCLBackend(Backend):
             if array.flags.f_contiguous and not array.flags.c_contiguous:
                 return cla.to_device(self._queue, np.ascontiguousarray(array.get()))
             return array
-        return cla.to_device(self._queue, array)
+        return upload(self._queue, array)
 
     def broadcast_field(self, array: Any, batch: tuple, grid_rank: int) -> Any:
         """Return the field copied up to ``(*batch, *grid)``, one grid per member.

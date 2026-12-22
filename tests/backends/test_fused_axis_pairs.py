@@ -132,7 +132,9 @@ def on_device(gpu, seg):
             step,
             linear=put(gpu, step.propagator),
             # a flat exciton's factor stays on the host
-            factors=step.factors if is_flat(step) else put(gpu, step.factors),
+            build_factors=step.build_factors
+            if is_flat(step)
+            else functools.partial(put, gpu, step.factors),
         )
         for step in seg.linear()
     )
@@ -150,7 +152,8 @@ def on_device(gpu, seg):
 
 def is_flat(step):
     """Whether a sub-step is DDGPE's: the exciton's propagator one number."""
-    return step.factors is not None and step.factors[-1] is None
+    factors = step.factors
+    return factors is not None and factors[-1] is None
 
 
 def run(gpu, seg):
@@ -194,7 +197,7 @@ def pair_segment(planes, field, second, **changes):
     """
     if isinstance(planes[0], tuple):
         full, factors = zip(*(increment(*plane) for plane in planes))
-        step, axes = LinearStep(DZ, np.stack(full), True, factors), 2
+        step, axes = LinearStep(DZ, np.stack(full), True, lambda: factors), 2
     else:
         full = np.stack([(P.astype(complex) - 1) / P.size for P in planes])
         step, axes = LinearStep(DZ, full.astype(np.complex64), True, None), 1
@@ -331,7 +334,7 @@ def polariton_segment(exciton, cavity, field, second, **changes):
     flat = np.reshape(exciton, (*cavity.shape[:-2], 1, 1))
     planes = np.stack([np.broadcast_to(flat, cavity.shape), cavity], axis=-3)
     full = ((planes - 1) / math.prod(cavity.shape[-2:])).astype(np.complex64)
-    step = LinearStep(DZ, full, True, ((exciton - 1,), None))
+    step = LinearStep(DZ, full, True, lambda: ((exciton - 1,), None))
     return segment(field, second, 2, step, **changes)
 
 
@@ -424,7 +427,7 @@ def lossy_segment(kind, splitting, n_steps=CALLBACK_RUNS):
         case "a field":
             field = random_field((N, N))
             full, factors = increment(phases(N), phases(N))
-            step = LinearStep(DZ, full, True, factors)
+            step = LinearStep(DZ, full, True, lambda: factors)
             return segment(field, {}, 2, step, coupling=None, **changes)
         case "lines":
             planes, field = (phases(N), phases(N)), random_field((2, N))
@@ -521,9 +524,9 @@ def declined_cases():
         "three components": dataclasses.replace(flat, field=random_field((3, N, N))),
         "RK4": dataclasses.replace(flat, method=Method.RK4),
         # as a coupled solver's own propagator that is not separable
-        "no factors": with_step(flat, factors=None),
+        "no factors": with_step(flat, build_factors=None),
         "two members' excitons on one pair": with_step(
-            flat, factors=((np.zeros(2),), None)
+            flat, build_factors=lambda: ((np.zeros(2),), None)
         ),
         # Only the polariton passes add a drive.
         "a driven pair of separable propagators": dataclasses.replace(

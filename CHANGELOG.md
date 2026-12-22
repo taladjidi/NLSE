@@ -94,6 +94,9 @@ Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11
   run and transforms it with its own kernels; FFTW and the three blocked passes
   keep the other lengths. @@C1@@ (`docs/optimization-log.md`, "The CPU split
   step held in the mixed domain"). A run holds one more field, freed at its end.
+- **The CPU runs without a callback in calls of about 0.5 s**, 0.1 before, so
+  Ctrl-C waits up to that long: a Lie step takes 36.3 ms instead of 44.8 at
+  4096² and 8.06 instead of 8.53 at 2048² (Ryzen 3 4100, 8 threads).
 - **RK4 on the CPU runs whole in the native library on the same grids**, 232
   bytes a point instead of 624 and no copy a slope, where each parameter has one
   value a field. A step takes 11.4, 53.7 and 270 ms at 1024², 2048² and 4096²

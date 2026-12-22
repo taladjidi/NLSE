@@ -37,15 +37,15 @@ constexpr std::size_t RADIAL_ROWS = 4;
 // the chains stay near their start for any reps the roofline runs.
 constexpr float PROBE_EPS = 1e-7f;
 
-// Elements per task of intensity_moments, fixed: a member's blocks are summed
-// in order, so its moments depend on this and not on the thread count, and a
-// member reduces alike alone and in a batch. 4 SPANs cut 1024x1024 into 64
-// tasks, more than an M3 Max has threads.
+// Elements per task of intensity_moments and pair_peak, fixed: a member's blocks
+// are summed in order, so its moments depend on this and not on the thread
+// count, and a member reduces alike alone and in a batch. 4 SPANs cut 1024x1024
+// into 64 tasks, more than an M3 Max has threads.
 constexpr std::size_t MOMENTS_GRAIN = 4 * SPAN;
 
-// Tasks of intensity_moments a round, their partials on the caller's stack
-// (NLSE_CPU_MOMENTS doubles each: 10 KiB) and folded before the next round, so
-// that a call allocates nothing. 2048x2048 is one round of 256 tasks.
+// Tasks of intensity_moments or pair_peak a round, their partials on the caller's
+// stack (at most NLSE_CPU_MOMENTS doubles each: 10 KiB) and folded before the next
+// round, so that a call allocates nothing. 2048x2048 is one round of 256 tasks.
 constexpr std::size_t MOMENTS_ROUND = 256;
 
 // A + 1 B: the complex64 step adds its increment whole, which rounds once; the

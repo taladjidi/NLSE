@@ -20,7 +20,7 @@ from ..utils import (
     usable_cpus,
     write_json_atomically,
 )
-from . import moments
+from . import moments, pair_peak as pair
 from .batching import (
     RESERVOIR_PARAMS,
     check_reservoir_operands,
@@ -135,6 +135,10 @@ _NATIVE_CHI = _bind_widths(
 _NATIVE_SQUARE_MOD = _bind_widths("nlse_cpu_square_mod", _POINTER, _POINTER, _SIZE)
 _NATIVE_MOMENTS = _bind_widths(
     "nlse_cpu_intensity_moments", *(_POINTER,) * 4, _SIZE, _SIZE, _POINTER
+)
+# field, terms, sets, points, members, size, peaks
+_NATIVE_PAIR_PEAK = _bind_widths(
+    "nlse_cpu_pair_peak", *(_POINTER,) * 2, *(_SIZE,) * 4, _POINTER
 )
 _NATIVE_AXPY = _bind_widths(
     "nlse_cpu_rk4_axpy", _POINTER, _POINTER, _DOUBLE, _POINTER, _SIZE
@@ -1002,6 +1006,40 @@ def intensity_moments(
     )
     _check(status, name)
     return out
+
+
+def pair_peak(A: np.ndarray, terms: pair.PairTerms) -> np.ndarray:
+    """Return each member's fastest interaction rate (kernels/pair_peak.py), natively.
+
+    One pass over the field on the library's pool, in double at either width.
+
+    Args:
+        A (np.ndarray): The coupled field, complex64 or complex128.
+        terms (pair.PairTerms): Its medium, float64.
+
+    Returns:
+        np.ndarray: ``(members,)`` float64.
+    """
+    name = "pair_peak"
+    kernel = _NATIVE_PAIR_PEAK.get(A.dtype)
+    if kernel is None:
+        raise TypeError(f"{name} takes a complex64 or complex128 field, not {A.dtype}")
+    elif terms.values.dtype != np.float64:
+        raise TypeError(f"{name} takes float64 terms, not {terms.values.dtype}")
+    else:
+        size, members = pair.member_points(A, terms), len(terms.scale)
+        A = np.ascontiguousarray(A)
+        peaks = np.empty(members)
+        status = kernel(
+            A.ctypes.data,
+            terms.values.ctypes.data,
+            *terms.values.shape[:2],
+            members,
+            size,
+            peaks.ctypes.data,
+        )
+        _check(status, name)
+        return terms.scale * peaks
 
 
 def _rabi_coupling(

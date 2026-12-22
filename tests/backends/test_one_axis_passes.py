@@ -4,6 +4,7 @@ Against closed forms, and the field each backend's own transforms step.
 """
 
 import functools
+from unittest import mock
 
 import numpy as np
 import pytest
@@ -849,3 +850,22 @@ def test_a_saturable_wave_turns_by_its_closed_form(backend, runs):
     assert runs == [STEPS]
     turn = (simu.k * simu.n2 * intensity / 2 - k_sq / (2 * simu.k)) * STEPS * DZ
     assert relative_l2(out, wave * np.exp(1j * turn)) < RUN_RTOL
+
+
+def shorten_delta_z(simu, A, z, i):
+    """Ask for a step size not taken before."""
+    simu.delta_z = DZ * (1 - (i + 1) / (10 * STEPS))
+
+
+def test_the_one_axis_passes_build_no_factors(backend, runs):
+    """The passes step by increments: factors built would be uploaded for nothing."""
+    simu, field = case_of("a grid", backend)
+    with mock.patch.object(
+        NLSE,
+        "_propagator_factors",
+        autospec=True,
+        side_effect=NLSE._propagator_factors,
+    ) as spy:
+        stepped(simu, field, callback=shorten_delta_z)
+    assert len(runs) >= STEPS, "the passes did not step it"
+    assert spy.call_count == 0

@@ -71,12 +71,13 @@ drop it (`del wrapper.steps_ahead`).
 
 The run takes the smallest number its callbacks ask for as one launch on the
 device, then calls every callback with the `z` and `i` of the last step taken. A
-launch never passes `L` or `z`, and lasts at most about 0.1 s, so that Ctrl-C
-stops the run between two. One callback without the attribute, a `None`, or a
-solver with an excitation (`DDGPE`'s `laser_excitation`) keeps the run at one
-step a call; a value that is not a whole number of at least 1 raises
-`ValueError`. The run waits for the device only where the 0.1 s cap, not the
-callbacks, sized it, so a `steps_ahead` of 1 costs what no `steps_ahead` does.
+launch never passes `L` or `z`, and lasts at most about 0.1 s (0.5 s on the
+CPU), so that Ctrl-C stops the run between two. One callback without the
+attribute, a `None`, or a solver with an excitation (`DDGPE`'s
+`laser_excitation`) keeps the run at one step a call; a value that is not a
+whole number of at least 1 raises `ValueError`. The run waits for the device
+only where that cap, not the callbacks, sized it, so a `steps_ahead` of 1 costs
+what no `steps_ahead` does.
 
 `steps_ahead` is asked before each run, the callbacks in their list's order,
 until one has no attribute or returns `None`: the later ones are not asked

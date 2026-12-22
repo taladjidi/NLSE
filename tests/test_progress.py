@@ -1,5 +1,9 @@
+from unittest.mock import patch
+
+import numpy as np
 import pytest
-from NLSE import progress
+from NLSE import NLSE, progress
+from NLSE.backends.cpu import CPUBackend
 from NLSE.progress import Pacer
 
 FAKE_STEP_SECONDS = 0.01
@@ -35,3 +39,27 @@ def test_no_steps_left_raises():
 def test_a_run_of_no_step_raises():
     with pytest.raises(ValueError, match="a step at least"):
         Pacer().record(0, 1.0)
+
+
+def test_a_pacer_of_its_own_seconds():
+    pacer = Pacer(1.0)
+    pacer.record(1, FAKE_STEP_SECONDS)
+    assert pacer.next(10**6) == 100
+
+
+def test_a_run_is_paced_by_its_backend():
+    simu = NLSE(
+        alpha=20,
+        power=1.0,
+        window=1e-2,
+        n2=-1e-9,
+        V=None,
+        L=1e-3,
+        NX=32,
+        NY=32,
+        backend="CPU",
+    )
+    E = np.ones((32, 32), dtype=np.complex64)
+    with patch.object(progress, "Pacer", wraps=progress.Pacer) as pacer:
+        simu.out_field(E, 2e-4, delta_z=1e-4)
+    pacer.assert_called_once_with(CPUBackend.run_seconds)

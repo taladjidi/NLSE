@@ -58,6 +58,7 @@ REQUIRED_METHODS = [
     "nl_prop_without_V_c",
     "square_mod",
     "intensity_moments",
+    "pair_peak",
     "radial_multiply",
     "square_mod_nl_prop",
     "square_mod_nl_prop_v",
