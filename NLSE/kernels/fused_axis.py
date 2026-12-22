@@ -459,6 +459,11 @@ def medium_launch(nonlinear: Any, units: int, size: int) -> tuple:
             raise TypeError(f"not a medium the passes take: {type(nonlinear).__name__}")
 
 
+def turns(n: int) -> np.ndarray:
+    """Return ``exp(-2i pi k / n)`` for k < n, complex64."""
+    return np.exp(-2j * np.pi * np.arange(n) / n).astype(np.complex64)
+
+
 class FusedAxisPasses(abc.ABC):
     """The line and column passes for lines or columns of one length and shape.
 
