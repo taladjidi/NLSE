@@ -12,6 +12,7 @@ Nothing here imports cupy or pyopencl: ``cupy_fused_axis`` and
 
 import abc
 import enum
+import math
 import threading
 from typing import Any, NamedTuple
 
@@ -22,6 +23,9 @@ from .templating import AxisPass, FusedAxisMedium
 LENGTHS = (256, 512, 1024, 2048, 4096)  # points, what the kernels transform
 # The most axes the passes transform: a grid's, col_pass then line_pass.
 GRID_AXES = 2
+# The axes a run's one-axis passes take in turn: AxisStep's lines, then its columns.
+PASS_AXES = 2
+RK4_STAGES = 4  # of an RK4 step
 FLOAT_BYTES = 4  # bytes of a float32
 # A Kerr medium's floats per member, alpha, g and Isat.
 KERR_CONSTANTS = 3
@@ -279,6 +283,18 @@ class Smoothing(NamedTuple):
     half: int
     lines: Any
     columns: Any
+
+
+def smoothed_extent(shape: tuple, tile: int) -> tuple[int, int]:
+    """Return a ``Smoothing``'s ``half``, and the points of its S.
+
+    Args:
+        shape (tuple): The field's, ``(*batch, ny, nx)``.
+        tile (int): Columns a group of the column passes takes.
+    """
+    *batch, ny, nx = shape
+    half = nx // 2 + tile
+    return half, math.prod(batch) * max(ny * half, (ny // 2 + 1) * nx)
 
 
 class Rk4Fields(NamedTuple):

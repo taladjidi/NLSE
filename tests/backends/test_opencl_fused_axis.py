@@ -302,9 +302,8 @@ def test_callbacks_cut_the_run_and_keep_its_field(served):
 
 
 @pytest.mark.parametrize("case", ["RK4", "a length outside LENGTHS", "non-local"])
-def test_what_the_passes_do_not_serve_keeps_vkfft(case, served, monkeypatch):
+def test_what_the_passes_do_not_serve_keeps_vkfft(case, served):
     """The segments the column and line passes decline still step, on VkFFT."""
-    monkeypatch.setattr(CL._fused_axis, "one_axis", False)
     simu = grid_solver(nx=300) if "length" in case else grid_solver()
     if case == "non-local":
         simu.nl_length = 1e-4

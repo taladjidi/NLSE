@@ -49,13 +49,17 @@ MLX_FAILURE = "[METAL] Command buffer execution failed: injected."
 TUNER_SLOTS = 8
 
 
-def fixed_choice(kind, device):
-    """Stand for the tuner: the passes serve, TUNER_SLOTS points a thread, no tile."""
+def fixed_choice(
+    kind, device, *, step=pass_tuning.Step.PASSES, slots=TUNER_SLOTS, tile=1
+):
+    """Stand for the tuner: these passes serve in this shape, wherever they can."""
+    if step not in pass_tuning.families(kind):
+        return pass_tuning.LIBRARY
     column = None
     if kind.axes == GRID_AXES:
-        column = PassShape(kind.shape[-2], TUNER_SLOTS, pad_shift=0)
-    line = PassShape(kind.shape[-1], TUNER_SLOTS, kind.stepped.lines, pad_shift=0)
-    return pass_tuning.Choice(pass_tuning.Step.PASSES, line, column)
+        column = PassShape(kind.shape[-2], slots, tile, pad_shift=0)
+    line = PassShape(kind.shape[-1], slots, kind.stepped.lines, pad_shift=0)
+    return pass_tuning.Choice(step, line, column)
 
 
 def stub_tuner(monkeypatch):

@@ -7,9 +7,14 @@ import functools
 
 import numpy as np
 import pytest
-from helpers import WAIST, WINDOW, as_numpy, gaussian_beam, make
+from helpers import WAIST, WINDOW, as_numpy, fixed_choice, gaussian_beam, make
 from NLSE import NLSE, ChiTable, Method, Splitting, progress
-from NLSE.backends import fused_axis, get_backend, list_available_backends
+from NLSE.backends import (
+    fused_axis,
+    get_backend,
+    list_available_backends,
+    pass_tuning,
+)
 from NLSE.kernels.fused_axis import LENGTHS, KerrMedium, PassShape, Smoothing
 from scipy.constants import c, epsilon_0
 from scipy.special import lambertw
@@ -74,22 +79,13 @@ def relative_l2(got, expected):
 
 def built(device, shape):
     """Return a shape's passes on a device, None past its limits."""
-    if device.library == "cuFFT":
-        from NLSE.kernels import cupy_fused_axis
-
-        return cupy_fused_axis.kernels(shape.n, shape.slots, shape.tile)
-    else:
-        from NLSE.kernels import cl_fused_axis
-
-        fits = cl_fused_axis.fits(device.backend.queue.device, shape)
-        return device.built(shape) if fits else None
+    return device.built(shape) if device.fits(shape) else None
 
 
-def fixed_passes(device, shape, axes, *, potential, stepped, slots=SLOTS, tile=TILE):
-    """Stand for the tuner: so many points a thread and columns a group."""
-    ny, nx = shape[-2:]
-    line = PassShape(nx, slots, stepped.lines, pad_shift=0)
-    return built(device, line), built(device, PassShape(ny, slots, tile, pad_shift=0))
+def one_axis_choice(slots, tile):
+    """Return a tuner of the one-axis passes in a shape, wherever they can serve."""
+    axes = pass_tuning.Step.AXES
+    return functools.partial(fixed_choice, step=axes, slots=slots, tile=tile)
 
 
 def counted_run(stepper, field, n_steps, opening, closing, *, runs, run):
@@ -108,9 +104,7 @@ def backend(request):
 def runs(backend, monkeypatch):
     """Step grids in the one-axis passes, unmeasured; list the steps of their runs."""
     taken = []
-    device = get_backend(backend)._fused_axis
-    monkeypatch.setattr(device, "one_axis", True)
-    monkeypatch.setattr(device, "passes", functools.partial(fixed_passes, device))
+    monkeypatch.setattr(pass_tuning, "choice", one_axis_choice(SLOTS, TILE))
     # a run without callbacks takes its steps at once, not a first one timed
     monkeypatch.setattr(progress, "FIRST_RUN_STEPS", 2 * STEPS)
     for stepper in STEPPERS:
@@ -365,8 +359,8 @@ def doubled(simu, A, z, i):
         simu.propagator = 2 * simu.propagator
 
 
-def test_a_propagator_past_the_increments_keeps_the_library_s_step(backend, runs):
-    """A propagator the user set has no increment an axis: other passes step it."""
+def test_a_propagator_of_the_user_s_opens_no_one_axis_pass(backend, runs):
+    """It has no increment an axis: another kind of step, which others take."""
     simu, field = case_of("a grid", backend)
     out = stepped(simu, field, callback=doubled)
     assert runs == [1]
@@ -481,8 +475,7 @@ def test_rk4_steps_in_every_shape(case, slots, tile, backend, runs, monkeypatch)
         built(device, PassShape(nx, slots, pad_shift=0)),
     ):
         pytest.skip("past this device's limits")
-    shaped = functools.partial(fixed_passes, device, slots=slots, tile=tile)
-    monkeypatch.setattr(device, "passes", shaped)
+    monkeypatch.setattr(pass_tuning, "choice", one_axis_choice(slots, tile))
     out = stepped(simu, field, **RK4)
     assert runs == [STEPS]
     assert relative_l2(out, by_the_library(case, backend, monkeypatch)) < RUN_RTOL
