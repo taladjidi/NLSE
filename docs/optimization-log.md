@@ -1634,6 +1634,30 @@ MLX 5.36 → 1.65 at 1024² and 16.52 → 3.34 at 2048², CL 8.67 → 3.43 and 2
 for bit as in 6.0.1: 1.5e-7 of the peak at most. A complex64 field of subnormal
 values (1e-40) is flushed to zero on the GPUs.
 
+### A real potential stays on the device (2026-12-22)
+
+**Problem.** A run with a real potential copied it back to the host to take its
+real part and its magnitude for the step limits, then sent the result to the
+device again: more than the rest of a one-step call.
+
+**Change.** Both are taken where the potential is. A pair's two potentials are
+stacked on the device, and one shared by a batch is spread there
+(`_component_potentials`, `_built_on_device`). A complex potential, RK4's limit
+and a pair whose potentials differ in shape still go through the host.
+
+**Numbers**, fixed cost of a call, `complex64`, split step, RTX 3050, ms (the
+pairs: medians of 3 interleaved runs):
+
+| run | grid | before | after | without V |
+|---|---|---|---|---|
+| CUPY, one field | 1024² | 10.10 | 5.83 | |
+| CUPY, one field | 2048² | 39.29 | 21.77 | 16.34 |
+| OpenCL, one field | 2048² | 37.53 | 23.39 | |
+| CUPY, a pair | 2048² | 90.90 | 37.69 | 31.95 |
+| OpenCL, a pair | 2048² | 85.84 | 42.29 | 31.66 |
+
+The steps themselves take the same time.
+
 ### The step in force builds its grid when read (2026-12-22)
 
 Each new step built a grid and its 1/N twin that the fused passes never read.

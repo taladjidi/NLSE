@@ -43,12 +43,13 @@ are Lie's.
 | CPU | 2048² | mixed | 32 | 8.345 ms | 8.307–8.644 | 8.333 ms | 51% | 23% | 32% | 0% |
 | CPU | 4096² | mixed | 32 | 35.877 ms | 35.655–36.172 | 36.000 ms | 47% | 23% | 30% | 0% |
 
-Classic RK4 (`method=Method.RK4`) in the same runs; CUPY's at 4096² ranged from
-39.7 to 53.1 ms:
+Classic RK4 (`method=Method.RK4`) in the same runs, but CUPY's: measured the same
+way at commit [dcaefe2d](https://github.com/taladjidi/NLSE/commit/dcaefe2d),
+from 37.2 to 42.5 ms at 4096²:
 
 | backend | path | B/pt | 1024² | 2048² | 4096² | memory |
 |---|---|---|---|---|---|---|
-| CUPY | one-axis | 176 | 1.613 ms | 8.856 ms | 40.987 ms | 55%, 40%, 35% |
+| CUPY | one-axis | 176 | 1.274 ms | 6.421 ms | 41.561 ms | 70%, 55%, 34% |
 | CL | one-axis | 176 | 1.320 ms | 6.511 ms | 40.512 ms | 67%, 55%, 35% |
 | CPU | mixed | 232 | 11.250 ms | 47.092 ms | 272.096 ms | 69%, 66%, 45% |
 

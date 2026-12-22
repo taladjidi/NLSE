@@ -1918,10 +1918,15 @@ class NLSE(Propagator, StepSize, ChiRun, RungeKutta4):
             name (str): Attribute name, as it appears in _step_constants.
 
         Returns:
-            Any: The stored value, or the same quantity computed afresh.
+            Any: The stored value, or the same quantity computed afresh, without
+                a coupled solver's component axis.
         """
         value = getattr(self, name, None)
-        return self._step_constants()[name] if value is None else value
+        return (
+            self._per_component(self._step_constants()[name])
+            if value is None
+            else value
+        )
 
     def _nl_constants(self) -> tuple:
         """Return the nonlinear step's constants, in the order the kernels take.

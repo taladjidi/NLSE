@@ -10,7 +10,7 @@ import functools
 import numpy as np
 import pytest
 from helpers import AVAILABLE_BACKENDS, make
-from NLSE import NLSE, CNLSE_1d, NLSE_1d
+from NLSE import CNLSE, NLSE, CNLSE_1d, NLSE_1d
 from NLSE.backends.backend import Method, Splitting
 from NLSE.solvers.chi_medium import ChiTable
 from NLSE.solvers.nlse import YOSHIDA_SPAN
@@ -21,6 +21,10 @@ from NLSE.solvers.step_size import (
 
 # A uniform field on this grid: nothing diffracts, so any size will do.
 N = 16
+# Components of a coupled field.
+PAIR = 2
+# Fields, or pairs, of a batched run.
+BATCH_SIZE = 3
 # 1/m, intensity loss: the loss ceiling, 2.5% of the intensity per step at most,
 # is a step of 1e-5 m, far under every other limit at n2 = 0.
 ALPHA = 2.5e3
@@ -205,21 +209,35 @@ def _noting_download(seen, download, array):
 @pytest.mark.parametrize(
     "backend", [name for name in AVAILABLE_BACKENDS if name != "CPU"]
 )
-def test_a_real_potential_stays_on_the_device(backend, monkeypatch):
-    """One field, split step: a real V's run downloads no real grid of its size.
+@pytest.mark.parametrize("cls", [NLSE, CNLSE], ids=lambda c: c.__name__)
+@pytest.mark.parametrize(
+    "batch, held",
+    [((), ()), ((BATCH_SIZE,), ()), ((BATCH_SIZE,), (BATCH_SIZE,))],
+    ids=["one", "shared V", "a V each"],
+)
+def test_a_real_potential_stays_on_the_device(batch, held, cls, backend, monkeypatch):
+    """Split step, one or several fields or pairs: a real V's run downloads no real grid.
 
-    Coupled, batched and RK4 runs still download V once or twice a call.
+    RK4 runs, and a pair whose two potentials differ in shape, still download V.
     """
     V = np.linspace(0.0, WEAK_POTENTIAL, N * N, dtype=np.float64).reshape(N, N)
-    simu = make(NLSE, backend, n=N, V=V, L=LOSSY_LENGTH)
+    simu = make(
+        cls,
+        backend,
+        n=N,
+        V=np.broadcast_to(V, (*held, N, N)).copy(),
+        L=LOSSY_LENGTH,
+    )
     seen = []
     noting = functools.partial(_noting_download, seen, simu._backend.to_numpy)
     monkeypatch.setattr(simu._backend, "to_numpy", noting)
-    simu.out_field(np.ones((N, N), dtype=np.complex64), LOSSY_LENGTH, delta_z=None)
+    shape = (N, N) if cls is NLSE else (PAIR, N, N)
+    field = np.ones((*batch, *shape), dtype=np.complex64)
+    simu.out_field(field, LOSSY_LENGTH, delta_z=None)
 
     real = [
         shape
         for shape, dtype in seen
-        if np.prod(shape) == N * N and "complex" not in str(dtype)
+        if np.prod(shape) >= N * N and "complex" not in str(dtype)
     ]
     assert not real

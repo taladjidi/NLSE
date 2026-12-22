@@ -379,7 +379,7 @@ class CNLSE(NLSE):
         grids = [
             self._grid_on_device(
                 name,
-                functools.partial(self._component_potentials, A.ndim, part),
+                functools.partial(self._component_potentials, A.ndim, real_dtype, part),
                 real_dtype,
                 A.shape,
             )
@@ -395,7 +395,10 @@ class CNLSE(NLSE):
         return rows.reshape(-1, COMPONENTS, moments.MOMENTS)
 
     def _component_potentials(
-        self, ndim: int, part: Callable[[np.ndarray], np.ndarray]
+        self,
+        ndim: int,
+        real_dtype: Any,
+        part: Callable[[np.ndarray], np.ndarray],
     ) -> Any:
         """Return each component's ``|part(V)|``, stacked on the component axis.
 
@@ -404,17 +407,27 @@ class CNLSE(NLSE):
 
         Args:
             ndim (int): Axes of the field, which the grid is given.
+            real_dtype (Any): Float width of a grid stacked on the device.
             part (Callable): ``np.real`` or ``np.imag``, the part weighed.
 
         Returns:
-            Any: The grid on the host, or None where neither component has a
-                potential, or, for ``np.imag``, where neither is complex.
+            Any: The grid, on the device where both potentials are there, real and
+                of one shape, else on the host, or None where neither component has
+                a potential, or, for ``np.imag``, where neither is complex.
         """
         V1, V2 = self._V_scaled, self._V2_scaled
         if V1 is None and V2 is None:
             return None
         if part is np.imag and not any(np.iscomplexobj(V) for V in (V1, V2)):
             return None
+        rank = len(self._last_axes)
+        if (
+            self._backend.is_device_backend
+            and np.shape(V1) == np.shape(V2)
+            and np.shape(V1)[-rank:] == self._grid_shape
+            and not any(np.iscomplexobj(V) for V in (V1, V2))
+        ):
+            return self._stacked_on_device(ndim, real_dtype, (V1, V2))
         V1, V2 = self._as_host_array(V1), self._as_host_array(V2)
         magnitudes = [np.abs(part(V)) if V is not None else 0.0 for V in (V1, V2)]
         grid = np.stack(
@@ -422,6 +435,29 @@ class CNLSE(NLSE):
         )
         # As many axes as the field: no component layout reads it as a batch.
         return grid.reshape((1,) * (ndim - grid.ndim) + grid.shape)
+
+    def _stacked_on_device(self, ndim: int, real_dtype: Any, pair: tuple) -> Any:
+        """Return both components' ``|V|`` on the component axis, without the host.
+
+        Args:
+            ndim (int): Axes of the field, which the grid is given.
+            real_dtype (Any): Float width of the grid.
+            pair (tuple): The two scaled potentials, real, on the device, of one
+                shape, ``(*batch, *grid)``.
+
+        Returns:
+            Any: The grid, on the device.
+        """
+        rank = len(self._last_axes)
+        held = np.shape(pair[0])[:-rank]
+        lead = (1,) * (ndim - rank - 1 - len(held))
+        grid = self._backend.allocate_real_field(
+            (*lead, *held, COMPONENTS, *self._grid_shape), real_dtype
+        )
+        for component, V in enumerate(pair):
+            magnitude = self._backend.cast(abs(V), real_dtype)
+            self._backend.put_component(grid, component, rank, magnitude)
+        return grid
 
     def _interaction_rates(self, I1: Any, I2: Any) -> Any:
         """Return the faster interaction rate of the two components, point by point.
@@ -521,7 +557,7 @@ class CNLSE(NLSE):
         rank = len(self._last_axes)
         # All but the two losses, in the order pair_peak takes them.
         constants = [
-            self._as_host_array(self._per_component(self._constant(name)))
+            self._as_host_array(self._constant(name))
             for name in self._MEDIUM_CONSTANTS[-pair_peak.TERMS :]
         ]
         couplings = [np.abs(g) for g in constants[: pair_peak.COUPLINGS]]
