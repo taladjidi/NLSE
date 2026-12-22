@@ -385,7 +385,7 @@ class NLSE_radial(NLSE_1d):
             (moments.FIRST, self._potential_magnitude),
             (moments.SECOND, self._potential_absorption),
         ):
-            grid = build()
+            grid = self._as_host_array(build())
             if grid is not None:  # no potential: the column stays 0
                 grid = np.broadcast_to(grid, A.shape).reshape(members, -1)
                 rows[:, column] = (weighted * grid).sum(axis=1)

@@ -9,7 +9,7 @@ on mid-run against its closed form.
 
 import numpy as np
 import pytest
-from helpers import as_numpy, make
+from helpers import AVAILABLE_BACKENDS, as_numpy, make
 from NLSE import CNLSE, DDGPE, NLSE, CNLSE_1d, Method, Splitting
 
 STEPS = 20  # a stale potential errs over all of them, the tolerance one
@@ -27,6 +27,12 @@ FIRST_CENTRE = 0.1
 SECOND_CENTRE = -0.1
 NONLOCAL_WIDTH = 1 / 16  # nl_length, of the window
 N = 32  # points per axis
+# A transposed device grid against the host's: a length (m) and field amplitude
+# (V/m, unnormalized) at which V = 1e-3 or n2 = -1e-9 m^2/W moves the field.
+TRANSPOSED_LENGTH = 1e-3
+TRANSPOSED_AMPLITUDE = 1e3
+TRANSPOSED_STEPS = 100
+TRANSPOSED_RTOL = 1e-6  # of the peak
 # DDGPE: a uniform cavity with weak Rabi coupling and interaction, in its units.
 DDGPE_ARGS = {
     "gamma": 0,
@@ -283,3 +289,49 @@ def test_a_uniform_v_switched_on_mid_run_adds_its_closed_form_phase(backend, cls
             f"{cls.__name__}, component {component}: {error:.3g} off the closed "
             f"form, over {CLOSED_FORM_RTOL}. (Backend {backend})"
         )
+
+
+def _transposed_run(backend, name, peak_value, transposed):
+    """Run with a grid medium set, from the host or as a transposed device view."""
+    x = np.linspace(-1, 1, N)
+    bump = np.exp(-8 * ((x[:, None] - 0.3) ** 2 + 4 * x[None, :] ** 2))
+    grid = (peak_value * bump).astype(np.float32)
+    field = np.exp(-4 * ((x[:, None] - 0.2) ** 2 + 3 * x[None, :] ** 2))
+    field = (TRANSPOSED_AMPLITUDE * field).astype(np.complex64)
+    simu = make(
+        NLSE,
+        backend,
+        n=N,
+        n2=0.0,
+        alpha=0.0,
+        power=1.0,
+        window=1e-3,
+        L=TRANSPOSED_LENGTH,
+    )
+    if transposed:
+        grid = simu._backend.from_numpy(np.ascontiguousarray(grid.T)).T
+    setattr(simu, name, grid)
+    out = simu.out_field(
+        field,
+        TRANSPOSED_LENGTH,
+        delta_z=TRANSPOSED_LENGTH / TRANSPOSED_STEPS,
+        normalize=False,
+        verbose=False,
+    )
+    return as_numpy(simu, out)
+
+
+@pytest.mark.parametrize(
+    "backend", [name for name in AVAILABLE_BACKENDS if name != "CPU"]
+)
+@pytest.mark.parametrize("name, peak_value", [("V", 1e-3), ("n2", -1e-9)])
+def test_a_transposed_device_grid_is_read_in_its_logical_order(
+    backend, name, peak_value
+):
+    """A device grid with Fortran strides runs as the same values on the host."""
+    expected = _transposed_run(backend, name, peak_value, transposed=False)
+    got = _transposed_run(backend, name, peak_value, transposed=True)
+
+    np.testing.assert_allclose(
+        got, expected, rtol=0, atol=TRANSPOSED_RTOL * np.abs(expected).max()
+    )

@@ -343,16 +343,21 @@ class StepSize:
         return self._backend.from_numpy(A) if isinstance(A, np.ndarray) else A
 
     def _potential_magnitude(self) -> Any:
-        """Return ``|Re V|``, scaled, on the host, or None without a potential."""
-        V_scaled = self._as_host_array(self._V_scaled)
-        return None if V_scaled is None else np.abs(np.real(V_scaled))
+        """Return ``|Re V|``, scaled, or None without a potential.
+
+        Where V is if V is real, else on the host.
+        """
+        if self._V_scaled is None:
+            return None
+        if not np.iscomplexobj(self._V_scaled):
+            return abs(self._V_scaled)
+        return np.abs(np.real(self._as_host_array(self._V_scaled)))
 
     def _potential_absorption(self) -> Any:
         """Return ``|Im V|``, scaled, on the host, or None where V is real."""
-        V_scaled = self._as_host_array(self._V_scaled)
-        if V_scaled is None or not np.iscomplexobj(V_scaled):
+        if self._V_scaled is None or not np.iscomplexobj(self._V_scaled):
             return None
-        return np.abs(np.imag(V_scaled))
+        return np.abs(np.imag(self._as_host_array(self._V_scaled)))
 
     def _probe_buffer(self, name: str, shape: tuple, dtype: Any) -> Any:
         """Return a scratch field the probes write into, one per name and shape.
@@ -391,8 +396,8 @@ class StepSize:
 
         Args:
             name (str): What this is, to key the cache by.
-            build (Callable): Returns the quantity on the host, or None for
-                none; called only when the cache misses.
+            build (Callable): Returns the quantity, on the host or the device,
+                or None for none; called only when the cache misses.
             real_dtype (Any): Real width matching the field.
             shape (tuple): Shape of the field it will multiply.
 
@@ -407,10 +412,14 @@ class StepSize:
     def _built_on_device(
         self, build: Callable[[], Any], real_dtype: Any, shape: tuple
     ) -> Any:
-        """Build a grid on the host and stretch it to the field on the device.
+        """Stretch a quantity to the field's shape, where the field is.
+
+        The grid may come from the host or, spanning the field's grid, from the
+        device.
 
         Args:
-            build (Callable): Returns the quantity on the host, or None for none.
+            build (Callable): Returns the quantity, on the host or the device,
+                or None for none.
             real_dtype (Any): Real width matching the field.
             shape (tuple): Shape of the field it will multiply.
 
@@ -420,7 +429,18 @@ class StepSize:
         values = build()
         if values is None:
             return None
-        laid_out = self._component_layout(np.asarray(values).astype(real_dtype), shape)
+        on_device = self._backend.is_device_backend and not isinstance(
+            values, np.ndarray
+        )
+        rank = len(self._last_axes)
+        if on_device and np.shape(values)[-rank:] == tuple(shape)[-rank:]:
+            grid = self._backend.cast(values, real_dtype)
+            if np.shape(grid) == tuple(shape):
+                return grid
+            laid_out = self._component_layout(grid, shape)
+            return self._backend.broadcast_field(laid_out, tuple(shape)[:-rank], rank)
+        values = np.asarray(self._as_host_array(values))
+        laid_out = self._component_layout(values.astype(real_dtype), shape)
         grid = np.ascontiguousarray(np.broadcast_to(laid_out, shape))
         return (
             self._backend.from_numpy(grid) if self._backend.is_device_backend else grid
@@ -436,7 +456,7 @@ class StepSize:
         batch axes, or a run without components, is returned as it is.
 
         Args:
-            values (Any): The quantity, on the host.
+            values (Any): The quantity, on the host or the device.
             shape (tuple): Shape of the field it will multiply.
 
         Returns:
@@ -447,7 +467,7 @@ class StepSize:
         if axes == 0 or np.ndim(values) != len(shape) - axes:
             return values
         lead, grid = np.shape(values)[:-rank], np.shape(values)[-rank:]
-        return np.reshape(values, (*lead, *(1,) * axes, *grid))
+        return values.reshape((*lead, *(1,) * axes, *grid))
 
     def _forget_potential_grids(self) -> None:
         """Drop what is kept of a medium that another medium would reuse."""
@@ -605,9 +625,9 @@ class StepSize:
         Returns:
             bool: False for no potential or a real one.
         """
-        V = self._as_host_array(V_scaled)
-        if V is None or not np.iscomplexobj(V):
+        if V_scaled is None or not np.iscomplexobj(V_scaled):
             return False
+        V = self._as_host_array(V_scaled)
         direction = -1 if backward else 1
         return bool(np.any(direction * V.imag < 0))
 
@@ -842,8 +862,8 @@ class StepSize:
         if self.chi is None:
             return np.inf
         else:
-            V_scaled = self._as_host_array(self._V_scaled)
-            potential = 0.0 if V_scaled is None else np.max(np.abs(np.imag(V_scaled)))
+            absorption = self._potential_absorption()
+            potential = 0.0 if absorption is None else np.max(absorption)
             drift = self.k * np.max(self.chi.largest_absorption) + 2 * potential
             change = self.k / 2 * np.max(self.chi.largest_slope)
             product = float(drift * change)

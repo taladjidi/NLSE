@@ -9,8 +9,8 @@ import functools
 
 import numpy as np
 import pytest
-from helpers import make
-from NLSE import NLSE, CNLSE_1d, NLSE_1d
+from helpers import AVAILABLE_BACKENDS, make
+from NLSE import CNLSE, NLSE, CNLSE_1d, NLSE_1d
 from NLSE.backends.backend import Method, Splitting
 from NLSE.solvers.chi_medium import ChiTable
 from NLSE.solvers.nlse import YOSHIDA_SPAN
@@ -21,6 +21,10 @@ from NLSE.solvers.step_size import (
 
 # A uniform field on this grid: nothing diffracts, so any size will do.
 N = 16
+# Components of a coupled field.
+PAIR = 2
+# Fields, or pairs, of a batched run.
+BATCH_SIZE = 3
 # 1/m, intensity loss: the loss ceiling, 2.5% of the intensity per step at most,
 # is a step of 1e-5 m, far under every other limit at n2 = 0.
 ALPHA = 2.5e3
@@ -38,6 +42,8 @@ PAST_THE_LIMIT = 10
 MAX_SHORTEST_WAVE_PHASE = 2.5
 # Relative slack on a step compared with its closed form: float32 grids.
 STEP_RTOL = 1e-6
+# Index change, unitless, at the far end of a potential's ramp: a weak one.
+WEAK_POTENTIAL = 1e-6
 # A run of 229 steps of 9.4e-6 m, its distance written as a decimal: in floats
 # distance / step is 229.00000000000003, and the leftover 4.6e-14 of a step.
 WHOLE_STEPS = 229
@@ -192,3 +198,46 @@ def test_a_backward_yoshida_step_counts_loss_as_gain():
     dispersion = float(np.max(simu._max_dispersion_rate()))
 
     assert YOSHIDA_SPAN * abs(step) * dispersion <= SPLIT_STEP_PUMPED_PHASE_LIMIT
+
+
+def _noting_download(seen, download, array):
+    """Note an array's shape and dtype in seen, then download it."""
+    seen.append((array.shape, array.dtype))
+    return download(array)
+
+
+@pytest.mark.parametrize(
+    "backend", [name for name in AVAILABLE_BACKENDS if name != "CPU"]
+)
+@pytest.mark.parametrize("cls", [NLSE, CNLSE], ids=lambda c: c.__name__)
+@pytest.mark.parametrize(
+    "batch, held",
+    [((), ()), ((BATCH_SIZE,), ()), ((BATCH_SIZE,), (BATCH_SIZE,))],
+    ids=["one", "shared V", "a V each"],
+)
+def test_a_real_potential_stays_on_the_device(batch, held, cls, backend, monkeypatch):
+    """Split step, one or several fields or pairs: a real V's run downloads no real grid.
+
+    RK4 runs, and a pair whose two potentials differ in shape, still download V.
+    """
+    V = np.linspace(0.0, WEAK_POTENTIAL, N * N, dtype=np.float64).reshape(N, N)
+    simu = make(
+        cls,
+        backend,
+        n=N,
+        V=np.broadcast_to(V, (*held, N, N)).copy(),
+        L=LOSSY_LENGTH,
+    )
+    seen = []
+    noting = functools.partial(_noting_download, seen, simu._backend.to_numpy)
+    monkeypatch.setattr(simu._backend, "to_numpy", noting)
+    shape = (N, N) if cls is NLSE else (PAIR, N, N)
+    field = np.ones((*batch, *shape), dtype=np.complex64)
+    simu.out_field(field, LOSSY_LENGTH, delta_z=None)
+
+    real = [
+        shape
+        for shape, dtype in seen
+        if np.prod(shape) >= N * N and "complex" not in str(dtype)
+    ]
+    assert not real
