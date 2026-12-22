@@ -57,13 +57,13 @@ run. Classic RK4 (`method=Method.RK4`), in the same run, separate passes,
 
 2026-12-04, commit [3700df4](https://github.com/taladjidi/NLSE/commit/3700df4),
 median of 5 runs after a discarded first, each started with the load average
-under 3; 16 CPU threads, pyopencl 2026.1.2, mlx 0.32.0
-([optimization log](optimization-log.md#what-the-machine-allows)). Not run
-again since, but for CL: the fused-axis passes of 2026-12-22, median of 5
-interleaved rounds under a load of 14 to 19, its memory share against the
-ceilings of 2026-12-04, the others from one roofline run that day. Ceilings: memory 353–403 GB/s
-(GPU), 231–246 GB/s (CPU); FP32 FMA 8.55–9.54 TFLOP/s (GPU), 1.43–1.52 TFLOP/s
-(CPU); sin+cos+exp 73.9–77.0 G/s (GPU), 6.1–7.0 G/s (CPU).
+under 3; 16 CPU threads, pyopencl 2026.1.2, mlx 0.32.0 ([optimization
+log](optimization-log.md#what-the-machine-allows)). Not run again since, but for
+CL: the fused-axis passes of 2026-12-22, median of 5 interleaved rounds under a
+load of 14 to 19, its memory share against the ceilings of 2026-12-04, the
+others from one roofline run of 2026-12-22. Ceilings: memory 353–403 GB/s (GPU),
+231–246 GB/s (CPU); FP32 FMA 8.55–9.54 TFLOP/s (GPU), 1.43–1.52 TFLOP/s (CPU);
+sin+cos+exp 73.9–77.0 G/s (GPU), 6.1–7.0 G/s (CPU).
 
 | backend | grid | path | B/pt | step | range | memory | flops | sin+cos+exp | dispatch |
 |---|---|---|---|---|---|---|---|---|---|
@@ -120,7 +120,7 @@ its path, complex64, the increment's read included (`step_cost` in
 | one-axis | their passes of one axis each, n + 1 for n steps between callbacks | 16 | 13.75–16.25 |
 | in place | the Metal step's two passes, planes of powers of two | 32 | 6.88–8.13 |
 | blocked | the CPU's three-pass blocked step | 56 | 3.93–4.64 |
-| mixed | the CPU's step in the mixed domain, grids of powers of two | 32 | 6.88–8.13 |
+| mixed | the CPU's step in the mixed domain, powers of two from 64 | 32 | 6.88–8.13 |
 
 Classic RK4 is charged its separate passes, 624 B and 872 to 1032 flops a
 point; in the CPU's mixed domain it moves 232 B, in CUPY's and CL's passes of one
@@ -138,19 +138,24 @@ compulsory bytes or wait on something else. On the M3 Max, MLX reads above
 these steps beat it, so bandwidth as the probe measures it is not what limits
 them. At 4096² it is at 79%, and CL is at 83%, 80% and 67%. Going faster there
 means moving fewer bytes. A 64² step took 25.7 us (MLX) and 37.2 us (CL) on
-the M3 Max on 2026-12-03, before the increment
+the M3 Max on 2026-12-03
 ([optimization log](optimization-log.md#what-the-machine-allows)): a floor the
 host pays while the GPU works, not a cost inside the larger steps.
 
 The CPU rows of both machines predate the mixed-domain step, which grids of
-powers of two take since 2026-12-21
-([optimization log](optimization-log.md#the-cpu-split-step-held-in-the-mixed-domain-2026-12-21)
-has its times). In those rows both CPUs take the blocked step at every size,
-3.9–4.6 flops a byte, against a balance of 5.8–6.6 (M3 Max: 1.43–1.52 TFLOP/s over 231–246 GB/s) and 17
-(Ryzen 3 4100: 0.52 TFLOP/s over 31 GB/s). The M3 Max CPU is far from all
+powers of two, 64 or more a side, take since 2026-12-21 ([optimization
+log](optimization-log.md#the-cpu-split-step-held-in-the-mixed-domain-2026-12-21)
+has its times). The CUPY, CL and MLX rows predate two newer steps, taken where
+faster: a pass an axis on CUPY and CL
+([times](optimization-log.md#a-pass-an-axis-and-no-potential-to-test-for-2026-12-22))
+and two passes in place on Metal
+([times](optimization-log.md#a-split-step-in-two-fused-passes-on-metal-2026-12-22)).
+In those rows both CPUs take the blocked step at every size, 3.9–4.6 flops a
+byte, against a balance of 5.8–6.6 (M3 Max: 1.43–1.52 TFLOP/s over 231–246 GB/s)
+and 17 (Ryzen 3 4100: 0.52 TFLOP/s over 31 GB/s). The M3 Max CPU is far from all
 three ceilings (largest 36%, memory bandwidth, at 1024²): the hardware allows
-that step about three times faster, so none of them is what limits it. The
-Ryzen is at 46–48% of memory bandwidth, about half of what its memory allows.
+that step about three times faster, so none of them is what limits it. The Ryzen
+is at 46–48% of memory bandwidth, about half of what its memory allows.
 
 ## CUPY callbacks and fused passes
 

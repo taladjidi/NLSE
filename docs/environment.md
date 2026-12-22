@@ -13,7 +13,7 @@ runs. The build's own variables (`NLSE_FFTW_URL`, `NLSE_FFTW_PREFIX`,
 | `NLSE_QUIET` | Set to `1` to silence NLSE's progress messages: tuning, FFTW planning, the CPU kernels' timing, a cuFFT fallback. Warnings (a backend replaced, a field moved to another backend) are Python warnings, filtered with `warnings`, and `verbose=True` prints its timing whatever this says |
 | `NLSE_CACHE_DIR` | The cache directory, instead of the platform's (below) |
 | `XDG_CACHE_HOME` | On Linux, the base of the cache directory when `NLSE_CACHE_DIR` is unset; `~/.cache` if unset |
-| `NLSE_CPU_BLOCKING` | Set to `0` to take neither the blocked nor the mixed-domain CPU step, nor a line to a thread in 1D, for any run, and to measure none. Otherwise the first run on a 2D grid and dtype, of any of these, tunes it, and so does the first on fewer lines than threads. An explicit `tune_cpu_step` call still measures |
+| `NLSE_CPU_BLOCKING` | Set to `0` to take neither the blocked nor the mixed-domain CPU step, nor a line to a thread in 1D, for any run, and to measure none. Otherwise the first run tunes each 2D grid and dtype, and each batch of fewer lines than threads. An explicit `tune_cpu_step` call still measures |
 | `NLSE_FORCE_TUNING` | Set to `1` to measure the CPU step and FFTW's plans, or the Metal step's or the CUDA and OpenCL fused-axis passes' settings, again, once per grid per process, and the native CPU kernels' task sizes at import, whatever the cache holds |
 | `NLSE_CPU_THREADS` | Threads of the native CPU kernels, read at import; by default the CPUs the process may run on. Not an integer from 1 to 2³¹ − 1: `ValueError` |
 | `NLSE_NATIVE_LIB_DIR` | A directory to load the native libraries (`libnlse_cpu`, `libnlse_metal`) from instead of the package's `_lib`: a build of one's own. It is the only directory searched; `_nlse_mlx` (macOS) is loaded from it too, and a library of another ABI version than this NLSE calls is refused |
@@ -55,14 +55,16 @@ Linux), `threads` the size of the native pool the blocked step runs on
 
 - `rows`, `threads` (int or null): the block's rows and the threads it runs
   on; both null, with the three below, means the usual step. On a grid of powers
-  of two, 64 or more, `threads` alone is set: the step in the mixed domain.
+  of two, 64 or more, `threads` alone is set: the step in the mixed domain. Lines
+  have entries too, `MxCxNX` in the key (batch, components, points), with
+  `threads` alone for a line to a thread.
 - `pad_bytes` (int or null): the padding of each scratch row, 128 or 0.
 - `tile` (int or null): the rows of the field the column pass gathers at a
   time.
 - `streamed` (bool or null): whether the column pass writes back past the
   caches.
-- `unblocked_ms`, `blocked_ms` (float, the second null for the usual step):
-  the usual step's time and the tuned one's.
+- `unblocked_ms`, `blocked_ms` (float, the second null where no block could be
+  tried): the usual step's time and that of the best step raced against it.
 - `control_drift` (float): how far the usual step's best time moved between
   the start and the end of the measurement; past 0.15 nothing is written.
 - `timestamp` (ISO 8601).

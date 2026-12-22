@@ -32,7 +32,7 @@ Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11
   A subclass of `CNLSE` whose real-space step does not compose (two half steps
   are not one step) sets `_lie_step_is_strang_body = False`, as `DDGPE` does;
   `CNLSE` no longer sets it.
-- **A coupled Strang run without a callback, a Rabi coupling or a complex
+- **A local coupled Strang run without a callback, a Rabi coupling or a complex
   potential merges its touching half steps**, as the scalar solvers do: same
   results to round-off, 22 and 24 % less a step on the CPU at 1024² and 2048²
   (M3 Max, `complex64`).
@@ -60,14 +60,15 @@ Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11
   MLX and 59.5 to 9.2 on the CPU (M3 Max), 166 to 1.04 ms on CUPY and 163 to
   18.9 on OpenCL (RTX 3050). An `adapt_delta_z` run gains it at every change.
   A new solver takes 21 ms less at 2048².
-- **A split step on a fine grid may be up to 2.5 times longer.** The stability
-  limit comes from its closed form: 2.5 rad a step for the linear phase at the
-  grid's shortest wave plus the interaction's at the field's peak, instead of
-  1 rad for the first alone; runs with gain or a drive keep 1. A run whose step
-  that limit sets takes fewer steps, and its result moves by its step error (on
-  vortices after 40 nonlinear lengths 1e-4 becomes 3.6e-4 under Lie, 7.8e-6
-  becomes 4.1e-5 under Strang); pass `delta_z` to keep the old step. The
-  threshold of 1.3 to 1.6 rad that 4.1.0 quotes does not reproduce.
+- **A split step on a fine grid may be up to 2.5 times longer** (shorter past
+  0.93 rad of peak nonlinear phase a step). The stability limit comes from its
+  closed form: 2.5 rad a step for the linear phase at the grid's shortest wave
+  plus the interaction's at the field's peak, instead of 1 rad for the first
+  alone; runs with gain or a drive keep 1. A run whose step that limit sets
+  takes fewer steps, and its result moves by its step error (on vortices after
+  40 nonlinear lengths 1e-4 becomes 3.6e-4 under Lie, 7.8e-6 becomes 4.1e-5
+  under Strang); pass `delta_z` to keep the old step. The threshold of 1.3 to
+  1.6 rad that 4.1.0 quotes does not reproduce.
 - **A short `out_field` call costs less around its steps**: one step at 2048²,
   `complex64`, 16.5 to 3.3 ms on MLX, 25.2 to 7.7 on OpenCL, 22 to 8.6 on the
   CPU (M3 Max). The field is normalized on the backend in one pass, so a
@@ -87,12 +88,12 @@ Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11
   run on a grid measures the passes against VkFFT's step and keeps the faster
   in `cl_tuning.json` (`docs/optimization-log.md`, "Fused-axis passes on
   OpenCL").
-- **The CPU split step of a grid of powers of two moves 32 bytes a point
-  instead of 56.** `libnlse_cpu` holds the field transformed along x
-  between the steps of a run and transforms it with its own kernels; FFTW and
-  the three blocked passes keep the other lengths. @@C1@@
-  (`docs/optimization-log.md`, "The CPU split step held in the mixed domain").
-  A run holds one more field, freed at its end.
+- **The CPU split step of a grid of powers of two, 64 points or more a side,
+  moves 32 bytes a point instead of 56**, where it beats the unblocked step by
+  10 %. `libnlse_cpu` holds the field transformed along x between the steps of a
+  run and transforms it with its own kernels; FFTW and the three blocked passes
+  keep the other lengths. @@C1@@ (`docs/optimization-log.md`, "The CPU split
+  step held in the mixed domain"). A run holds one more field, freed at its end.
 - **RK4 on the CPU runs whole in the native library on the same grids**, 232
   bytes a point instead of 624 and no copy a slope, where each parameter has one
   value a field. @@C2@@ (`docs/optimization-log.md`,
@@ -133,11 +134,10 @@ Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11
   run. A step of 1024 points takes 2.6 µs instead of 25 for one line and 18 instead
   of 149 for 64 (M3 Max, `complex64`; `docs/optimization-log.md`, "A line stays in
   its core").
-- **The phase-front page's scan runs its points side by side on Metal**
-  (`SCAN_THREADS = 4`; serial on CPU, where four attempts oversubscribe
-  FFTW's and alkalichi's thread pools, and on CuPy, whose workers have no
-  stream). Under a GPU hog the stress run took 85-90 s a round of 30
-  points against 571 s serial, with no point differing.
+- **The phase-front example's scan runs its points side by side on Metal**
+  (`examples/nonlinear_phase_front.py`, `SCAN_THREADS = 4`; serial on CPU,
+  where four attempts oversubscribe FFTW's and alkalichi's thread pools, and on
+  CuPy, whose workers have no stream).
 - **`NonlocalChi` takes `n_threads`** for alkalichi's `chi_map` and `chi_maps`
   solves (one beam and two), defaulting to alkalichi's own.
 - **`NonlocalChi` no longer solves chi under a beam that is gone.** A slab

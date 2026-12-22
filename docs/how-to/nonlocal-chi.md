@@ -65,7 +65,6 @@ Pick f from the finest structure of the intensity, not from the beam's width:
 - keep f = 1 while the beam is still lit at the window's edge.
 
 f = 2, 4 and 8 solve about 4, 14 and 50 times faster than the fine grid on the CPU.
-Use f = 8 only for smooth beams.
 
 ## One beam on a radius
 

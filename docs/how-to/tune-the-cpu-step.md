@@ -39,11 +39,11 @@ every tuning of a process.
 
 - To stop runs from blocking or measuring, set `NLSE_CPU_BLOCKING=0` (an
   explicit `tune_cpu_step` still measures).
-- To stop runs from measuring, set
-  `NLSE.backends.cpu_tuning.TUNE_ON_FIRST_RUN = False` before the first run;
-  unmeasured grids then take the usual step until `tune_cpu_step` measures
-  them. So do fewer lines than threads (`NLSE_1d`, `CNLSE_1d`), which only a run
-  measures; as many lines as threads need no measurement.
+- To stop runs from measuring, set `NLSE.backends.cpu_tuning.TUNE_ON_FIRST_RUN =
+  False` before the first run; unmeasured grids then take the usual step until
+  `tune_cpu_step` measures them. So do fewer lines than threads (`NLSE_1d`,
+  `CNLSE_1d`), which `tune_cpu_step` cannot measure; as many lines as threads
+  need no measurement.
 
 ## Size the thread pool
 

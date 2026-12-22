@@ -113,7 +113,7 @@ where
 All solvers are imported from the top-level package:
 
 ```python
-from NLSE import NLSE, NLSE_1d, NLSE_3d, CNLSE, CNLSE_1d, GPE, DDGPE
+from NLSE import NLSE, NLSE_1d, NLSE_radial, NLSE_3d, CNLSE, CNLSE_1d, GPE, DDGPE
 ```
 
 ### Constructor arguments
@@ -143,7 +143,8 @@ the attributes no argument sets (the second component's `n21`, `n22`,
 `alpha2`, `power2`, `I_sat2` and `V2`, and `k2` once it was assigned;
 `DDGPE`'s `g2` and `omega_pump`) and `k`, the wavenumber in force.
 `NLSE.from_dict(params)` builds a solver that propagates identically, whose
-`k2` follows `k` exactly when the original's did:
+`k2` follows `k` exactly when the original's did. `chi` and `DDGPE`'s
+`reservoir` are not saved; assign them again:
 
 ```python
 params = simu.to_dict()
@@ -289,9 +290,9 @@ $d\phi/dz = \tfrac{k}{2}\,\mathrm{Re}\,\chi(I)$, stepped by RK4 in $\ln I$
   $\mathrm{Im}\,\chi$ and 0 at zero intensity; `from_npz` reads it when the
   file holds `chi_em`. Only `LossNoise` reads it
   ([Callbacks](callbacks.md)).
-- `simu.chi = table` makes the table the whole medium: `n2`, `alpha` must be
-  0, `Isat` infinite and `nl_length` 0, and a table that records its
-  wavelength must match the solver's. `NLSE` and `NLSE_1d` take one, with
+- `simu.chi = table` makes the table the whole medium: `n2`, `alpha` must be 0,
+  `Isat` infinite and `nl_length` 0, and a table that records its wavelength
+  must match the solver's. `NLSE`, `NLSE_1d` and `NLSE_radial` take one, with
   split-step only.
 - `simu.chi_max_intensity` is the largest intensity the last run's steps read;
   a run that went past the table's last node warns.
@@ -341,9 +342,9 @@ one.
   end but not its middle, and costs that slab its second order.
   `adapt_delta_z` asks for none here: it reads the phase rate n2 sets, and
   n2 is 0. A backward run (`delta_z < 0`) carries the copy backward as well.
-- The solver is `NLSE`, a plane, with no medium of its own: no n2, alpha,
-  Isat, nl_length, V or chi table (each is the whole medium), at the
-  medium's wavelength.
+- The solver is `NLSE` (`NLSE_radial` on a radius), with no medium of its own:
+  no n2, alpha, Isat, nl_length, V or chi table (each is the whole medium), at
+  the medium's wavelength.
 - A two-beam medium (alkalichi's `two_beam_medium`) runs a `CNLSE` the same
   way, its fluid the first component at `wvl` (D2), its defect the second at
   `k2` (D1): each slab sets `V` from $\chi_{D2}$ and `V2` from

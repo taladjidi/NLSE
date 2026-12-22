@@ -46,8 +46,8 @@ which raises an `AttributeError` on a device without it, such as Apple's.
 
 A callback may set `simu.nl_length` or a coupled solver's `omega`, or call
 `simu.set_medium(V)` ([potential](potential.md)): the next step applies it.
-`n2`, `alpha` and `I_sat` set on the solver during a run are read by the next
-run only.
+Assigning `n2`, `alpha` or `I_sat` in a callback does not change the run's
+step, and the run puts the old values back when it ends.
 
 ## Performance considerations
 

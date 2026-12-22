@@ -1441,7 +1441,7 @@ and 5.26 to 2.93: the solved step alone was twice CUPY's there, for a reason not
 looked into.
 
 At 2048² the CPU's lossy Lie step costs 1.16 times the frozen one, and 1.33
-with a Rabi coupling, before the series takes 6 % of each back. The longer step
+with a Rabi coupling, before the series takes 6 % of each back. The solved step
 was taken without a switch: its error is 4 to 50 times smaller under Lie, 90
 times or more under Strang and Yoshida (the table above).
 
@@ -1452,7 +1452,7 @@ saturation, so the clock is not shared.
 **Both lossy steps from their series in u (2026-12-22).** CPU kernels. `u = 2 alpha dz`, `s` the starting saturation, `m_k = x1 u1^k + x2 u2^k`, `a = s^2 m1/2`, `b = s^3 m2/6`, `c = s^4 m3/24`, `w = s u`:
 a pair takes `P = s (1 + a + (2a^2 - b) + (5a^3 - 5ab + c))`, one field `P = s (1 + s w (-1/2 + w (s/2 - 1/3) + w^2 (-1/4 + s (5/6 - 5s/8))))`.
 Largest relative error of P (x1, x2 in 0..100, loss ratios -1..1, double): one field 4.43e-5 -> 8.6e-7 at u = 0.1, 2.3e-6 -> 5.3e-8 at 0.05; pair 1.31e-7 and 8.2e-9, unchanged; pair's amplitude 4.3e-8 -> 4.5e-9 at 0.1.
-The CUDA and OpenCL kernels take the same series from one shared header, `NLSE/kernels/shared_source/loss_series.h`, and on the CPU too `sqrt(1 - z) - 1` became a polynomial in `z`.
+The CUDA, OpenCL and Metal kernels take the same series from one shared header, `NLSE/kernels/shared_source/loss_series.h`. On the CPU, `sqrt(1 - z) - 1` became a polynomial in `z` too.
 ns an element, before -> after; one thread, 4096 points in cache, best of 15, M3 Max NEON and Ryzen 3 4100 AVX2:
 
 | | M3 Max c64 | M3 Max c128 | Ryzen c64 | Ryzen c128 |
@@ -1603,8 +1603,8 @@ known size:
 | CL, M3 Max | 15.1 → 3.23 | 59.6 → 12.0 | 32.9 |
 | CPU, M3 Max | 14.6 → 2.86 | 59.5 → 9.16 | 21.3 |
 
-The CL and CPU cells are from before the grid was multiplied out in OpenCL and in
-the native library, and one queued run each. On MLX the grid's evaluation is
+The CL and CPU cells are one queued run each, from before the grid was multiplied
+out in OpenCL and in the native library. On MLX the grid's evaluation is
 started and not waited for: an adaptive step takes 3.34 ms at 2048² against 3.77
 with a lazy graph and 5.74 with a wait (loaded machine). A new solver no longer
 builds the full grid to check its factors: 21 ms less at 2048², 84 ms at 4096².
@@ -7267,9 +7267,9 @@ interleaved in two processes, median of 7:
 | 512 x 4096 | 294.54 | 262.31 | 1.12 | 270.34 | 261.66 | 1.03 |
 
 The gain is largest where the launch weighs most, short and few lines. CUPY's
-base already replayed its steps from a captured graph, hence less than the
-probe's 1.3 to 5 times. On the same GPU's OpenCL only the probe is measured, the
-kernel alone, 1 to 64 steps a launch: 11.99 to 1.71 us a step for one line of
+base already replayed its steps from a captured graph, hence less than the 1.3
+to 5 times of a test kernel. On the same GPU's OpenCL only that kernel is
+measured, alone, 1 to 64 steps a launch: 11.99 to 1.71 us a step for one line of
 256, 48.62 to 24.31 for 64 of 4096, 300.6 to 150.4 for 512 of 4096.
 
 - **Length of a launch.** 64 sub-steps are within 5% of 512 (RTX 3050, 1 to 512
