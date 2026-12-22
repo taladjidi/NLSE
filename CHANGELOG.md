@@ -11,6 +11,9 @@
 
 ### Changed
 
+- **The CPU's blocked step frees its increment when a run ends**, as the step of a
+  power-of-two grid does: one `complex64` field (128 MiB at 4000²) no longer stays
+  held after it.
 - **A lossy coupled run converges at its splitting's order.** `CNLSE`,
   `CNLSE_1d` and `DDGPE` solve their real-space step instead of freezing both
   intensities through it, which made Strang and Yoshida first order: 64 steps

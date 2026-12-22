@@ -50,7 +50,8 @@ class CPUPlan:
             step is first asked for, which may tune it; for the others, the pool's.
         increment (np.ndarray or None, optional): complex64's buffer of the
             increment, of ``shape``, to share with steps of the grid that never
-            run at once (the tuner's); by default mapped on the first step.
+            run at once (the tuner's); by default mapped on the first step, until
+            ``release``.
     """
 
     def __init__(
@@ -103,13 +104,22 @@ class CPUPlan:
         """
         with self._stepping:
             step = self._blocked
-            if step is None or step.increment is None:
+            if step is None or not step.lends_increment:
                 if self._increment is None:
                     self._increment = _scratch(1, self.shape, self.dtype)[0]
                 yield self._increment
                 return
-        with step.held():
-            yield step.increment
+        with step.held() as increment:
+            assert increment is not None, "a step that lends one maps it"
+            yield increment
+
+    def release(self) -> None:
+        """Free the plan's increment until the next step, unless one is on it now."""
+        if self._stepping.acquire(blocking=False):
+            try:
+                self._increment = None
+            finally:
+                self._stepping.release()
 
     def _planned(self, forward: bool) -> cpu_fft.NativeTransform:
         """Plan one direction once, from the wisdom on disk where it has it."""
@@ -526,15 +536,16 @@ class CPUBackend(Backend):
         return stepper if stepper.steps else None
 
     def release_run_buffers(self, plans: list) -> None:
-        """Free the spectral step's buffers of a finished run's grids.
+        """Free the field-sized buffers of a finished run's plans and steps.
 
-        The step is the process's, kept for later runs; its buffers are of the
-        field's size, four of them after RK4.
+        The steps and plans are the process's, kept for later runs; their
+        field-sized buffers go.
         """
         for plan in plans:
+            plan.release()
             grid = plan.shape[-len(BLOCKED_AXES) :]
             step = cpu_tuning.settled_step(grid, plan.dtype)
-            if isinstance(step, SpectralStep):
+            if step is not None:
                 step.release()
 
     @property

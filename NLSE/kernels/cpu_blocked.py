@@ -29,7 +29,7 @@ import math
 import mmap
 import sys
 import threading
-from collections.abc import Callable, Generator
+from collections.abc import Generator
 from contextlib import contextmanager
 
 import numpy as np
@@ -193,7 +193,8 @@ class BlockedStep:
         increment (np.ndarray, optional):
             complex64's field-sized buffer of the increment, C-contiguous, to share
             with other steps of the grid that never run at once (the tuner's
-            candidates); by default a mapping of its own. None at complex128.
+            candidates); by default a mapping of its own, from its first step to
+            ``release``. None at complex128.
 
     Raises:
         ValueError: An increment at complex128, or not of the field's shape and
@@ -238,7 +239,14 @@ class BlockedStep:
         self._width = ny + pad_bytes // dtype.itemsize
         # One block per share, by its index: an empty share may fall between two.
         self._scratch = _scratch(threads, (rows, self._width), dtype)
-        self.increment = increment_buffer(increment, self.shape, dtype)
+        # Whether the step takes an increment, and lends it.
+        self.lends_increment = dtype == np.complex64
+        # A given buffer is checked now; its own is mapped by ``_mapped``.
+        self.increment = (
+            None
+            if increment is None
+            else increment_buffer(increment, self.shape, dtype)
+        )
         self._step = _STEP[dtype]
         self._linear = _LINEAR[dtype]
         self._lock = threading.Lock()
@@ -275,10 +283,14 @@ class BlockedStep:
         else:
             V, complex_potential = _potential(V, field, "blocked step")
             potential = V.ctypes.data
-        arguments = self._arguments(
-            field, factors, potential, complex_potential, nonlinear
-        )
-        return self._run(self._step, arguments, field)
+        # Locked from the increment's address to the last use of it: see release.
+        with self._lock:
+            arguments = self._arguments(
+                field, factors, potential, complex_potential, nonlinear
+            )
+            status = self._step(*arguments)
+        _check(status, "blocked step")
+        return field
 
     def linear(self, field: np.ndarray, factors: tuple) -> np.ndarray:
         """Take the linear part of the step alone, in place, as ``__call__`` does.
@@ -294,13 +306,34 @@ class BlockedStep:
             ValueError: As ``__call__``.
         """
         self._require_operands(field, factors)
-        return self._run(self._linear, self._linear_arguments(field, factors), field)
+        with self._lock:
+            status = self._linear(*self._linear_arguments(field, factors))
+        _check(status, "blocked step")
+        return field
 
     @contextmanager
-    def held(self) -> Generator[None]:
-        """Hold this step: no other thread steps on it, or uses its increment."""
+    def held(self) -> Generator[np.ndarray | None]:
+        """Hold this step: no other thread steps on it, or uses its increment.
+
+        Yields:
+            np.ndarray or None: The increment's buffer; None at complex128.
+        """
         with self._lock:
-            yield
+            yield self._mapped()
+
+    def release(self) -> None:
+        """Free the increment until the next step, unless one is on it now."""
+        if self._lock.acquire(blocking=False):
+            try:
+                self.increment = None
+            finally:
+                self._lock.release()
+
+    def _mapped(self) -> np.ndarray | None:
+        """Return the increment, mapped if need be; the caller holds the lock."""
+        if self.increment is None and self.lends_increment:
+            self.increment = increment_buffer(None, self.shape, self.dtype)
+        return self.increment
 
     def _require_operands(self, field: np.ndarray, factors: tuple) -> None:
         """Raise ValueError unless the field and factors are this step's to take.
@@ -310,7 +343,7 @@ class BlockedStep:
         _require(field, self.shape, self.dtype, "field")
         if not field.flags.writeable:
             raise ValueError("blocked step: the field is read-only")
-        expected = PRODUCT_FACTORS if self.increment is None else INCREMENT_FACTORS
+        expected = INCREMENT_FACTORS if self.lends_increment else PRODUCT_FACTORS
         if len(factors) != expected:
             raise ValueError(
                 f"blocked step: {self.dtype} takes {expected} factors, "
@@ -369,16 +402,8 @@ class BlockedStep:
 
     def _spectrum(self, factors: tuple) -> tuple:
         """Return ``(increment, offset)``: complex64's buffer and offsets, else nulls."""
-        if self.increment is None:
+        increment = self._mapped()
+        if increment is None:  # complex128: it lends none
             return (None, None)
         else:
-            return (self.increment.ctypes.data, factors[2].ctypes.data)
-
-    def _run(
-        self, function: Callable, arguments: tuple, field: np.ndarray
-    ) -> np.ndarray:
-        """Call one of the native steps under this step's lock; return the field."""
-        with self._lock:
-            status = function(*arguments)
-        _check(status, "blocked step")
-        return field
+            return (increment.ctypes.data, factors[2].ctypes.data)

@@ -2238,6 +2238,7 @@ def test_a_plan_steps_on_its_blocked_step_s_increment(blocking):
     step = plan.blocked_step()
     with plan.increment_scratch() as after:
         assert after is step.increment, "not the blocked step's buffer"
+        assert after is not None, "no buffer lent"
     assert plan._increment is None and before is not after, "its own kept"
 
 
@@ -2281,8 +2282,67 @@ def test_a_step_settled_while_a_thread_waits_lends_it_its_buffer(blocking):
         plan._stepping.waiting.wait()
         plan._blocked, plan._increment = step, None
     waiter.join()
+    assert step.increment is not None, "the step's buffer never mapped"
     assert len(results) == 1 and results[0] is step.increment, "not the step's"
     assert plan._increment is None, "a second buffer mapped"
+
+
+def test_a_run_gives_the_blocked_step_s_buffers_back(blocking):
+    """After a run neither the settled step nor the plans hold an increment.
+
+    Catches a field-sized buffer kept for the process, and a second run that
+    reads a freed one.
+    """
+    simu = make(NLSE, "CPU", NY=NY, NX=NX)
+    field = random_field((NY, NX), np.complex64)
+    delta_z = SOLVERS["NLSE"][2]
+    outputs = []
+    for _ in range(2):
+        out = simu.out_field(
+            field.copy(), 2 * delta_z, delta_z=delta_z, verbose=False, plot=False
+        )
+        outputs.append(np.array(out))
+        step = cpu_tuning.settled_step((NY, NX), np.dtype(np.complex64))
+        assert isinstance(step, BlockedStep), "not on the blocked step"
+        assert step.increment is None, "the step kept its buffer"
+        assert all(plan._increment is None for plan in simu.plans)
+    assert CountingStep.taken, "the blocked step was not taken"
+    assert np.array_equal(*outputs), "the second run differs"
+
+
+def test_a_release_leaves_a_step_in_progress_its_buffer():
+    """``release`` returns at once while a step or plan is held, and frees after.
+
+    Catches a buffer freed under the native call reading it.
+    """
+    dtype = np.dtype(np.complex64)
+    step = BlockedStep((NY, NX), dtype, ROWS, THREADS)
+    with step.held() as buffer:
+        step.release()
+        assert step.increment is buffer is not None
+    step.release()
+    assert step.increment is None
+    plan = CPUBackend().build_fft((NY, NX), (-2, -1), dtype)[0]
+    with plan.increment_scratch() as buffer:
+        plan.release()
+        assert plan._increment is buffer
+    plan.release()
+    assert plan._increment is None
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+def test_the_increment_is_mapped_by_the_first_step(dtype):
+    """A fresh step holds no increment; a complex64 one holds it once it steps.
+
+    Catches a field-sized buffer mapped for a step that never runs.
+    """
+    step = BlockedStep((NY, NX), np.dtype(dtype), ROWS, THREADS)
+    assert step.increment is None
+    factors = tuple(
+        np.ones(n, dtype) for n in (NY, NX, NX)[: 3 if dtype == np.complex64 else 2]
+    )
+    step.linear(random_field((NY, NX), dtype), factors)
+    assert (step.increment is not None) == (dtype == np.complex64)
 
 
 def run_into(results, index, barrier):
