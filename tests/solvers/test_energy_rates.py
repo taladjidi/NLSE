@@ -500,8 +500,11 @@ def test_a_call_reduces_the_rates_once(backend_name, cls, method, splitting, del
     host_field = np.asarray(solver._backend.to_numpy(field))
     with (
         mock.patch.object(
-            cls, "_energy_rates", autospec=True, side_effect=cls._energy_rates
+            cls, "_real_space_rates", autospec=True, side_effect=cls._real_space_rates
         ) as rates,
+        mock.patch.object(
+            cls, "_kinetic_rate", autospec=True, side_effect=cls._kinetic_rate
+        ) as kinetic,
         warnings.catch_warnings(),
     ):
         # Yoshida in single precision warns that it is not worth it.
@@ -517,4 +520,9 @@ def test_a_call_reduces_the_rates_once(backend_name, cls, method, splitting, del
     assert rates.call_count == 1, (
         f"{cls.__name__} {method}/{splitting} on {backend_name} reduced the "
         f"rates {rates.call_count} times in one call"
+    )
+    # RK4's limits alone read the kinetic rate, which costs a transform.
+    assert kinetic.call_count == (1 if method is Method.RK4 else 0), (
+        f"{cls.__name__} {method}/{splitting} on {backend_name} took the "
+        f"kinetic rate {kinetic.call_count} times in one call"
     )

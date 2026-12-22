@@ -89,7 +89,6 @@ class OpenCLBackend(Backend):
     """
 
     has_linear_step = True
-    normalizes_on_host = True
     supports_unnormalized_ifft = True
     has_fused_split_step = True
     has_fused_rk4_stage = True
@@ -155,10 +154,13 @@ class OpenCLBackend(Backend):
         """Transfer from CPU to OpenCL device.
 
         An array already on the device comes back as it is, as ``cp.asarray``
-        and ``mx.array`` return theirs: a run may be given a device field,
-        which must be contiguous and on this backend's queue.
+        and ``mx.array`` return theirs: a run may be given a device field, on
+        this backend's queue. A Fortran-ordered one comes back as a row-major
+        copy.
         """
         if isinstance(array, cla.Array):
+            if array.flags.f_contiguous and not array.flags.c_contiguous:
+                return cla.to_device(self._queue, np.ascontiguousarray(array.get()))
             return array
         return cla.to_device(self._queue, array)
 
@@ -186,6 +188,10 @@ class OpenCLBackend(Backend):
         for member, source in enumerate(sources):
             out[member] = rows[int(source)]
         return out.reshape(*batch, *grid)
+
+    def scaled_field(self, array: Any, factors: np.ndarray) -> Any:
+        """Return ``factors * array``, every grid scaled in one launch."""
+        return self.kernels.scaled_field(array, factors.ravel())
 
     def take_component(self, A: Any, component: int, grid_rank: int) -> Any:
         """Copy one component of a coupled field into a contiguous array.

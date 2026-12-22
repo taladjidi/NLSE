@@ -72,7 +72,11 @@ NORM_PARAMETERS = {
     },
 }
 NORM_SOLVERS = [NLSE, NLSE_1d, NLSE_3d, CNLSE, CNLSE_1d, GPE, DDGPE]
+RUN_STEPS = 4  # steps of DZ_TEST: a run short enough to repeat
+CUT_STEPS = 4.5  # a run that ends on half a step
+WEAK_AMPLITUDE = 1e-36  # V/m: its factor to the power is past float32's range
 NORM_BATCH = 3  # fields side by side in a batched run
+NORM_POWER2_RATIO = 0.25  # second component's power over the first's
 CACHE_CHANGES = [
     (SAME, WAVENUMBER_CHANGE, PRECISION_COMPLEX),
     (STEP_CHANGE, SAME, PRECISION_COMPLEX),
@@ -183,6 +187,8 @@ def test_normalization_holds_the_power_to_the_field_precision(
     simu = make(cls, backend, n=CACHE_N, **NORM_PARAMETERS.get(cls, {}))
     if dtype == np.complex128 and not simu._backend.supports_double_precision():
         pytest.skip(f"{backend} has no fp64")
+    if isinstance(simu, CNLSE):
+        simu.power2 = NORM_POWER2_RATIO * simu.power  # one target per component
     power = exact_power(simu, normalized_field(simu, batched, dtype))
     target = np.broadcast_to(simu._norm_target(power.ndim), power.shape)
     rtol = float(NORM_EPS * np.finfo(dtype).eps)
@@ -193,27 +199,15 @@ def test_normalization_holds_the_power_to_the_field_precision(
     )
 
 
-@pytest.mark.parametrize("power_type", [float, np.float64])
-def test_a_complex64_field_is_normalized_in_float32_as_written(power_type):
-    """The bits: float32 sums, the factor at the target's precision, one product.
-
-    NEP 50: a Python float target takes the float32 integral's precision, a
-    numpy.float64 one keeps float64. The product is taken in complex128 and
-    rounded to complex64 once.
-    """
-    simu = make(NLSE, "CPU", n=CACHE_N)
-    simu.power = power_type(simu.power)
-    E = random_field(simu.XX.shape, np.complex64)
-    cell = np.float32(simu.delta_X * simu.delta_Y)
-    integral = np.sum((E * E.conj()).real * cell) * np.float32(c * epsilon_0 / 2)
-    factor = np.float64((simu.power / integral) ** 0.5)
-    expected = (factor * E.astype(np.complex128)).astype(np.complex64)
-    A = simu._backend.to_numpy(simu._prepare_output_array(E, True)[0])
-    assert np.array_equal(A, expected), (
-        f"{power_type.__name__} power: the normalized field differs from the "
-        f"written-out expression in {np.count_nonzero(A != expected)} of "
-        f"{A.size} points"
-    )
+def test_a_very_weak_field_is_normalized(backend):
+    """A factor past float32's range still scales the field to its power."""
+    simu = make_solver(backend, n=CACHE_N)
+    gaussian = np.exp(-(simu.XX**2 + simu.YY**2) / WAIST**2)
+    field = (WEAK_AMPLITUDE * gaussian).astype(np.complex64)
+    got = as_numpy(simu, simu._prepare_output_array(field, True)[0])
+    assert np.all(np.isfinite(got))
+    rtol = float(NORM_EPS * np.finfo(np.complex64).eps)
+    assert exact_power(simu, got) == pytest.approx(simu.power, rel=rtol)
 
 
 def test_the_separability_residual_reads_every_slab(monkeypatch):
@@ -252,3 +246,106 @@ def test_a_list_parameter_is_a_type_error(cls, name) -> None:
     field = np.ones(shape, dtype=PRECISION_COMPLEX)
     with pytest.raises(TypeError, match=f"{name} is a list"):
         simu.out_field(field, LIST_TEST_STEP, delta_z=LIST_TEST_STEP, verbose=False)
+
+
+def short_run(simu, field, steps=RUN_STEPS, delta_z=DZ_TEST, **options):
+    """Return the field after ``steps`` steps of ``delta_z``."""
+    return simu.out_field(
+        field, steps * delta_z, delta_z=delta_z, verbose=False, **options
+    )
+
+
+@pytest.mark.parametrize("normalize", [True, False], ids=["normalized", "as-is"])
+def test_a_fortran_ordered_field_runs_as_its_row_major_copy(backend, normalize):
+    """The memory order of the caller's field does not reach the result."""
+    simu = make_solver(backend, n=CACHE_N)
+    field = random_field(simu.XX.shape)
+    expected = short_run(simu, field, normalize=normalize)
+    layouts = [np.asfortranarray(field)]
+    if backend == "CL":
+        import pyopencl.array as cla
+
+        layouts.append(cla.to_device(simu._backend.queue, np.asfortranarray(field)))
+    for given in layouts:
+        got = short_run(simu, given, normalize=normalize)
+        np.testing.assert_array_equal(as_numpy(simu, got), expected)
+
+
+@pytest.mark.parametrize("on_device", [False, True], ids=["numpy", "backend-array"])
+def test_a_normalized_run_leaves_the_callers_field(backend, on_device):
+    """The run scales a copy, whether the field is on the host or on the backend."""
+    simu = make_solver(backend, n=CACHE_N)
+    field = random_field(simu.XX.shape)
+    given = field.copy()
+    if on_device:
+        given = simu._backend.from_numpy(given)
+    short_run(simu, given)
+    np.testing.assert_array_equal(as_numpy(simu, given), field)
+
+
+@pytest.mark.parametrize("steps", [RUN_STEPS, CUT_STEPS], ids=["whole", "cut"])
+def test_runs_at_changing_steps_equal_those_of_fresh_solvers(backend, steps):
+    """What one solver keeps between runs follows the run's own propagator."""
+    kept = make_solver(backend, n=CACHE_N)
+    field = random_field(kept.XX.shape)
+    for delta_z in (DZ_TEST, DZ_TEST, STEP_CHANGE * DZ_TEST, DZ_TEST):
+        got = short_run(kept, field, steps, delta_z)
+        fresh = make_solver(backend, n=CACHE_N)
+        expected = short_run(fresh, field, steps, delta_z)
+        np.testing.assert_array_equal(got, expected, err_msg=f"step {delta_z}")
+
+
+class RefillingNLSE(NLSE):
+    """A subclass that builds every propagator into one array of its own."""
+
+    _buffer = None
+
+    def _build_propagator(self, dtype, delta_z):
+        built = super()._build_propagator(dtype, delta_z)
+        if self._buffer is None:
+            self._buffer = self._backend.copy_field(built)
+        else:
+            self._buffer[:] = built
+        return self._buffer
+
+
+def test_a_refilled_propagator_buffer_is_read_again(backend):
+    """The same array with new values is not the kept propagator."""
+    kept = make(RefillingNLSE, backend, n=CACHE_N, L=L)
+    field = random_field(kept.XX.shape)
+    short_run(kept, field)
+    got = short_run(kept, field, delta_z=STEP_CHANGE * DZ_TEST)
+    fresh = make(RefillingNLSE, backend, n=CACHE_N, L=L)
+    expected = short_run(fresh, field, delta_z=STEP_CHANGE * DZ_TEST)
+    np.testing.assert_array_equal(got, expected)
+
+
+def test_a_result_is_writeable_and_outlives_the_next_run(backend):
+    """The returned array is the caller's: nothing of the solver's writes in it."""
+    simu = make_solver(backend, n=CACHE_N)
+    field = random_field(simu.XX.shape)
+    first = short_run(simu, field)
+    assert first.flags.writeable
+    held = first.copy()
+    short_run(simu, field, delta_z=STEP_CHANGE * DZ_TEST)
+    np.testing.assert_array_equal(first, held)
+
+
+def keep_field(simu, A, z, i, kept):
+    """Keep the field the callback is handed."""
+    kept.append(A)
+
+
+def test_a_field_a_callback_kept_misses_the_callers_writes(backend):
+    """The returned array shares no memory with what a callback holds."""
+    simu = make_solver(backend, n=CACHE_N)
+    if not simu._backend.is_device_backend:
+        pytest.skip("a host run returns the field itself, which is what was kept")
+    kept = []
+    out = short_run(
+        simu, random_field(simu.XX.shape), callback=keep_field, callback_args=(kept,)
+    )
+    before = np.array(simu._backend.to_numpy(kept[-1]))
+    assert np.any(before != 0)
+    out[...] = 0
+    np.testing.assert_array_equal(simu._backend.to_numpy(kept[-1]), before)

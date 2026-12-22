@@ -220,6 +220,13 @@ class CPUBackend(Backend):
         """Allocate a real field array."""
         return np.zeros(shape, dtype=dtype)
 
+    def scaled_field(self, array: np.ndarray, factors: np.ndarray) -> np.ndarray:
+        """Return ``factors * array``, multiplied as real numbers in one pass."""
+        scaled = np.empty(array.shape, array.dtype)
+        real = factors.dtype
+        np.multiply(array.view(real), factors, out=scaled.view(real))
+        return scaled
+
     def broadcast_field(
         self, array: np.ndarray, batch: tuple, grid_rank: int
     ) -> np.ndarray:

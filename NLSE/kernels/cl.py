@@ -1346,6 +1346,30 @@ class OpenCLKernels:
             global_offset=(plane, 0, 0),
         )
 
+    def scaled_field(self, A: cla.Array, factors: np.ndarray) -> cla.Array:
+        """Return each grid of A times its own factor, in one launch.
+
+        Args:
+            A (cla.Array): Row-major field, ``(*lead, *grid)``.
+            factors (np.ndarray): 1D, of A's real width, one factor per grid.
+
+        Returns:
+            cla.Array: The scaled field, a new array of A's shape.
+        """
+        out = cla.empty(self.queue, A.shape, A.dtype)
+        # An empty batch has nothing to launch over.
+        if A.size:
+            sent = cla.to_device(self.queue, np.ascontiguousarray(factors))
+            self._get_kernels(A.dtype)["scaled_field"](
+                self.queue,
+                (A.size // factors.size, factors.size),
+                None,
+                out.data,
+                A.data,
+                sent.data,
+            )
+        return out
+
     def rabi_coupling(
         self, A1: cla.Array, A2: cla.Array, dz: float, omega: float
     ) -> tuple[cla.Array, cla.Array]:

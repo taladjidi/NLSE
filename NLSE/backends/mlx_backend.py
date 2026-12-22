@@ -77,7 +77,6 @@ class MLXBackend(Backend):
     """
 
     has_linear_step = True
-    normalizes_on_host = True
     has_fused_split_step = True
     broadcasts_parameters_natively = True
     takes_nonlocal_segments = True
@@ -135,6 +134,12 @@ class MLXBackend(Backend):
         """Transfer from MLX device to CPU."""
         _evaluate(array)
         return np.array(array)
+
+    def handed_over(self, array: Any) -> np.ndarray:
+        """Return a NumPy view of an array its caller gives up."""
+        _evaluate(array)
+        # Unified memory needs no copy, and the view keeps the buffer alive.
+        return np.asarray(array)
 
     def from_numpy(self, array: np.ndarray) -> Any:
         """Transfer from CPU to MLX device.
