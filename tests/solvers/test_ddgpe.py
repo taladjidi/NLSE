@@ -1,3 +1,4 @@
+import functools
 import itertools
 import sys
 from typing import Any
@@ -8,8 +9,11 @@ from helpers import (
     AVAILABLE_BACKENDS,
     PRECISION_COMPLEX,
     Ahead,
+    CurvedExciton,
+    CurvedOnGrid,
     as_numpy,
     assert_components_in_order,
+    set_curved_rk4,
     whole_propagator,
 )
 from NLSE import CNLSE, DDGPE, Splitting
@@ -149,12 +153,13 @@ NATIVE_DRIVES = {
 NATIVE_DRIVE_CPU_RTOL = 2.5e-5
 
 
-def make_solver(backend="CPU", n=N, **overrides):
+def make_solver(backend="CPU", n=N, cls=DDGPE, **overrides):
     """Return a DDGPE with this module's parameters.
 
     Args:
         backend (str): Backend name.
         n (int): Grid size, square.
+        cls (type): DDGPE or a subclass of it.
         **overrides: Any constructor argument, by keyword.
 
     Returns:
@@ -176,7 +181,7 @@ def make_solver(backend="CPU", n=N, **overrides):
         "backend": backend,
     }
     params.update(overrides)
-    return DDGPE(**params)
+    return cls(**params)
 
 
 def test_take_components(backend) -> None:
@@ -754,6 +759,29 @@ def test_a_batched_omega_runs_each_member_at_its_own(backend) -> None:
         alone = run_uniform("CPU", float(omega), field.copy())
         error = np.linalg.norm(got[member] - alone) / np.linalg.norm(alone)
         assert error <= BATCH_RTOL, f"member {member} is {error:.2e} off its own run"
+
+
+def test_a_batched_detuning_leaves_each_member_s_exciton_flat() -> None:
+    """_flat_exciton gives the exciton's eigenvalue, one per member."""
+    detunings = detuning * MEMBER_OMEGAS.reshape(-1, 1, 1, 1)
+    simu = make_solver(n=UNIFORM_N, detuning=detunings)
+    expected = -1j * (omega_exc - np.ravel(simu.omega_pump))
+    assert expected.size == MEMBER_OMEGAS.size
+    np.testing.assert_array_equal(simu._flat_exciton(), expected)
+
+
+@pytest.mark.parametrize(
+    "make_curved",
+    [
+        functools.partial(make_solver, cls=CurvedExciton),
+        functools.partial(make_solver, cls=CurvedOnGrid),
+        lambda **kwargs: set_curved_rk4(make_solver(**kwargs)),
+    ],
+    ids=["branches", "operator on grid", "instance rk4"],
+)
+def test_a_curved_exciton_is_not_said_to_be_flat(make_curved) -> None:
+    """_flat_exciton reads the curve wherever the operator was changed."""
+    assert make_curved(n=UNIFORM_N)._flat_exciton() is None
 
 
 def noop_callback(simu, A, z, i) -> None:

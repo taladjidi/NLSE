@@ -512,11 +512,24 @@ class Propagator:
                 SEPARABLE_RTOL: ``rest`` is a row on a plane, an ``(x, t)`` plane
                 on a volume. None for one axis, or where any grid has a cross term.
         """
+        split = self._dispersion_splits()
+        if split is None or any(axes is None for axes in split[1]):
+            return None
+        else:
+            return split
+
+    def _dispersion_splits(self) -> tuple | None:
+        """Return ``_dispersion_planes`` grid by grid, those it declines too.
+
+        Returns:
+            tuple or None: ``(lead, planes)``, a plane None where its grid has a
+                cross term. None for one axis.
+        """
         cache_key = (*self._propagator_rk4_cache_key(), "axes")
         return self._dispersion_cached(cache_key, self._split_dispersion)
 
     def _split_dispersion(self) -> tuple | None:
-        """Return what ``_dispersion_planes`` does, computed afresh."""
+        """Return what ``_dispersion_splits`` does, computed afresh."""
         rank = len(self._last_axes)
         if rank < FUSED_TRANSFORM_AXES:
             return None
@@ -530,8 +543,7 @@ class Propagator:
             return (() if len(rates) == 1 else (len(rates),)), planes
         operator = np.ascontiguousarray(self._operator_on_grid(), dtype=np.complex128)
         lead, grid = operator.shape[:-rank], operator.shape[-rank:]
-        planes = tuple(map(self._split_operator, operator.reshape(-1, *grid)))
-        return None if any(axes is None for axes in planes) else (lead, planes)
+        return lead, tuple(map(self._split_operator, operator.reshape(-1, *grid)))
 
     def _dispersion_axes(self) -> tuple | None:
         """Return the one ``(first, rest)`` of ``_dispersion_planes``.

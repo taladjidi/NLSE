@@ -11,7 +11,13 @@ import warnings
 
 import numpy as np
 import pytest
-from helpers import spy_open_segment, stub_tuner
+from helpers import (
+    CurvedExciton,
+    CurvedOnGrid,
+    set_curved_rk4,
+    spy_open_segment,
+    stub_tuner,
+)
 from NLSE import CNLSE, DDGPE, CNLSE_1d, Splitting
 from NLSE.backends import fused_axis, get_backend, list_available_backends
 from NLSE.backends.backend import Coupling, Drive, LinearStep, Method, Segment
@@ -701,22 +707,47 @@ def test_a_shaped_pump_matches_the_fft_path(case, gpu, no_failure, monkeypatch):
     assert relative_l2(passes, fft) < FFT_PATH_RTOL
 
 
-class CurvedExciton(DDGPE):
-    """A DDGPE whose exciton disperses too: its propagator is not flat."""
-
-    def _branches(self):
-        """Return DDGPE's branches, the exciton's curved."""
-        branches = super()._branches()
-        branches[..., 0, :, :] += branches[..., 1, :, :] / 2
-        return branches
+def curved_rk4_solver(backend):
+    """Return DDGPE with a curved _compute_propagator_rk4 set on the instance."""
+    return set_curved_rk4(polariton_solver(backend))
 
 
-@pytest.mark.parametrize("cls", [DDGPE, CurvedExciton])
-def test_only_ddgpe_s_own_branches_are_said_to_be_flat(cls, gpu):
-    """A solver that overrides the branches says nothing of a flat exciton."""
-    simu = polariton_solver(gpu.name, cls=cls)
+# Solvers whose exciton disperses, by what was overridden.
+DISPERSING_EXCITONS = {
+    "branches": functools.partial(polariton_solver, cls=CurvedExciton),
+    "operator on grid": functools.partial(polariton_solver, cls=CurvedOnGrid),
+    "instance rk4": curved_rk4_solver,
+}
+
+
+@pytest.mark.parametrize("case", [None, *DISPERSING_EXCITONS])
+def test_only_a_flat_exciton_is_said_to_be_flat(case, gpu):
+    """A solver whose exciton disperses says nothing of a flat one."""
+    make_solver = DISPERSING_EXCITONS.get(case, polariton_solver)
+    simu = make_solver(gpu.name)
     step = simu._built_step(np.dtype(np.complex64), DZ)
-    assert (simu._linear_step(step, DZ, N).factors is None) == (cls is CurvedExciton)
+    assert (simu._linear_step(step, DZ, N).factors is None) == (case is not None)
+
+
+@pytest.mark.parametrize("case", ["operator on grid", "instance rk4"])
+def test_a_dispersing_exciton_keeps_its_dispersion(case, gpu, monkeypatch):
+    """With the passes allowed, a curved exciton gives the CPU's complex128 field."""
+    make_solver = DISPERSING_EXCITONS[case]
+    taken = []
+    spy = functools.partialmethod(
+        spy_open_segment, serve=type(gpu).open_segment, taken=taken
+    )
+    monkeypatch.setattr(type(gpu), "open_segment", spy)
+    simu = make_solver(gpu.name)
+    field = polariton_field(simu)
+    args = {"delta_z": DZ, "splitting": Splitting.LIE, "verbose": False}
+    args |= {"laser_excitation": None, "callback_args": [pump_and_probe(simu)]}
+    got = gpu.to_numpy(simu.out_field(field, STEPS * DZ, **args))
+    reference = make_solver("CPU").out_field(
+        field.astype(np.complex128), STEPS * DZ, **args
+    )
+    assert relative_l2(got, reference) < FFT_PATH_RTOL
+    assert taken and not any(taken), f"passes taken: {taken}"
 
 
 def pair_solver(backend, axes=2, grid=(N, N), wells=False, **medium):
