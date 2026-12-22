@@ -101,7 +101,7 @@ class TestSharedGridBroadcast:
             for name in re.findall(r"\bint (\w+)", signatures)
             if re.search("offset|start", name) and name[: -len("_start")] not in terms
         ]
-        assert terms == {"alpha", "g", "g11", "g12", "Isat", "Isat1", "Isat2"}
+        assert terms == {"alpha", "alpha2", "g", "g11", "g12", "Isat", "Isat1", "Isat2"}
         assert not offsets, (
             f"kernels take {offsets} as arguments; a launch's offset comes from "
             f"get_global_offset(0), which keeps the index provably contiguous"
