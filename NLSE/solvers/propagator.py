@@ -812,6 +812,60 @@ class Propagator:
         )
         return None if any(plane is None for plane in factors) else factors
 
+    def _axis_increments(self, step: StepPropagator) -> tuple | None:
+        """Return the propagator as a step of one axis, then one of the other, if known.
+
+        ``P = exp(f) exp(g)``, f along the first axis of a plane and g along the
+        second, so ``A += IFFT(p FFT(A))`` along each axis with its increment, p =
+        ``(exp(f) - 1) / NY`` and ``(exp(g) - 1) / NX``, is the step, in either
+        order. Known as ``_plane_factors`` are, and where the field steps by
+        increment.
+
+        Args:
+            step (StepPropagator): The propagator the kernel is handed.
+
+        Returns:
+            tuple or None: ``(along_y, along_x)`` on the device, the planes of
+                ``propagator.reshape(-1, NY, NX)`` end to end in each; None where
+                one is not finite or is past INCREMENT_FACTOR_BOUND.
+        """
+        built = self._built_now(step)
+        split = None if built is None else self._dispersion_planes()
+        if (
+            built is None
+            or split is None
+            or len(self._last_axes) != FUSED_TRANSFORM_AXES
+            or not self._steps_by_increment(built[0])
+        ):
+            return None
+        else:
+            args = (split[1], *built)
+            return self._cached(
+                step.factors, ("axes",), self._increments_by_axis, *args
+            )
+
+    def _increments_by_axis(
+        self, planes: tuple, dtype: np.dtype, delta_z: float
+    ) -> tuple | None:
+        """Return ``_axis_increments``'s, in complex128, then rounded once.
+
+        Args:
+            planes (tuple): ``_dispersion_planes``'s planes.
+            dtype (np.dtype): Complex dtype of the field.
+            delta_z (float): Step the propagator advances by.
+        """
+        # What overflows here is declined below: NaN and inf compare False.
+        with np.errstate(over="ignore", invalid="ignore"):
+            increments = [
+                np.concatenate(
+                    [np.expm1(term * delta_z) / term.size for term in terms]
+                ).astype(dtype)
+                for terms in zip(*planes, strict=True)
+            ]
+            if not all(np.abs(p).max() <= INCREMENT_FACTOR_BOUND for p in increments):
+                return None
+        return tuple(map(self._backend.from_numpy, increments))
+
     @contextlib.contextmanager
     def _trial_state_kept(self) -> Generator[None, None, None]:
         """Keep the run's state from a trial step taken inside the block.
