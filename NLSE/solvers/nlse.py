@@ -26,12 +26,12 @@ from ..backends.backend import (
     require_member,
 )
 from ..kernels import moments
-from ..kernels.chi import PEAK_DTYPE
-from ..kernels.templating import Rk4StageMode
 from ..utils import __BACKEND__
 from .chi_medium import ChiTable
+from .chi_run import ChiRun
 from .parameter import GridAttribute, Parameter
 from .propagator import FUSED_TRANSFORM_AXES, Propagator, StepPropagator
+from .rk4 import RungeKutta4
 from .run import HostStepper, Propagation, StepFactory
 from .step_size import (
     DEFAULT_MIN_STEPS as DEFAULT_MIN_STEPS,
@@ -107,15 +107,6 @@ NONLOCAL_BYPASSED = ("_nonlocal_intensity", "_nonlocal_response")
 # What a medium attribute is outside the medium, where it is not 0: no table,
 # and no saturation, so a grid of it leaves the run's terms numbers there.
 OUTSIDE_MEDIUM = {"chi": None, "I_sat": np.inf, "I_sat2": np.inf}
-
-# Relative difference between the solver's wavelength and a chi table's past
-# which the table is refused (dimensionless): float64 round-off of 2 pi / k.
-CHI_WAVELENGTH_RTOL = 1e-9
-
-# Relative rounding of the run's peak |A|^2, which the chi kernels keep in a
-# float32 (kernels/chi.py PEAK_DTYPE): its machine epsilon, 2^-23.
-CHI_PEAK_RTOL = float(np.finfo(PEAK_DTYPE).eps)
-
 
 # Backends that render to a file rather than a window. Calling show() on one
 # does nothing except warn, and a library should not warn a user for the
@@ -312,7 +303,7 @@ def per_member(value: Any, batch_ndim: int, inner_ndim: int) -> Any:
     return np.reshape(value, batch_shape)
 
 
-class NLSE(Propagator, StepSize):
+class NLSE(Propagator, StepSize, ChiRun, RungeKutta4):
     """A class to solve NLSE."""
 
     # The physical parameters a batch may give per member, by storage slot: the
@@ -1193,85 +1184,6 @@ class NLSE(Propagator, StepSize):
         prefix = "" if self._medium is None else "grid_"
         return getattr(self._backend.kernels, prefix + name)
 
-    def _chi_arguments(self, A: Any) -> tuple:
-        """Return the chi(I) kernel's arguments after the step, the peak last.
-
-        A run builds them at its first step, at the field's batch and width,
-        and keeps them while its fields keep both; a step called outside
-        ``out_field`` builds them each time and reports its peak nowhere.
-
-        Args:
-            A (Any): The field, ``(*batch, *grid)``, on the backend.
-
-        Returns:
-            tuple: ``(table, below, offset, step, peak)``, on the backend.
-
-        Raises:
-            RuntimeError: Without a chi table.
-        """
-        key = (A.shape[: A.ndim - len(self._last_axes)], self._field_dtype(A))
-        chi = self.chi
-        if chi is None:
-            raise RuntimeError("_chi_arguments needs a chi table")
-        elif self._chi_peak is None:
-            return (*self._device_chi_step(chi, A), self._new_chi_peak())
-        elif self._chi_step is None or self._chi_step[0] != key:
-            self._chi_step = (key, self._device_chi_step(chi, A))
-        return (*self._chi_step[1], self._chi_peak)
-
-    def _device_chi_step(self, chi: ChiTable, A: Any) -> tuple:
-        """Return the table's kernel arguments on the backend, at A's batch and width.
-
-        Args:
-            chi (ChiTable): The solver's table.
-            A (Any): The field, ``(*batch, *grid)``, on the backend.
-
-        Returns:
-            tuple: ``(table, below, offset, step)``, as ``kernels.chi_medium``
-                takes them: below flat, one value per table.
-        """
-        arguments = chi.kernel_arguments(self.k / 2, self._norm_constant)
-        return self._device_table(*arguments, A)
-
-    def _device_table(
-        self, table: np.ndarray, below: np.ndarray, offset: float, step: float, A: Any
-    ) -> tuple:
-        """Return a ChiTable's kernel arguments on the backend, at A's batch and width.
-
-        One table reads any batch; a batched one is broadcast to A's, as the
-        run broadcast A to the table's (``_broadcast_to_run_batch``). A real
-        table (``ChiTable.noise_arguments``) goes at A's real width.
-
-        Args:
-            table (np.ndarray): The values at the nodes, ``(*batch, points)``.
-            below (np.ndarray): The line's rise below the first node, ``batch``.
-            offset (float): Node coordinate of ``|A|^2 = 1``.
-            step (float): ln I between nodes.
-            A (Any): The field, ``(*batch, *grid)``, on the backend.
-
-        Returns:
-            tuple: ``(table, below, offset, step)``, below flat, one value per
-                table, as ``kernels.chi_medium`` and ``chi_noise_scales`` take them.
-        """
-        if below.size == 1:
-            table = table.reshape(-1)
-        else:
-            # A's batch, with the length-1 axes the table adds, which hold
-            # no member of their own (_broadcast_to_run_batch).
-            field = tuple(A.shape[: A.ndim - len(self._last_axes)])
-            batch = np.broadcast_shapes(below.shape, field)
-            table = np.broadcast_to(table, (*batch, table.shape[-1]))
-            below = np.broadcast_to(below, batch)
-        field = np.dtype(self._field_dtype(A))
-        width = field if np.iscomplexobj(table) else np.finfo(field).dtype
-        upload = self._backend.from_numpy
-        return (
-            upload(np.ascontiguousarray(table, dtype=width)),
-            upload(np.ascontiguousarray(below.reshape(-1), dtype=width)),
-            offset,
-            step,
-        )
-
     def _broadcast_to_run_batch(self, E_in: Any) -> Any:
         """Return E_in broadcast up to the batch its parameters hold, where it is.
 
@@ -1376,26 +1288,6 @@ class NLSE(Propagator, StepSize):
         else:
             return lead
 
-    def _new_chi_peak(self) -> Any:
-        """Return a zero peak ``|A|^2`` on the backend, as the chi kernels raise it."""
-        return self._backend.from_numpy(np.zeros(1, dtype=PEAK_DTYPE))
-
-    def _start_chi_run(self, method: Method) -> None:
-        """Refuse a chi(I) run this solver cannot take, and zero the run's peak.
-
-        Args:
-            method (Method): Integration method of the run.
-        """
-        chi = self.chi
-        if chi is None:
-            self._chi_peak = None
-        else:
-            self._check_chi_solver()
-            self._check_chi_method(method)
-            self._check_chi_is_the_medium()
-            self._check_chi_wavelength(chi.wavelength)
-            self._chi_peak = self._new_chi_peak()
-
     def _check_chi_solver(self) -> None:
         """Refuse a solver that does not take a chi medium, a table or a map.
 
@@ -1416,72 +1308,6 @@ class NLSE(Propagator, StepSize):
             raise ValueError(
                 "a chi medium is continuous-wave: NLSE_3d's time axis "
                 "would read it as an instantaneous response, which it is not"
-            )
-
-    @staticmethod
-    def _check_chi_method(method: Method) -> None:
-        """Refuse RK4 for a chi table, which only the split step reads.
-
-        Args:
-            method (Method): Integration method of the run.
-
-        Raises:
-            NotImplementedError: For RK4.
-        """
-        if method is Method.RK4:
-            raise NotImplementedError("a chi(I) medium is stepped by split-step only")
-
-    def _check_chi_is_the_medium(self) -> None:
-        """Refuse n2, alpha, Isat or nl_length besides a chi medium.
-
-        Raises:
-            ValueError: If any of them describes a medium too.
-        """
-        if (
-            np.any(np.asarray(self.n2) != 0)
-            or np.any(np.asarray(self.alpha) != 0)
-            or np.any(np.isfinite(self.I_sat))
-            or self.nl_length != 0
-        ):
-            raise ValueError(
-                "chi is the whole medium: set n2=0, alpha=0, Isat=inf and nl_length=0"
-            )
-
-    def _check_chi_wavelength(self, chi_wavelength: float | None) -> None:
-        """Refuse a chi computed at another wavelength than the solver's.
-
-        Args:
-            chi_wavelength (float or None): Wavelength in m the table or the
-                medium was computed at; None skips the check.
-
-        Raises:
-            ValueError: If it is off the solver's.
-        """
-        wavelength = 2 * np.pi / self.k
-        if chi_wavelength is not None and not math.isclose(
-            chi_wavelength, wavelength, rel_tol=CHI_WAVELENGTH_RTOL
-        ):
-            raise ValueError(
-                f"chi is for {chi_wavelength:.9e} m, the solver for "
-                f"{wavelength:.9e} m: pass wvl= the table's or medium's wavelength"
-            )
-
-    def _report_chi_peak(self) -> None:
-        """Set ``chi_max_intensity`` from the run's peak, and warn past the table."""
-        chi, peak = self.chi, self._chi_peak
-        if chi is None or peak is None:
-            self.chi_max_intensity = None
-            return
-        self.chi_max_intensity = (
-            float(self._backend.to_numpy(peak)[0]) * self._norm_constant
-        )
-        # The peak is a float32: a field at the last node may read it a rounding up.
-        if self.chi_max_intensity > chi.intensity_max * (1 + CHI_PEAK_RTOL):
-            warnings.warn(
-                f"the run reached {self.chi_max_intensity:.3e} W/m^2, past the "
-                f"chi table's last node at {chi.intensity_max:.3e}: chi was held "
-                "there. Extend the table.",
-                stacklevel=3,
             )
 
     def _linear_then_nonlinear(self, A, A_sq, V_scaled, propagator, plans, dz):
@@ -1668,210 +1494,6 @@ class NLSE(Propagator, StepSize):
             A = self._split_step(
                 A, A_sq, V, linear, plans, weight * delta_z, Splitting.STRANG
             )
-        return A
-
-    def split_step_RK4(
-        self,
-        A: np.ndarray,
-        V: np.ndarray | None,
-        propagator: np.ndarray,
-        plans: list,
-        delta_z: float,
-    ) -> np.ndarray:
-        """Propagate one step using classic 4th-order Runge-Kutta.
-
-        Uses pre-allocated scratch buffers (k, A_tmp, acc) to avoid
-        per-step memory allocations.
-
-        Args:
-            A (np.ndarray): Field to propagate.
-            V (np.ndarray): Potential field (can be None).
-            propagator (np.ndarray): Propagator matrix.
-            plans (list): List of FFT plan objects from backend.
-            delta_z (float):
-                Step to take. Must match the propagator, which was built from it.
-
-        Returns:
-            np.ndarray: The propagated field.
-        """
-        kernels = self._backend.kernels
-
-        # Whole-stage fused path: the slope never reaches memory.
-        if self._fuses_rk4_stage():
-            return self._split_step_RK4_fused(A, V, propagator, plans, delta_z)
-
-        # Whole-step fused fast path (MLX), single component only: a field with
-        # nothing but its spatial axes, so no component axis and no batch: not
-        # A.ndim == 2, which CNLSE_1d's (2, NX) field also has.
-        if (
-            self._backend.has_fused_rk4_step
-            and self._can_fuse()
-            and A.ndim == len(self._last_axes)
-        ):
-            return kernels.split_step_rk4_fused(
-                A,
-                self._fused_propagator(propagator)[0],
-                self._scaled_potential(V, A),
-                delta_z,
-                *self._nl_constants(),
-                plans[0],
-            )
-
-        if not self._rk4_buffers_ready():
-            self._allocate_rk4_buffers(A)
-        k = self._rk4_k
-        A_tmp = self._rk4_A_tmp
-        acc = self._rk4_acc
-        h = delta_z
-
-        has_fused = self._backend.has_fused_rk4_stage_update
-
-        # Stage 1: k1 = f(A)
-        k = self._RK4_rhs(A, k, V, propagator, plans)
-        if has_fused:
-            acc, A_tmp = kernels.rk4_set_and_axpy(acc, A_tmp, A, k, h / 2)
-        else:
-            acc = kernels.rk4_axpy(acc, k, 0.0, k)  # acc = k (copy via axpy)
-            A_tmp = kernels.rk4_axpy(A_tmp, A, h / 2, k)  # A_tmp = A + h/2*k1
-
-        # Stage 2: k2 = f(A + h/2*k1)
-        k = self._RK4_rhs(A_tmp, k, V, propagator, plans)
-        if has_fused:
-            acc, A_tmp = kernels.rk4_acc_and_axpy(acc, A_tmp, A, k, 2.0, h / 2)
-        else:
-            acc = kernels.rk4_accumulate(acc, 2.0, k)  # acc = k1 + 2*k2
-            A_tmp = kernels.rk4_axpy(A_tmp, A, h / 2, k)  # A_tmp = A + h/2*k2
-
-        # Stage 3: k3 = f(A + h/2*k2)
-        k = self._RK4_rhs(A_tmp, k, V, propagator, plans)
-        if has_fused:
-            acc, A_tmp = kernels.rk4_acc_and_axpy(acc, A_tmp, A, k, 2.0, h)
-        else:
-            acc = kernels.rk4_accumulate(acc, 2.0, k)  # acc = k1 + 2*k2 + 2*k3
-            A_tmp = kernels.rk4_axpy(A_tmp, A, h, k)  # A_tmp = A + h*k3
-
-        # Stage 4: k4 = f(A + h*k3)
-        k = self._RK4_rhs(A_tmp, k, V, propagator, plans)
-        if self._backend.has_fused_rk4_final_update:
-            # A += h/6 * (acc + k4), without writing acc only to read it back
-            A = kernels.rk4_final_update(A, acc, k, h / 6)
-        else:
-            acc = kernels.rk4_accumulate(acc, 1.0, k)  # acc = k1+2*k2+2*k3+k4
-            # Final update: A += h/6 * acc
-            A = kernels.rk4_accumulate(A, h / 6, acc)
-
-        self._rk4_k = k
-        self._rk4_A_tmp = A_tmp
-        self._rk4_acc = acc
-        return A
-
-    def _fuses_rk4_stage(self) -> bool:
-        """Whether an RK4 step of this run takes the fused stage.
-
-        Returns:
-            bool: True if the backend has the fused stage and the run can use it.
-        """
-        return self._backend.has_fused_rk4_stage and self._can_fuse()
-
-    def _can_fuse(self) -> bool:
-        """Whether the fused kernels can serve this run: a local one.
-
-        Those are the whole RK4 stage and, for a coupled solver, the coupled
-        split step and RK4 slope. They compute the intensity in registers,
-        which a non-local run cannot, as it convolves it first. A batch, of
-        fields, constants or a medium on the grid (``_nl_kernel``), is
-        launched once per member where one launch cannot serve it.
-
-        Returns:
-            bool: True if the fused path applies.
-        """
-        return self.nl_length == 0
-
-    def _RK4_fused_stage(
-        self,
-        A_in: np.ndarray,
-        V: np.ndarray | None,
-        propagator: np.ndarray,
-        plans: list,
-        out: np.ndarray,
-        A: np.ndarray,
-        w: float,
-        fraction: float,
-        mode: Rk4StageMode,
-    ) -> np.ndarray:
-        """Run one whole RK4 stage through the backend's fused kernel.
-
-        The one thing the coupled solver has to say differently, so that
-        ``_split_step_RK4_fused`` states the scheme once.
-
-        Args:
-            A_in (np.ndarray): Field this stage evaluates the slope at.
-            V (np.ndarray or None): Potential field.
-            propagator (np.ndarray): Propagator matrix.
-            plans (list): FFT plan objects from the backend.
-            out (np.ndarray): Where this stage's result goes.
-            A (np.ndarray): The field the step started from.
-            w (float): Weight of this stage's slope in the accumulator.
-            fraction (float):
-                Fraction of the step that advances the stage's argument or the
-                output.
-            mode (Rk4StageMode): Whether to set the accumulator, add to it or spend it.
-
-        Returns:
-            np.ndarray: The array this stage wrote.
-        """
-        prop, unnorm = self._fused_propagator(propagator)
-        return self._nl_kernel("rk4_stage_fused")(
-            A_in,
-            self._rk4_k,
-            self._scaled_potential(V, A_in),
-            prop,
-            plans[0],
-            self._rk4_acc,
-            out,
-            A,
-            *self._nl_constants(),
-            w,
-            fraction,
-            mode,
-            unnorm_ifft=unnorm,
-        )
-
-    def _split_step_RK4_fused(
-        self,
-        A: np.ndarray,
-        V: np.ndarray | None,
-        propagator: np.ndarray,
-        plans: list,
-        delta_z: float,
-    ) -> np.ndarray:
-        """Take one RK4 step with each stage fused into a single kernel.
-
-        The same scheme as ``split_step_RK4``: four slopes, the first three
-        accumulated with weights 1, 2, 2 and the argument advanced by h/2,
-        h/2, h, then the field advanced by h/6 times the total. What differs
-        is that no slope is written to memory.
-
-        Args:
-            A (np.ndarray): Field to propagate, modified in place by the last stage.
-            V (np.ndarray or None): Potential field.
-            propagator (np.ndarray): Propagator matrix.
-            plans (list): FFT plan objects from the backend.
-            delta_z (float): Step to take.
-
-        Returns:
-            np.ndarray: The propagated field.
-        """
-        if not self._rk4_buffers_ready():
-            self._allocate_rk4_buffers(A)
-        A_tmp = self._rk4_A_tmp
-        h = delta_z
-        stage = self._RK4_fused_stage
-        #        argument  out     w  fraction  mode
-        stage(A, V, propagator, plans, A_tmp, A, 1.0, h / 2, Rk4StageMode.SET)
-        stage(A_tmp, V, propagator, plans, A_tmp, A, 2.0, h / 2, Rk4StageMode.ADD)
-        stage(A_tmp, V, propagator, plans, A_tmp, A, 2.0, h, Rk4StageMode.ADD)
-        stage(A_tmp, V, propagator, plans, A, A, 1.0, h / 6, Rk4StageMode.SPEND)
         return A
 
     def plot_field(self, A_plot: np.ndarray, z: float) -> None:
@@ -2263,65 +1885,6 @@ class NLSE(Propagator, StepSize):
             list: List of FFT plan objects from the backend.
         """
         return self._backend.build_fft(A.shape, self._last_axes, A.dtype, array=A)
-
-    def _allocate_rk4_buffers(self, A: np.ndarray) -> None:
-        """Pre-allocate scratch buffers for the RK4 stepper.
-
-        The buffers take the field's own precision. Allocated in complex64, a
-        double-precision run would write the field into a stage buffer half
-        its width, and the transform -- planned from the field -- would meet
-        an array of the wrong dtype, which cuFFT answers with NaN rather than
-        an error. The intensity buffer takes the matching real width, for the
-        same reason.
-
-        Args:
-            A (np.ndarray): The field the run propagates.
-        """
-        dtype = self._field_dtype(A)
-        self._rk4_k = self._backend.allocate_field(A.shape, dtype)
-        self._rk4_A_tmp = self._backend.allocate_field(A.shape, dtype)
-        self._rk4_acc = self._backend.allocate_field(A.shape, dtype)
-        if self._needs_rk4_intensity():
-            self._rk4_A_sq = self._backend.allocate_real_field(
-                A.shape, self._real_dtype(dtype)
-            )
-
-    def _drop_rk4_buffers(self) -> None:
-        """Drop the RK4 scratch buffers: a step missing _rk4_k allocates them all."""
-        for name in ("_rk4_k", "_rk4_A_tmp", "_rk4_acc", "_rk4_A_sq"):
-            vars(self).pop(name, None)
-
-    def _needs_rk4_intensity(self) -> bool:
-        """Whether the RK4 slope needs an intensity buffer of its own.
-
-        A non-local run convolves the intensity into it; a local one computes
-        the intensity in the slope kernel and has no use for a grid-sized
-        buffer. A run's medium is the one it set up, ``_medium``, not the
-        parameters a callback may have set since. A medium on the grid needs
-        the buffer only off the fused stage, which computes the intensity in
-        registers.
-
-        Returns:
-            bool: True for a non-local run, or a medium on the grid off the
-                fused stage.
-        """
-        return bool(
-            self.nl_length > 0
-            or (self._medium is not None and not self._fuses_rk4_stage())
-        )
-
-    def _rk4_buffers_ready(self) -> bool:
-        """Whether the RK4 scratch buffers this run needs are allocated.
-
-        ``nl_length`` can be set after a local run, which left no intensity
-        buffer, so the stage buffers alone do not answer it.
-
-        Returns:
-            bool: True if a step can use them as they are.
-        """
-        return hasattr(self, "_rk4_k") and (
-            hasattr(self, "_rk4_A_sq") or not self._needs_rk4_intensity()
-        )
 
     def _step_constants(self) -> dict[str, Any]:
         """Return the per-step constants, from the physical parameters.
@@ -2952,50 +2515,6 @@ class NLSE(Propagator, StepSize):
         A_sq[:] = intensity.real
         return A_sq
 
-    def _RK4_rhs(
-        self,
-        A_in: np.ndarray,
-        k: np.ndarray,
-        V: np.ndarray | None,
-        propagator: np.ndarray,
-        plans: list,
-    ) -> np.ndarray:
-        """Compute the RHS of NLSE into pre-allocated buffer k.
-
-        Args:
-            A_in (np.ndarray): Input field (not modified).
-            k (np.ndarray):
-                Output buffer for RHS result (modified in-place for non-MLX).
-            V (np.ndarray): Potential field (can be None).
-            propagator (np.ndarray): Propagator matrix.
-            plans (list): List of FFT plan objects from backend.
-        """
-        kernels = self._backend.kernels
-        alpha_half, g, Isat_conv = self._nl_constants()
-        V_scaled = self._scaled_potential(V, A_in)
-
-        k[:] = A_in
-        k = self._apply_dispersion(k, propagator, plans)
-
-        if self._needs_rk4_intensity():
-            A_sq = self._intensity(A_in, self._rk4_A_sq)
-            if V_scaled is None:
-                k = self._nl_kernel("rk4_nl_rhs")(
-                    k, A_in, A_sq, alpha_half, g, Isat_conv
-                )
-            else:
-                k = self._nl_kernel("rk4_nl_rhs_v")(
-                    k, A_in, A_sq, V_scaled, alpha_half, g, Isat_conv
-                )
-        else:
-            if V_scaled is None:
-                k = kernels.square_mod_rk4_nl_rhs(k, A_in, alpha_half, g, Isat_conv)
-            else:
-                k = kernels.square_mod_rk4_nl_rhs_v(
-                    k, A_in, V_scaled, alpha_half, g, Isat_conv
-                )
-        return k
-
     def _take_partial_step(self, step_factory, remainder, method, dtype):
         """Cover the distance left over after the whole steps.
 
@@ -3222,22 +2741,6 @@ class NLSE(Propagator, StepSize):
             Drive or None: The segment's additive drive, None for none.
         """
         return None
-
-    def _rk4_linear_steps(self, delta_z: float) -> tuple:
-        """Return an RK4 step's linear operator, as ``Segment.linear`` gives it.
-
-        The dispersion operator RK4 adds, not a propagator it multiplies by: no
-        factors, which hold for an exponential alone, but its term per axis for the
-        increments.
-
-        Args:
-            delta_z (float): The step.
-
-        Returns:
-            tuple of LinearStep: One, the propagator ``split_step_RK4`` reads.
-        """
-        terms = partial(self._axis_operator, self._linear)
-        return (LinearStep(delta_z, self._linear, self._linear.unnorm, None, terms),)
 
     def _linear_steps(self, splitting: Splitting, delta_z: float, A: Any) -> tuple:
         """Return the linear sub-steps of one step, as ``Segment.linear`` gives them.
