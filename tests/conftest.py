@@ -1,9 +1,14 @@
 """Shared test configuration and fixtures."""
 
+import contextlib
 import os
 
 import pytest
 from helpers import AVAILABLE_BACKENDS
+from NLSE.backends import cpu_wisdom
+
+# Name of each test's cache directory, kept out of its tmp_path.
+CACHE_NAME = "nlse_cache"
 
 # Dropped before any test module is imported, since several build their
 # parameters from get_backend: an exported NLSE_BACKEND would run every
@@ -11,10 +16,33 @@ from helpers import AVAILABLE_BACKENDS
 os.environ.pop("NLSE_BACKEND", None)
 
 
+@pytest.fixture(scope="session")
+def wisdom_directory(tmp_path_factory):
+    """Return the directory the session's tests keep FFTW wisdom in."""
+    return tmp_path_factory.mktemp("fftw_wisdom")
+
+
 @pytest.fixture(autouse=True)
-def private_cache(tmp_path, monkeypatch):
-    """Give every test a cache directory of its own, empty at the start."""
-    monkeypatch.setenv("NLSE_CACHE_DIR", str(tmp_path / "nlse_cache"))
+def private_cache(tmp_path_factory, wisdom_directory, monkeypatch):
+    """Give every test a cache directory of its own, holding the session's FFTW wisdom.
+
+    Its tuning caches are empty at the start. A test that counts or corrupts
+    the plans measured takes ``own_wisdom`` too.
+    """
+    cache = tmp_path_factory.mktemp(CACHE_NAME)
+    # Windows may refuse a link: the test then measures its own plans.
+    with contextlib.suppress(OSError):
+        (cache / cpu_wisdom.WISDOM_DIR).symlink_to(
+            wisdom_directory, target_is_directory=True
+        )
+    monkeypatch.setenv("NLSE_CACHE_DIR", str(cache))
+    return cache
+
+
+@pytest.fixture
+def own_wisdom(private_cache):
+    """Take the session's FFTW wisdom away: the test starts from none."""
+    (private_cache / cpu_wisdom.WISDOM_DIR).unlink(missing_ok=True)
 
 
 @pytest.fixture(autouse=True)

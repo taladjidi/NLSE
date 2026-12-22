@@ -174,6 +174,7 @@ def test_no_axes_return_the_array_as_scipy_did(dtype):
         assert np.array_equal(got, A)
 
 
+@pytest.mark.usefixtures("own_wisdom")
 def test_a_truncated_wisdom_file_is_measured_again(monkeypatch):
     """Half a file, as a full disk leaves it: planned anew and rewritten whole."""
     fresh_forward(np.complex64)
@@ -253,6 +254,7 @@ def refuse_measuring(*arguments):
     raise AssertionError("measured a transform the wisdom file holds")
 
 
+@pytest.mark.usefixtures("own_wisdom")
 @pytest.mark.parametrize("dtype", DTYPES)
 def test_a_plan_is_taken_from_the_wisdom_file_to_the_same_bits(dtype, monkeypatch):
     """Planned once, then from the file, as a second process would."""
@@ -265,6 +267,7 @@ def test_a_plan_is_taken_from_the_wisdom_file_to_the_same_bits(dtype, monkeypatc
     assert np.array_equal(first(A.copy()), second(A.copy()))
 
 
+@pytest.mark.usefixtures("own_wisdom")
 def test_forced_tuning_measures_again(monkeypatch):
     fresh_forward(np.complex64)
     calls = []
@@ -276,6 +279,7 @@ def test_forced_tuning_measures_again(monkeypatch):
     assert len(calls) == 1
 
 
+@pytest.mark.usefixtures("own_wisdom")
 def test_a_large_planning_is_announced(monkeypatch, capsys):
     """Catches seconds of planning without a word, NLSE_QUIET unset whatever the caller's."""
     monkeypatch.delenv("NLSE_QUIET", raising=False)
