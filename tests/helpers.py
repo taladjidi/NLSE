@@ -19,6 +19,7 @@ from NLSE import (
     Splitting,
 )
 from NLSE.backends import get_backend, list_available_backends, pass_tuning
+from NLSE.kernels import fused_axis as fa
 from NLSE.kernels.fused_axis import MediumTerms, PassShape
 from NLSE.solvers.parameter import GridAttribute
 from scipy.constants import atomic_mass, c, epsilon_0
@@ -33,6 +34,7 @@ AVAILABLE_BACKENDS = list_available_backends()
 # plane, M3 Max), 3e-12 in tests/solvers/test_callbacks.py; 0 on CPU, CL and the
 # radial line's Hankel program. About three times the most.
 METAL_LAUNCH_ATOL = 4e-9
+LINE_STEPS = fa.FusedAxisPasses.line_steps  # before any test notes its launches
 # Of the cavity's dispersion, given to the exciton by the curved DDGPEs, unitless.
 EXCITON_SHARE = 0.5
 
@@ -92,6 +94,22 @@ def noted_kernel(passes, name, *, kernel, builds, **defines):
     if "HAS_LOSS_" in defines:
         builds.add((defines["HAS_LOSS_"], defines["HAS_SAT_"]))
     return kernel(passes, name, **defines)
+
+
+def noted_line_steps(passes, src, dst, run, medium, steps, *, launched, **ends):
+    """Launch as line_steps does, noting the launch's steps."""
+    launched.append(steps)
+    LINE_STEPS(passes, src, dst, run, medium, steps, **ends)
+
+
+def note_launches(monkeypatch, **limits):
+    """Return the list each launch of lines adds its steps to, under these limits."""
+    launched = []
+    for name, value in limits.items():
+        monkeypatch.setattr(fa, name, value)
+    spy = functools.partialmethod(noted_line_steps, launched=launched)
+    monkeypatch.setattr(fa.FusedAxisPasses, "line_steps", spy)
+    return launched
 
 
 def full_terms(alpha, Isat):
