@@ -711,7 +711,7 @@ Against ed35283 the step takes 1.21 and 1.19 of what it took on CUPY (1024²,
 and 1.51, more than that read explains (56 against 48 B a point; 1.10 to 1.27
 on the M3 Max). The whole-run slopes of [Against upstream](#against-upstream)
 read 3.96 and 15.9 ms the same day, 1.23 and 1.26 of ed35283's rows; the
-other 1.15 to 1.20 is open (below).
+other 1.15 to 1.20 was not explained, and that step no longer runs there.
 
 Run once on 2026-12-08 at 3f8a5db8: `roofline.py` at 1024², 2048² and 4096²,
 one run, so no median and no range
@@ -748,6 +748,15 @@ on the CPU; against the rows of 2026-12-04 above, 1.00 and 0.94 on CUPY, 0.99
 and 0.96 on CL and 0.88 and 0.84 on the CPU (1024², 2048²). Strang is within
 2% of Lie on every row but the CPU at 4096², 1.10 of it. Whether the 4096²
 rows hold over five runs is not measured.
+
+Run again on 2026-12-22 at 0e7458f6, a discarded run then three, load average 1 to 4:
+the table is in [Performance](performance.md#nvidia-geforce-rtx-3050-amd-ryzen-3-4100).
+Against the rows of 2026-12-08 a Lie step takes 0.61, 0.62 and 0.67 of the time on
+CUPY (1024², 2048², 4096²), 0.23, 0.20 and 0.20 on CL and 0.43, 0.52 and 0.54 on the
+CPU: the passes of one axis each on the GPU, the mixed domain on the CPU. At 4096²
+the split step's rows hold within 2% on CL and the CPU, RK4's within 4 and 6%.
+CUPY's do not: one Lie run of the three read 12.1 ms where the others read 3.3 and
+3.7, and one RK4 run 53.1 where the others read 39.7 and 41.0. Why is not known.
 
 ## Against upstream
 
@@ -1659,7 +1668,36 @@ first.
   0.010 to 0.015 ms. On the RTX 3050 creation was no faster (0.25 against 0.21 ms
   for 8 KB, 68 to 70 against 23 for 128 MB), so `to_device` stays there.
 
-@@ADAPT@@
+**Result.** `adapt_delta_z` called every step at 1024², `complex64`, on the
+M3 Max, ms a step, median of three runs, the two versions one after the other:
+
+| solver | backend | 6.0.1 | now | gain |
+|---|---|---|---|---|
+| `NLSE` | MLX | 0.886 | 0.693 | 1.28x |
+| `NLSE` | OpenCL | 1.475 | 0.763 | 1.93x |
+| `NLSE` | CPU | 1.158 | 1.041 | 1.11x |
+| `CNLSE` | MLX | 7.346 | 1.412 | 5.20x |
+| `CNLSE` | OpenCL | 9.751 | 1.822 | 5.35x |
+| `CNLSE` | CPU | 7.730 | 2.708 | 2.85x |
+
+The same case on the RTX 3050 and its Ryzen 3 4100, median of two rounds of three.
+The two versions do not take the same steps: with the split step's limit in closed
+form (next section) a step covers 4.6 of the steps asked for on `NLSE` and 5.7 on
+`CNLSE`, 2.5 before. Hence the last column, the time over the same distance:
+
+| solver | backend | 6.0.1, ms a step | now | gain a step | gain a distance |
+|---|---|---|---|---|---|
+| `NLSE` | CUPY | 0.732 | 0.918 | 0.80x | 1.49x |
+| `NLSE` | OpenCL | 1.141 | 1.117 | 1.02x | 1.88x |
+| `NLSE` | CPU | 5.530 | 4.026 | 1.37x | 2.59x |
+| `CNLSE` | CUPY | 31.85 | 2.232 | 14.3x | 32.7x |
+| `CNLSE` | OpenCL | 30.62 | 3.509 | 8.73x | 20.1x |
+| `CNLSE` | CPU | 41.91 | 12.40 | 3.38x | 7.78x |
+
+On the M3 Max the gains over a distance are 2.4, 3.6 and 2.4 times for `NLSE` (MLX,
+OpenCL, CPU) and 12, 12 and 6.6 for `CNLSE`. A step of `NLSE` on CUPY takes longer
+than before: part of it is the grid's increment factors, about 0.09 ms, built for
+every step size and read by no pass of one axis.
 
 ### The split step's limit in closed form (2026-12-22)
 
@@ -4576,7 +4614,27 @@ At 0.5 s a Lie step is within 7 % of the 1 s one at 4096² and Ctrl-C still answ
 in half a second; RK4 at 4096² takes one step a call up to 0.5 s. The GPU
 backends keep 0.1 s, since a longer launch holds the display.
 
-@@TABLE1@@
+`out_field` on the Ryzen 3 4100, `complex64`, loss and saturation in the medium, each
+tree on its own tuning, ms a step (time of 2n steps less that of n, median of 5
+interleaved rounds, minimum and maximum in brackets). The rows marked † ran in calls
+of 0.1 s, the others in calls of 0.5 s:
+
+| run | grid | 6.0.1 | mixed domain | times faster |
+|---|---|---|---|---|
+| Lie | 1024² | 4.20 [4.19, 4.27] | 1.85 [1.83, 1.94] | 2.28 |
+| Lie | 2048² | 21.3 [20.7, 21.4] | 9.50 [8.45, 9.54] | 2.24 |
+| Lie | 4096² | 70.4 [66.5, 85.0] | 43.3 [43.0, 51.8] † | 1.63 |
+| Strang | 1024² | 4.25 [4.17, 4.27] | 1.83 [1.83, 1.85] | 2.32 |
+| Strang | 2048² | 21.3 [21.0, 21.7] | 9.36 [8.41, 9.50] | 2.28 |
+| Yoshida | 1024² | 15.3 [15.0, 15.5] | 6.80 [6.77, 6.87] | 2.24 |
+| Lie, a potential | 1024² | 4.21 [4.20, 4.27] | 1.91 [1.91, 1.93] | 2.20 |
+| Lie, a callback every step | 1024² | 4.25 [4.20, 6.02] | 3.42 [2.88, 3.51] | 1.24 |
+| Lie, a callback every step | 2048² | 20.9 [16.4, 21.1] | 13.1 [11.8, 13.3] | 1.59 |
+| Lie, a callback every step | 4096² | 71.1 [70.1, 83.8] | 48.4 [48.2, 52.1] † | 1.47 |
+| Lie, a callback every other step | 1024² | 4.22 [4.20, 6.10] | 3.02 [2.46, 3.12] | 1.40 |
+| Lie, a callback every other step | 2048² | 20.9 [16.5, 21.0] | 12.2 [11.1, 12.3] | 1.71 |
+| Lie, a callback every other step | 4096² | 70.5 [65.5, 84.8] | 43.4 [43.3, 45.4] † | 1.62 |
+| Strang, a batch of 2 powers | 1024² | 9.27 [9.19, 9.35] | 3.59 [3.55, 3.66] † | 2.58 |
 
 What was tried and dropped, ms a step on the Ryzen at 4 threads, complex64:
 
@@ -4594,9 +4652,12 @@ against 25 ms, one thread, 2048²: the rows' starts share cache sets); updating 
 itself in the mixed domain at complex64 instead of adding increments, whose
 rounding is what "The complex64 linear step adds its change" removed.
 
-What this leaves: @@SHARE@@ There are no AVX-512 kernels in the library, so none
-here; neither machine has the instructions. From 16384 rows on, an eighth of a
-column leaves a 512 KB L2 again: a second outer level would be the way.
+What this leaves: at the Ryzen's 31 GB/s
+(`docs/performance.md`), moving 32 bytes a point takes 1.08, 4.33 and 17.3 ms at
+1024², 2048² and 4096²: 59, 46 and 40 % of the Lie step above. There are no
+AVX-512 kernels in the library, so none here; neither machine has the
+instructions. From 16384 rows on, an eighth of a column leaves a 512 KB L2 again:
+a second outer level would be the way.
 
 ### RK4 in the mixed domain on the CPU (2026-12-22)
 
@@ -4617,7 +4678,15 @@ plan, allocated by the first RK4 run. A batch's members run one after the other.
 Non-local, chi(I) and coupled runs, parameters that vary over the grid, and other
 lengths keep the slopes through FFTW.
 
-@@TABLE2@@
+`out_field` on the Ryzen 3 4100, as the split step's table:
+
+| run | grid | 6.0.1 | mixed domain | times faster |
+|---|---|---|---|---|
+| RK4 | 1024² | 39.7 [38.1, 40.6] | 11.2 [11.2, 11.3] | 3.54 |
+| RK4 | 2048² | 193 [171, 196] | 49.2 [46.5, 57.1] | 3.93 |
+| RK4 | 4096² | 814 [805, 841] | 270 [270, 273] † | 3.01 |
+| RK4, a callback every step | 1024² | 42.0 [38.1, 47.0] | 15.3 [13.0, 15.8] | 2.74 |
+| RK4, a batch of 2 powers | 1024² | 86.5 [77.2, 101] | 23.3 [23.2, 23.5] † | 3.71 |
 
 **The slope takes one vector at a time** (2026-12-22). The nonlinear step's
 kernels take two vectors together; the slope, written the same way, lost to 6.0.1's
@@ -8109,15 +8178,3 @@ out-of-place linear step.
 was rejected against loops that could not vectorize at all (see above). Now
 that the lossless ones do, the question is live again, and `backends/cpu.py`
 allocates with plain `np.zeros` since pyFFTW's aligned allocator went away.
-
-**The 4096² rows of the RTX 3050's roofline, and its CPU rows.** Both are
-waiting for the box to have free memory (see the re-run of 2026-12-04 under
-[What the machine allows](#what-the-machine-allows)): the 4096² step medians
-scatter by a factor of six, and the CPU step reads 1.15 to 1.20 above the
-whole-run slope of the same day at 1024² and 2048². Memory pressure is one
-candidate for the second; the blocked step's tuning is another (between two
-fresh caches the box picked 16x8 or 64x4 at complex64 2048²). One run on
-2026-12-08 at 3f8a5db (under [The NVIDIA box](#the-nvidia-box)) read the 4096²
-rows at 5.492 (CUPY), 19.314 (CL) and 66.830 ms (CPU), and the CPU rows at
-1.24, 1.27 and 1.14 of ed35283's, nearer the increment's 1.10 to 1.27 on the
-M3 Max; one run settles neither item, five with their ranges would.

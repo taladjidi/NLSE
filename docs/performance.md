@@ -23,37 +23,34 @@ over the step's.
 
 ## NVIDIA GeForce RTX 3050 + AMD Ryzen 3 4100
 
-2026-12-08, commit [3f8a5db](https://github.com/taladjidi/NLSE/commit/3f8a5db),
-one run of `roofline.py` at 1024², 2048² and 4096²: no median and no range.
-Linux 7.3.7 (Fedora 44, x86_64), Python 3.12.16, driver 620.70.10, 8 CPU
-threads; numpy 2.5.5, scipy 1.18.1, cupy-cuda13x 14.2.0, pyopencl 2026.1.5.
-Ceilings, the same at every grid: memory 208 GB/s (GPU), 31 GB/s (CPU); FP32
-FMA 8.19 TFLOP/s (GPU), 0.52 TFLOP/s (CPU); sin+cos+exp 85.7 G/s (GPU),
-1.6 G/s (CPU). Shares are Lie's. CL's rows are one run of 2026-12-22, on its
-fused-axis passes (memory 208 GB/s, FP32 FMA 8.16 TFLOP/s, sin+cos+exp
-85.1 G/s); its RK4 is of 2026-12-08.
+2026-12-22, commit [0e7458f6](https://github.com/taladjidi/NLSE/commit/0e7458f6),
+median of 3 runs of `roofline.py` after a discarded first, load average 1 to 4.
+Linux 7.3.9 (Fedora 45, x86_64), Python 3.13.13, driver 620.70.10, 8 CPU
+threads; numpy 2.4.6, scipy 1.18.0, cupy-cuda13x 14.2.0, pyopencl 2026.1.2.
+Ceilings: memory 208 GB/s (GPU), 31–32 GB/s (CPU); FP32 FMA 8.16–8.20 TFLOP/s
+(GPU), 0.52 TFLOP/s (CPU); sin+cos+exp 85.4–85.7 G/s (GPU), 1.6 G/s (CPU). Shares
+are Lie's.
 
-| backend | grid | path | B/pt | Lie | Strang | memory | flops | sin+cos+exp | dispatch |
-|---|---|---|---|---|---|---|---|---|---|
-| CUPY | 1024² | fused | 40 | 0.260 ms | 0.259 ms | 78% | 11% | 5% | 5% |
-| CUPY | 2048² | fused | 40 | 1.065 ms | 1.058 ms | 76% | 12% | 5% | 1% |
-| CUPY | 4096² | fused | 40 | 5.492 ms | 5.587 ms | 59% | 10% | 4% | 0% |
-| CL | 1024² | fused | 40 | 0.260 ms | 0.260 ms | 78% | 11% | 5% | 26% |
-| CL | 2048² | fused | 40 | 1.039 ms | 1.039 ms | 78% | 12% | 5% | 6% |
-| CL | 4096² | fused | 40 | 5.351 ms | 5.363 ms | 60% | 10% | 4% | 1% |
-| CPU | 1024² | blocked | 56 | 4.005 ms | 4.039 ms | 48% | 11% | 17% | 1% |
-| CPU | 2048² | blocked | 56 | 16.059 ms | 16.087 ms | 47% | 12% | 17% | 0% |
-| CPU | 4096² | blocked | 56 | 66.830 ms | 73.523 ms | 46% | 13% | 16% | 0% |
+| backend | grid | path | B/pt | Lie | range | Strang | memory | flops | sin+cos+exp | dispatch |
+|---|---|---|---|---|---|---|---|---|---|---|
+| CUPY | 1024² | one-axis | 16 | 0.158 ms | 0.158–0.158 | 0.149 ms | 51% | 18% | 8% | 8% |
+| CUPY | 2048² | one-axis | 16 | 0.656 ms | 0.656–0.658 | 0.659 ms | 49% | 19% | 7% | 2% |
+| CUPY | 4096² | one-axis | 16 | 3.688 ms | 3.293–12.087 | 3.714 ms | 35% | 14% | 5% | 0% |
+| CL | 1024² | one-axis | 16 | 0.146 ms | 0.146–0.146 | 0.146 ms | 55% | 19% | 8% | 49% |
+| CL | 2048² | one-axis | 16 | 0.709 ms | 0.707–0.709 | 0.707 ms | 46% | 17% | 7% | 10% |
+| CL | 4096² | one-axis | 16 | 3.769 ms | 3.765–3.801 | 3.768 ms | 34% | 14% | 5% | 2% |
+| CPU | 1024² | mixed | 32 | 1.711 ms | 1.689–1.711 | 1.683 ms | 62% | 26% | 39% | 1% |
+| CPU | 2048² | mixed | 32 | 8.345 ms | 8.307–8.644 | 8.333 ms | 51% | 23% | 32% | 0% |
+| CPU | 4096² | mixed | 32 | 35.877 ms | 35.655–36.172 | 36.000 ms | 47% | 23% | 30% | 0% |
 
-Strang is within 2% of Lie but on the CPU at 4096², 1.10 of it in this one
-run. Classic RK4 (`method=Method.RK4`), in the same run, separate passes,
-624 B a point:
+Classic RK4 (`method=Method.RK4`) in the same runs; CUPY's at 4096² ranged from
+39.7 to 53.1 ms:
 
-| backend | 1024² | 2048² | 4096² | memory |
-|---|---|---|---|---|
-| CUPY | 2.450 ms | 9.941 ms | 49.192 ms | 129%, 127%, 102% |
-| CL | 2.904 ms | 15.441 ms | 82.681 ms | 108%, 82%, 61% |
-| CPU | 39.867 ms | 170.240 ms | 734.366 ms | 53%, 50%, 46% |
+| backend | path | B/pt | 1024² | 2048² | 4096² | memory |
+|---|---|---|---|---|---|---|
+| CUPY | one-axis | 176 | 1.613 ms | 8.856 ms | 40.987 ms | 55%, 40%, 35% |
+| CL | one-axis | 176 | 1.320 ms | 6.511 ms | 40.512 ms | 67%, 55%, 35% |
+| CPU | mixed | 232 | 11.250 ms | 47.092 ms | 272.096 ms | 69%, 66%, 45% |
 
 ## Apple M3 Max (40 GPU cores)
 
@@ -131,9 +128,12 @@ axis each 176 B.
 
 ## Why
 
-The GPUs can do @@RTXBAL@@ and 27–28 (M3 Max: 9.54–9.63 TFLOP/s over
-349–356 GB/s) flops a byte they move, more than any of these paths asks, so
-memory bandwidth is the ceiling CUPY, CL and MLX meet first. @@RTXSHARE@@
+The GPUs can do 39 (RTX 3050: 8.16–8.20 TFLOP/s over 208 GB/s) and 27–28 (M3 Max:
+9.54–9.63 TFLOP/s over 349–356 GB/s) flops a byte they move, more than any of these paths asks, so
+memory bandwidth is the ceiling CUPY, CL and MLX meet first. On
+the RTX 3050 a Lie step is at 51%, 49% and 35% of it on CUPY and 55%, 46% and 34%
+on CL (1024², 2048², 4096²): at that ceiling the 16 B a point of its passes would
+take two to three times less.
 On the M3 Max, MLX is at 85%, 99% and 71%, and CL, which moves half the bytes
 in about the same time, at 48%, 48% and 34%: MLX's share is its path's and no
 floor, and what holds CL has not been found. MLX's
@@ -144,10 +144,12 @@ the M3 Max on 2026-12-03
 host pays while the GPU works, not a cost inside the larger steps.
 
 The CPUs take the mixed-domain step at these sizes, 6.9–8.1 flops a byte, against
-a balance of 6.7–8.0 (M3 Max: 1.33–1.52 TFLOP/s over 191–198 GB/s) and @@RYZBAL@@.
+a balance of 6.7–8.0 (M3 Max: 1.33–1.52 TFLOP/s over 191–198 GB/s) and 16–17 (Ryzen 3 4100:
+0.52 TFLOP/s over 31–32 GB/s).
 The M3 Max CPU is far from all three ceilings (largest 32%, memory bandwidth, at
 2048²): the hardware allows that step about three times faster, so none of them
-is what limits it. @@RYZSHARE@@
+is what limits it. The Ryzen is at 62%, 51% and 47% of its
+memory bandwidth, the nearest of its three.
 
 ## CUPY callbacks and fused passes
 

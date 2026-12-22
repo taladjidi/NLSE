@@ -60,6 +60,16 @@ Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11
   MLX and 59.5 to 9.2 on the CPU (M3 Max), 166 to 1.04 ms on CUPY and 163 to
   18.9 on OpenCL (RTX 3050). An `adapt_delta_z` run gains it at every change.
   A new solver takes 21 ms less at 2048².
+- **`adapt_delta_z` reads the field once a call, on the device** (`NLSE_radial`:
+  on the host). The peak rate and the energy rates come from one reduction, the
+  coupled peak's from another; the RK4 step limit reads the same. A `CNLSE` step
+  adapted every step at 1024², `complex64`, takes 1.4 ms instead of 7.3 on MLX,
+  1.8 instead of 9.8 on OpenCL and 2.7 instead of 7.7 on the CPU; an `NLSE` one
+  0.69 instead of 0.89, 0.76 instead of 1.48 and 1.04 instead of 1.16 (M3 Max).
+  Its steps are also longer (next entry): over the same distance `NLSE` is 1.5 to
+  2.6 times faster on an RTX 3050 and its Ryzen 3 4100, and `CNLSE` 7.8 to 33
+  ([An adapted step reads the field once, on the
+  device](docs/optimization-log.md#an-adapted-step-reads-the-field-once-on-the-device-2026-12-22)).
 - **A split step on a fine grid may be up to 2.5 times longer** (shorter past
   0.93 rad of peak nonlinear phase a step). The stability limit comes from its
   closed form: 2.5 rad a step for the linear phase at the grid's shortest wave
@@ -93,21 +103,23 @@ Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11
   moves 32 bytes a point instead of 56**, where it beats the unblocked step by
   10 %. `libnlse_cpu` holds the field transformed along x between the steps of a
   run and transforms it with its own kernels; FFTW and the three blocked passes
-  keep the other lengths. @@C1@@ (`docs/optimization-log.md`, "The CPU split
-  step held in the mixed domain"). A run holds one more field, freed at its end.
+  keep the other lengths. A Lie step of `complex64` takes 1.85, 9.50 and 43.3 ms
+  at 1024², 2048² and 4096² where 6.0.1 takes 4.20, 21.3 and 70.4 (Ryzen 3 4100)
+  (`docs/optimization-log.md`, "The CPU split step held in the mixed domain"). A
+  run holds one more field, freed at its end.
 - **The CPU runs without a callback in calls of about 0.5 s**, 0.1 before, so
   Ctrl-C waits up to that long: a Lie step takes 36.3 ms instead of 44.8 at
   4096² and 8.06 instead of 8.53 at 2048² (Ryzen 3 4100, 8 threads).
 - **RK4 on the CPU runs whole in the native library on the same grids**, 232
   bytes a point instead of 624 and no copy a slope, where each parameter has one
-  value a field. A step takes 11.4, 53.7 and 270 ms at 1024², 2048² and 4096²
-  where 6.0.1 takes 39.5, 170 and 814 (Ryzen 3 4100), and 2.5 and 12.2 ms at
+  value a field. A step takes 11.2, 49.2 and 270 ms at 1024², 2048² and 4096²
+  where 6.0.1 takes 39.7, 193 and 814 (Ryzen 3 4100), and 2.5 and 12.2 ms at
   1024² and 2048² where it takes 6.2 and 32.5 (M3 Max), all `complex64`
   (`docs/optimization-log.md`, "RK4 in the mixed domain on the CPU"). Such a run
   holds four more fields.
 - **A run on a grid takes one pass an axis on CUPY and OpenCL**, n + 1 for n
-  steps, where that is faster: 0.265 to 0.169, 1.17 to 0.74 and 6.17 to 3.55 ms
-  a step at 1024², 2048² and 4096² (CUPY, RTX 3050, `complex64`; OpenCL's times are
+  steps, where that is faster: 0.253 to 0.149 and 1.09 to 0.65 ms
+  a step at 1024² and 2048² (CUPY, RTX 3050, `complex64`; OpenCL's times are
   above). Non-local and RK4 runs step so too.
   Passes are built without the tests for a potential, a loss or a saturation the
   medium lacks: a lossless step with no saturation takes 11 to 12 % less
