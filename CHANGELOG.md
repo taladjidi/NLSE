@@ -23,6 +23,9 @@
   bytes a point instead of 624 and no copy a slope, where each parameter has one
   value a field (`libnlse_cpu` ABI 22). @@C2@@ (`docs/optimization-log.md`,
   "RK4 in the mixed domain on the CPU"). Such a run holds four more fields.
+- **`NLSE_1d` and `CNLSE_1d` on the CPU take each line through a whole run on one
+  thread**, on a power of two points from 64, split step (`libnlse_cpu` ABI 23).
+  @@Y1@@ (`docs/optimization-log.md`, "A line stays in its core").
 - **The phase-front page's scan runs its points side by side on Metal**
   (`SCAN_THREADS = 4`; serial on CPU, where four attempts oversubscribe
   FFTW's and alkalichi's thread pools, and on CuPy, whose workers have no
