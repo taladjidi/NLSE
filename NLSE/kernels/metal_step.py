@@ -64,10 +64,6 @@ PASS_NAMES = (
     "columns",
     "lines",
 )
-# Points of the axes a fused step takes, powers of two (step.cpp's AXIS_MIN_POINTS
-# and AXIS_MAX_POINTS); the latter is also the most a group of columns holds.
-AXIS_MIN_POINTS = 32
-AXIS_MAX_POINTS = 4096
 TRANSFORM_AXES = 3  # nlse_metal.h's NLSE_METAL_TRANSFORM_AXES: entries per transform
 # Bytes of a complex64 value, as each of the drive's rates (nlse_metal.h).
 COMPLEX64_BYTES = 8
@@ -297,6 +293,8 @@ def _library() -> ctypes.CDLL:
         accessor = getattr(lib, f"nlse_metal_{name}")
         accessor.argtypes = [step]
         accessor.restype = ctypes.c_void_p
+    lib.nlse_metal_most_fused_columns.argtypes = [c_int, c_int, c_int]
+    lib.nlse_metal_most_fused_columns.restype = c_int
     lib.nlse_metal_response_shape.argtypes = [step, ctypes.POINTER(ctypes.c_longlong)]
     lib.nlse_metal_response_shape.restype = c_int
     lib.nlse_metal_context_bytes.argtypes = [step]
@@ -343,6 +341,12 @@ def available() -> bool:
         stacklevel=2,
     )
     return False
+
+
+def most_fused_columns(grid: tuple) -> int:
+    """Return the most ``fused_columns`` a context of ``grid`` takes, 0 where none."""
+    ny, nx, nz = (*grid, 1)[:3]
+    return _library().nlse_metal_most_fused_columns(ny, nx, nz)
 
 
 def vkfft_version() -> int:

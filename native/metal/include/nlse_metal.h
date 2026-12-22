@@ -145,10 +145,12 @@ NLSE_METAL_API int nlse_metal_device_name(char* out, int outlen);
 // so 1 x nx x 1 is a line. coalesced_bytes is VkFFT's coalescedMemory, 0 keeps
 // its own. fused_columns > 0 runs the SEPARABLE split steps of a plane as two passes in
 // place of VkFFT's (fused_axis.metal), its columns fused_columns a group: a power of two up to nx,
-// ny and nx powers of two from 32 to 4096, a group's columns within the threadgroup memory; 0
-// keeps VkFFT's. 0 and *out set, or 1 and err filled.
+// ny and nx powers of two from 32 to 4096, a group's points at most 8192; 0 keeps VkFFT's. 0 and *out set, or 1 and err filled.
 NLSE_METAL_API int nlse_metal_create(int batch, int ny, int nx, int nz, int coalesced_bytes, int fused_columns,
                                      nlse_metal_step** out, char* err, int errlen);
+
+// The most fused_columns nlse_metal_create takes on the grid, 0 where the fused passes do not take it.
+NLSE_METAL_API int nlse_metal_most_fused_columns(int ny, int nx, int nz);
 
 // A context for batch radial lines of nodes complex64, propagated together on the run's Hankel
 // matrix (nlse_metal_run_params.hankel_matrix) in place of VkFFT: a 1 x nodes x 1 grid whose runs

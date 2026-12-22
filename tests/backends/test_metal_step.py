@@ -800,14 +800,15 @@ def test_a_map_that_does_not_fit_the_run_is_refused(form):
 
 
 def test_the_context_counts_the_buffers_it_made(step):
-    """The increment, a field's size, at create; then the factors and the grid as requested."""
+    """The increment, a field's size, at create; then a pair's factors and the grid."""
     first = step.context_bytes()
     assert NY * NX * 8 <= first < 2 * NY * NX * 8
     step.rows()
     step.columns()
     step.offsets()
     step.grid()
-    assert step.context_bytes() == first + (NY + 2 * NX) * 8 + NY * NX * 8
+    factors = 2 * (NY + 2 * NX) * 8  # a set for each component of a coupled pair
+    assert step.context_bytes() == first + factors + NY * NX * 8
 
 
 def raising_eval(*arrays):
@@ -1018,7 +1019,7 @@ def test_a_bad_context_request_raises(grid, coalesced_bytes, match):
         ((32, 32, 32), 1, "a fused step takes a plane of powers of two"),
         ((64, 64), 3, "fused_columns must be 0 or a power of two"),
         ((64, 64), -1, "fused_columns must be 0 or a power of two"),
-        ((2048, 64), 4, "fused_columns must be 0 or a power of two"),
+        ((2048, 64), 8, "fused_columns must be 0 or a power of two"),
         ((64, 32), 64, "fused_columns must be 0 or a power of two"),
     ],
     ids=["48", "16", "8192", "volume", "three", "negative", "memory", "past nx"],
@@ -1574,6 +1575,8 @@ def test_a_coupled_split_run_matches_numpy(form, splitting, propagator, fused_co
             coupled=1,
         )
         out = run_on(step, fields, params, maps)
+        if fused_columns > 0:
+            assert_fused(step, fields, params)
         for q in range(COUPLED_PAIRS):
             pair = slice(PAIR * q, PAIR * (q + 1))
             expected = coupled_split_reference(
@@ -1989,19 +1992,15 @@ def test_the_pass_benchmark_times_a_convolved_step(capsys):
 
 
 # Planes that take every length of the fused passes (fused_axis.metal) once along
-# each axis, with the most columns a group each y holds.
+# each axis, each y with the most columns a group exchanges whole, then the most
+# of all, its exchange split.
 FUSED_GRIDS = [
-    (32, 4096, 128),
-    (64, 2048, 64),
-    (128, 1024, 32),
-    (256, 512, 16),
-    (512, 256, 8),
-    (1024, 128, 4),
-    (2048, 64, 2),
-    (4096, 32, 1),
+    (ny, 2**17 // ny, columns)
+    for ny in (32, 64, 128, 256, 512, 1024, 2048, 4096)
+    for columns in (4096 // ny, 8192 // ny)
 ]
-# Relative error of a fused linear step against complex128, 10 times the largest
-# measured over FUSED_GRIDS on an M3 Max, FUSED_ERROR_MEASURED.
+# Relative error of a fused linear step against complex128, 7 times the largest
+# measured over FUSED_GRIDS on an M3 Max, 6.8e-7 (VkFFT's passes: 5.8e-7).
 FUSED_TOL = 5e-6
 FUSED_COLUMNS = 4  # columns a group on the test grid
 FUSED_STEPS = 3
@@ -2024,6 +2023,15 @@ FUSED_FORMS = {
 }
 
 
+def assert_fused(step, field, params) -> None:
+    """Every transform of params' run is a fused pass, its potential left out: a profile binds no map."""
+    bare = metal_step.RunParams.from_buffer_copy(params)
+    bare.potential = PotentialKind.NONE
+    _, kinds, _ = step.profile(bare, field, PROFILE_CAPACITY)
+    names = {metal_step.PASS_NAMES[kind] for kind in kinds}
+    assert {"columns", "lines"} <= names <= {"columns", "lines", "nonlinear", "rest"}
+
+
 @pytest.mark.parametrize(("ny", "nx", "columns"), FUSED_GRIDS)
 def test_a_fused_linear_step_matches_numpy_on_every_length(ny, nx, columns):
     """Catches a wrong butterfly, twiddle or member stride of any first radix."""
@@ -2032,9 +2040,11 @@ def test_a_fused_linear_step_matches_numpy_on_every_length(ny, nx, columns):
     try:
         propagator = fill_factors(step, member_factors((ny, nx), 1, 21))
         expected = np.fft.ifft2(np.fft.fft2(field) * propagator)
-        out = run_on(step, field, run_params(1, after=(0.0,)))
+        params = run_params(1, after=(0.0,))
+        out = run_on(step, field, params)
         for member in range(2):
             assert relative_error(out[member], expected[member]) <= FUSED_TOL
+        assert_fused(step, field, params)
     finally:
         step.close()
 
@@ -2090,6 +2100,7 @@ def test_a_fused_run_matches_numpy(form, splitting):
             nonlocal_response=nonlocal_response,
         )
         out = run_on(step, fields, params, maps)
+        assert_fused(step, fields, params)
     finally:
         step.close()
     lengths = FUSED_STEPS * (len(before) + len(after)) + 2
@@ -2121,6 +2132,7 @@ def test_a_fused_batch_steps_each_member_bitwise_as_a_lone_plane():
             fill_factors(step, factors)
             step.members()[...] = (LOSS_ALPHA, NL_G, NL_INV_ISAT)
             runs.append(run_on(step, values, params))
+            assert_fused(step, values, params)
         finally:
             step.close()
     np.testing.assert_array_equal(runs[0], np.concatenate(runs[1:]))

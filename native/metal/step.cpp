@@ -25,9 +25,7 @@ constexpr int VKFFT_INVERSE = 1;
 constexpr size_t COMPLEX64_BYTES = 8;
 constexpr int POTENTIAL_KINDS = 3;    // NLSE_METAL_POTENTIAL_NONE to _COMPLEX
 constexpr size_t MEMBER_VALUES = 3;  // alpha, g, inv_isat: kernels.metal's packed_float3
-// Nonlinear applications per pass; kernels.metal reads it as the macro below.
-constexpr uint32_t MAX_APPLICATIONS = 2;
-constexpr const char* MAX_APPLICATIONS_MACRO = "NLSE_MAX_APPLICATIONS";
+constexpr uint32_t MAX_APPLICATIONS = 2;  // nonlinear applications per pass
 constexpr NS::UInteger POTENTIAL_CONSTANT = 0;  // kernels.metal's function_constant(0)
 constexpr NS::UInteger NONLOCAL_CONSTANT = 1;   // kernels.metal's function_constant(1)
 constexpr NS::UInteger GRID_MEDIUM_CONSTANT = 2;  // kernels.metal's function_constant(2)
@@ -94,16 +92,36 @@ constexpr NS::UInteger COMPLEX_V2_SLOT = 13;
 constexpr NS::UInteger MEDIUM_FIRST_SLOT = 14;
 constexpr NS::UInteger MEDIUM_SLOT = 22;
 // A plane's fused passes, column_pass and line_pass (fused_axis.metal): their function constants,
-// buffers, and the lengths they transform. A thread holds AXIS_RADIX points of a line.
-constexpr NS::UInteger AXIS_POINTS_CONSTANT = 6;
-constexpr NS::UInteger AXIS_COLUMNS_CONSTANT = 7;
-constexpr NS::UInteger AXIS_TWIDDLE_SLOT = 6;
-constexpr NS::UInteger AXIS_FACTOR_SLOT = 7;
-constexpr NS::UInteger AXIS_OFFSETS_SLOT = 8;
-constexpr NS::UInteger AXIS_PARAMS_SLOT = 9;
-constexpr uint32_t AXIS_RADIX = 16;
+// buffers, and the lengths they transform.
+constexpr uint32_t AXIS_POINTS_CONSTANT = 6;
+constexpr uint32_t AXIS_COLUMNS_CONSTANT = 7;
+constexpr uint32_t AXIS_TWIDDLE_SLOT = 6;
+constexpr uint32_t AXIS_FACTOR_SLOT = 7;  // the rows, or the lines' columns
+constexpr uint32_t AXIS_OFFSETS_SLOT = 8;
+constexpr uint32_t AXIS_PARAMS_SLOT = 9;
+constexpr uint32_t AXIS_RADIX = 16;       // points of a line a thread holds
+constexpr uint32_t AXIS_SPLIT_RADIX = 8;  // and where its group's exchange is split
 constexpr uint32_t AXIS_MIN_POINTS = 32;    // two stages, the first of 2 points
 constexpr uint32_t AXIS_MAX_POINTS = 4096;  // three of 16, a line of 32 KB, every Apple GPU's threadgroup memory
+constexpr uint32_t AXIS_MAX_GROUP_POINTS = 2 * AXIS_MAX_POINTS;  // of a group of columns, its exchange split
+
+struct Macro {
+    const char* name;
+    uint32_t value;
+};
+// What the shaders read of the constants above, as preprocessor macros.
+constexpr Macro SHADER_MACROS[] = {
+    {"NLSE_MAX_APPLICATIONS", MAX_APPLICATIONS},
+    {"AXIS_POINTS_CONSTANT", AXIS_POINTS_CONSTANT},
+    {"AXIS_COLUMNS_CONSTANT", AXIS_COLUMNS_CONSTANT},
+    {"AXIS_TWIDDLE_SLOT", AXIS_TWIDDLE_SLOT},
+    {"AXIS_FACTOR_SLOT", AXIS_FACTOR_SLOT},
+    {"AXIS_OFFSETS_SLOT", AXIS_OFFSETS_SLOT},
+    {"AXIS_PARAMS_SLOT", AXIS_PARAMS_SLOT},
+    {"AXIS_RADIX", AXIS_RADIX},
+    {"AXIS_SPLIT_RADIX", AXIS_SPLIT_RADIX},
+    {"AXIS_WHOLE_POINTS", AXIS_MAX_POINTS},
+};
 // What a profiled pass nlse_metal_fail_next_passes marked reports as Metal's description.
 constexpr const char* INJECTED_FAILURE = "injected by nlse_metal_fail_next_passes, as a test's GPU failure";
 // What a failed command buffer reports when Metal gives no error with it.
@@ -472,11 +490,17 @@ static MTL::ComputePipelineState* make_hankel_pipeline(MTL::Device* device, MTL:
     }
 }
 
+// Threads of a group of column_pass, or of line_pass (columns 0).
+static uint32_t axis_threads(uint32_t points, uint32_t columns) {
+    const uint32_t held = points * std::max(columns, 1u);
+    return held / (held > AXIS_MAX_POINTS ? AXIS_SPLIT_RADIX : AXIS_RADIX);
+}
+
 // column_pass or line_pass specialised by key: nullptr with error set where Metal makes none, or
 // one whose groups take fewer threads than the pass needs.
 static MTL::ComputePipelineState* make_axis_pipeline(const Shared* made, const AxisKey& key, std::string& error) {
     const char* name = key.columns > 0 ? "column_pass" : "line_pass";
-    const uint32_t threads = key.points / AXIS_RADIX * std::max(key.columns, 1u);
+    const uint32_t threads = axis_threads(key.points, key.columns);
     const bool nonlocal = false;
     NS::Error* ns_error = nullptr;
     MTL::FunctionConstantValues* values = MTL::FunctionConstantValues::alloc()->init();
@@ -592,6 +616,17 @@ static bool build_pipelines(Shared& made, MTL::Library* library, std::string& er
     }
 }
 
+// SHADER_MACROS as MTLCompileOptions.preprocessorMacros takes them (Metal.framework MTLLibrary.h).
+static NS::Dictionary* shader_macros() {
+    const NS::Object* values[std::size(SHADER_MACROS)];
+    const NS::Object* names[std::size(SHADER_MACROS)];
+    for (size_t i = 0; i < std::size(SHADER_MACROS); ++i) {
+        values[i] = NS::Number::number(SHADER_MACROS[i].value);
+        names[i] = NS::String::string(SHADER_MACROS[i].name, NS::UTF8StringEncoding);
+    }
+    return NS::Dictionary::dictionary(values, names, std::size(SHADER_MACROS));
+}
+
 static bool build_shared(Shared& made, std::string& error) {
     made.device = MTL::CreateSystemDefaultDevice();
     if (made.device == nullptr) {
@@ -601,9 +636,7 @@ static bool build_shared(Shared& made, std::string& error) {
         NS::Error* ns_error = nullptr;
         NS::String* source = NS::String::string(NLSE_METAL_KERNELS, NS::UTF8StringEncoding);
         MTL::CompileOptions* options = MTL::CompileOptions::alloc()->init();
-        // MTLCompileOptions.preprocessorMacros (Metal.framework MTLLibrary.h)
-        options->setPreprocessorMacros(NS::Dictionary::dictionary(
-            NS::Number::number(MAX_APPLICATIONS), NS::String::string(MAX_APPLICATIONS_MACRO, NS::UTF8StringEncoding)));
+        options->setPreprocessorMacros(shader_macros());
         made.library = made.device->newLibrary(source, options, &ns_error);
         options->release();
         if (made.library == nullptr) {
@@ -703,6 +736,10 @@ static bool axis_length(int n) {
     return n >= (int)AXIS_MIN_POINTS && n <= (int)AXIS_MAX_POINTS && std::has_single_bit((uint32_t)n);
 }
 
+extern "C" int nlse_metal_most_fused_columns(int ny, int nx, int nz) {
+    return nz == 1 && axis_length(ny) && axis_length(nx) ? std::min(nx, (int)AXIS_MAX_GROUP_POINTS / ny) : 0;
+}
+
 static bool build(nlse_metal_step* s, int coalesced_bytes) {
     s->shared = acquire_shared(s->error);
     if (s->shared == nullptr) {
@@ -757,14 +794,14 @@ static bool valid_request(int batch, int ny, int nx, int nz, int coalesced_bytes
     } else if (coalesced_bytes < 0) {
         error = "coalesced_bytes must be >= 0, got " + std::to_string(coalesced_bytes);
         return false;
-    } else if (fused_columns != 0 && !(nz == 1 && axis_length(ny) && axis_length(nx))) {
+    } else if (fused_columns != 0 && nlse_metal_most_fused_columns(ny, nx, nz) == 0) {
         error = "a fused step takes a plane of powers of two from " + std::to_string(AXIS_MIN_POINTS) + " to " +
                 std::to_string(AXIS_MAX_POINTS) + ", got " + std::to_string(ny) + " x " + std::to_string(nx) + " x " +
                 std::to_string(nz);
         return false;
     } else if (fused_columns != 0 && !(fused_columns > 0 && std::has_single_bit((uint32_t)fused_columns) &&
-                                       fused_columns <= nx && fused_columns <= (int)AXIS_MAX_POINTS / ny)) {
-        error = "fused_columns must be 0 or a power of two up to nx and " + std::to_string(AXIS_MAX_POINTS) +
+                                       fused_columns <= nlse_metal_most_fused_columns(ny, nx, nz))) {
+        error = "fused_columns must be 0 or a power of two up to nx and " + std::to_string(AXIS_MAX_GROUP_POINTS) +
                 " / ny, got " + std::to_string(fused_columns);
         return false;
     } else {
@@ -1599,9 +1636,9 @@ static void encode_columns(const nlse_metal_step* s, MTL::ComputeCommandEncoder*
     enc->setBuffer(axis_table(s->ny), 0, AXIS_TWIDDLE_SLOT);
     enc->setBuffer(linear_buffer(s, p, NLSE_METAL_LINEAR_ROWS, j), 0, AXIS_FACTOR_SLOT);
     enc->setBytes(&params, sizeof params, AXIS_PARAMS_SLOT);
-    enc->setThreadgroupMemoryLength((NS::UInteger)s->ny * s->fused_columns * COMPLEX64_BYTES, 0);
+    enc->setThreadgroupMemoryLength(std::min(s->ny * s->fused_columns, AXIS_MAX_POINTS) * COMPLEX64_BYTES, 0);
     enc->dispatchThreadgroups(MTL::Size(s->nx / s->fused_columns, s->batch, 1),
-                              MTL::Size(s->ny / AXIS_RADIX * s->fused_columns, 1, 1));
+                              MTL::Size(axis_threads(s->ny, s->fused_columns), 1, 1));
 }
 
 // Sub-step j's line pass, every member's: A += IFFTx((C - 1) FFTx A), then the pending lengths,
@@ -1630,7 +1667,7 @@ static void encode_lines(const nlse_metal_step* s, MTL::ComputeCommandEncoder* e
     enc->setBuffer(linear_buffer(s, p, NLSE_METAL_LINEAR_OFFSETS, j), 0, AXIS_OFFSETS_SLOT);
     enc->setBytes(&params, sizeof params, AXIS_PARAMS_SLOT);
     enc->setThreadgroupMemoryLength((NS::UInteger)s->nx * COMPLEX64_BYTES, 0);
-    enc->dispatchThreadgroups(MTL::Size(s->ny, s->batch, 1), MTL::Size(s->nx / AXIS_RADIX, 1, 1));
+    enc->dispatchThreadgroups(MTL::Size(s->ny, s->batch, 1), MTL::Size(axis_threads(s->nx, 0), 1, 1));
 }
 
 // Linear sub-step j on the field, as the fused passes, the pending lengths in the second.

@@ -652,6 +652,37 @@ def test_a_driven_batch_stays_on_opencl_and_matches_cpu() -> None:
     assert error <= BATCH_RTOL, f"OpenCL's batch is {error:.2e} off the CPU's"
 
 
+def test_a_detuning_per_member_steps_each_member_with_its_own(backend) -> None:
+    """Each member turns by its own detuning, on a flat cavity: a separable propagator.
+
+    Args:
+        backend (str): Backend to run on.
+    """
+    detunings = np.array([0.1, 0.3]).reshape(-1, 1, 1, 1)
+    rng = np.random.default_rng(0)
+    shape = (detunings.size, 2, UNIFORM_N, UNIFORM_N)
+    field = (rng.standard_normal(shape) + 1j * rng.standard_normal(shape)).astype(
+        PRECISION_COMPLEX
+    )
+    flat = {"omega_cav": 0.0, "detuning": detunings}
+    simu = make_solver(backend, n=UNIFORM_N, **(UNIFORM_PARAMS | flat))
+    zero_r = np.zeros((UNIFORM_N, UNIFORM_N), dtype=PRECISION_COMPLEX)
+    zero_t = np.zeros(UNIFORM_STEPS, dtype=PRECISION_COMPLEX)
+    got = simu.out_field(
+        field,
+        UNIFORM_T,
+        None,
+        delta_z=UNIFORM_T / UNIFORM_STEPS,
+        verbose=False,
+        callback_args=[(zero_r, zero_t, zero_r, zero_t)],
+    )
+    energies = np.array([UNIFORM_W, 0.0]).reshape(2, 1, 1)
+    expected = field * np.exp(-1j * (energies - detunings) * UNIFORM_T)
+    for out, member in zip(np.asarray(as_numpy(simu, got)), expected, strict=True):
+        error = np.linalg.norm(out - member) / np.linalg.norm(member)
+        assert error <= UNIFORM_RTOL, f"a member is {error:.2e} off its own detuning"
+
+
 def run_uniform(backend: str, omega: Any, field: np.ndarray) -> np.ndarray:
     """Run an undriven, interacting field on backend; return it on the host.
 

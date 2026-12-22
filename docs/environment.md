@@ -99,11 +99,13 @@ batch of lines), and, for a batch of lines, whether the passes serve it rather
 than cuFFT. A file of another version is measured again.
 
 `metal_tuning.json` is `{"version": "6", "entries": {key: entry}}`, the key
-`<device> <grid> VkFFT <version>`: the GPU's name, the grid of the Metal step
-(`NYxNX`, `1xNX` for a line, `NYxNXxNZ`) and VkFFT's version as an integer,
-for example `Apple M3 Max 1024x1024 VkFFT 10304` for VkFFT 1.3.4. An entry is
+`<device> <grid> x<planes> VkFFT <version> libnlse_metal ABI <version>`: the GPU's
+name, the grid of the Metal step (`NYxNX`, `1xNX` for a line, `NYxNXxNZ`), the fields
+it was timed on (2 for a batch of planes the fused passes may step, 1 for all else),
+VkFFT's version as an integer and the library's ABI, for example
+`Apple M3 Max 1024x1024 x1 VkFFT 10304 libnlse_metal ABI 23` for VkFFT 1.3.4. An entry is
 `{"coalesced_bytes": int, "fused_columns": int, "timestamp": ISO 8601}`: VkFFT's
 `coalescedMemory`, 8, 16, 32 or 64 B, the fastest as measured, and the columns a
-group of the fused column pass takes, 0 where VkFFT's step is faster or the grid
-has no fused passes. Entries older than 30 days, of
+group of the fused column pass takes, 0 where the fused passes take over 95% of
+VkFFT's time or the grid has none. Entries older than 30 days, of
 another version, or not of that form are measured again.

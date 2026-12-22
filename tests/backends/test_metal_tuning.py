@@ -59,7 +59,9 @@ def measures(monkeypatch):
     """Replace the measurement by one choosing ``FAKE_BEST``; yield its calls."""
     calls = []
     monkeypatch.setattr(
-        metal_tuning, "_measure", lambda grid: calls.append(grid) or FAKE_BEST
+        metal_tuning,
+        "_measure",
+        lambda grid, planes: calls.append((grid, planes)) or FAKE_BEST,
     )
     return calls
 
@@ -75,7 +77,16 @@ def test_a_grid_is_measured_once_then_read(measures):
     assert len(entries()) == 1
     metal_tuning._SETTLED.clear()  # as a new process
     assert metal_tuning.setting((NY, NX)) == FAKE_BEST
-    assert measures == [(NY, NX)]
+    assert measures == [((NY, NX), 1)]
+
+
+def test_a_batch_of_planes_is_measured_as_its_own(measures):
+    """Every batch shares one entry beside the lone plane's; a line has one for all."""
+    for grid in ((NY, NX), (1, NX)):
+        for batch in (1, 2, 8):
+            metal_tuning.setting(grid, batch)
+    assert measures == [((NY, NX), 1), ((NY, NX), 2), ((1, NX), 1)]
+    assert len(entries()) == 3
 
 
 def test_a_stale_entry_is_measured_again(measures):
@@ -113,7 +124,7 @@ def test_force_tuning_measures_a_grid_once_a_process(measures, monkeypatch):
     monkeypatch.setenv("NLSE_FORCE_TUNING", "1")
     assert metal_tuning.setting((NY, NX)) == FAKE_BEST
     assert metal_tuning.setting((NY, NX)) == FAKE_BEST
-    assert measures == [(NY, NX)]
+    assert measures == [((NY, NX), 1)]
 
 
 def test_a_grid_another_process_tunes_keeps_the_defaults(measures):
@@ -154,7 +165,7 @@ def test_a_grid_every_candidate_fails_on_is_not_cached(monkeypatch):
     monkeypatch.setattr(
         metal_tuning,
         "_time_candidate",
-        lambda grid, candidate: timed.append(candidate) or math.inf,
+        lambda grid, planes, candidate: timed.append(candidate) or math.inf,
     )
     assert metal_tuning.setting((NY, NX)) == metal_tuning.UNTUNED
     assert not get_metal_tuning_cache_path().exists()
@@ -166,7 +177,7 @@ def test_a_grid_every_candidate_fails_on_is_not_cached(monkeypatch):
 def test_a_candidate_whose_buffer_fails_times_as_infinite():
     """A failed command buffer's time is not the step's: the candidate is inf."""
     with failing_runs(1) as extension:
-        seconds = metal_tuning._time_candidate((NY, NX), metal_tuning.UNTUNED)
+        seconds = metal_tuning._time_candidate((NY, NX), 1, metal_tuning.UNTUNED)
         left = extension.failed_runs()  # the tuner's check took the failure
     assert seconds == math.inf
     assert left == ""
@@ -180,7 +191,9 @@ def test_a_failure_left_unchecked_raises_before_tuning():
         with failing_runs(1):
             native_run(step, mlx_field(1, (1, NY, NX)), params)  # evaluated, unchecked
         with pytest.raises(DeviceError, match=INJECTED):
-            time_candidate = functools.partial(metal_tuning._time_candidate, (NY, NX))
+            time_candidate = functools.partial(
+                metal_tuning._time_candidate, (NY, NX), 1
+            )
             metal_tuning._fastest([metal_tuning.UNTUNED], time_candidate)
     finally:
         step.close()
@@ -194,11 +207,11 @@ def test_every_other_pass_times_the_candidates_in_reverse(monkeypatch, columns):
     monkeypatch.setattr(
         metal_tuning,
         "_time_candidate",
-        lambda grid, candidate: (
+        lambda grid, planes, candidate: (
             timed.append(candidate) or fake_seconds(candidate, fastest)
         ),
     )
-    assert metal_tuning._measure((NY, NX)) == fastest
+    assert metal_tuning._measure((NY, NX), 1) == fastest
     plain = [metal_tuning.Setting(c) for c in metal_tuning.COALESCED_BYTES]
     fused = [FAKE_BEST._replace(fused_columns=c) for c in metal_tuning.FUSED_COLUMNS]
     second = [FAKE_BEST, *fused]
@@ -210,6 +223,19 @@ def test_every_other_pass_times_the_candidates_in_reverse(monkeypatch, columns):
     ]
 
 
+@pytest.mark.parametrize(
+    ("share", "columns"), [(0.94, 4), (0.96, 0)], ids=["faster", "a tie"]
+)
+def test_a_fused_step_within_the_margin_keeps_vkfft(monkeypatch, share, columns):
+    """The fused passes replace VkFFT's step where they take ``NATIVE_MARGIN`` less time."""
+    monkeypatch.setattr(
+        metal_tuning,
+        "_time_candidate",
+        lambda grid, planes, candidate: share if candidate.fused_columns == 4 else 1.0,
+    )
+    assert metal_tuning._measure((NY, NX), 1).fused_columns == columns
+
+
 def fake_seconds(candidate, fastest) -> float:
     """Return a time least at ``fastest``."""
     return sum(abs(a - b) for a, b in zip(candidate, fastest, strict=True))
@@ -218,8 +244,8 @@ def fake_seconds(candidate, fastest) -> float:
 @pytest.mark.parametrize(
     ("grid", "columns"),
     [
-        ((1024, 1024), [1, 2, 4]),
-        ((4096, 32), [1]),
+        ((1024, 1024), [1, 2, 4, 8]),
+        ((4096, 32), [1, 2]),
         ((32, 8192), []),
         ((48, 64), []),
         ((1, 64), []),
@@ -228,7 +254,7 @@ def fake_seconds(candidate, fastest) -> float:
     ids=["1024", "4096 along y", "8192 along x", "48", "line", "volume"],
 )
 def test_the_fused_steps_timed_are_those_a_context_takes(grid, columns):
-    """A group's columns within 4096 points; none on a line, a volume or other lengths."""
+    """A group's columns within 8192 points; none on a line, a volume or other lengths."""
     assert metal_tuning._fused_columns(grid) == columns
 
 
@@ -252,7 +278,9 @@ def test_an_entry_of_no_candidate_is_measured_again(measures, columns):
 def made(monkeypatch):
     """Pin the setting to the defaults; yield the grids a context is made for."""
     grids = []
-    monkeypatch.setattr(metal_tuning, "setting", lambda grid: metal_tuning.UNTUNED)
+    monkeypatch.setattr(
+        metal_tuning, "setting", lambda grid, batch: metal_tuning.UNTUNED
+    )
     monkeypatch.setattr(
         metal_tuning, "MetalStep", functools.partial(counted_step, grids)
     )
@@ -320,16 +348,17 @@ def test_a_line_and_a_volume_are_measured_and_kept_as_their_own(monkeypatch):
     """``1 x nx`` and ``ny x nx x nz``: cached under their own keys, own contexts."""
     calls = []
     monkeypatch.setattr(
-        metal_tuning, "_measure", lambda grid: calls.append(grid) or FAKE_BEST
+        metal_tuning,
+        "_measure",
+        lambda grid, planes: calls.append((grid, planes)) or FAKE_BEST,
     )
     line, volume = (1, NX), (NY, NX, NZ)
     for grid in (line, volume, line, volume):
         assert metal_tuning.setting(grid) == FAKE_BEST
-    assert calls == [line, volume]
-    assert sorted(key.split()[-3] for key in entries()) == [
-        f"1x{NX}",
-        f"{NY}x{NX}x{NZ}",
-    ]
+    assert [grid for grid, _ in calls] == [line, volume]
+    assert len(entries()) == 2
+    for grid in (f"1x{NX}", f"{NY}x{NX}x{NZ}"):
+        assert sum(f" {grid} x1 " in key for key in entries()) == 1
     step = metal_tuning.tuned_step((NY, NX, NZ))
     assert (step.batch, *step.shape) == (1, *volume)
     assert metal_tuning.tuned_step((NY, NX, NZ)) is step
