@@ -19,7 +19,7 @@ from NLSE import (
     Splitting,
 )
 from NLSE.backends import get_backend, list_available_backends, pass_tuning
-from NLSE.kernels.fused_axis import PassShape
+from NLSE.kernels.fused_axis import MediumTerms, PassShape
 from NLSE.solvers.parameter import GridAttribute
 from scipy.constants import atomic_mass, c, epsilon_0
 
@@ -74,6 +74,18 @@ def spy_open_segment(backend, seg, *, serve, taken):
     stepper = serve(backend, seg)
     taken.append(stepper is not None)
     return stepper
+
+
+def noted_kernel(passes, name, *, kernel, builds, **defines):
+    """Return the passes' kernel, noting the terms of a medium's build."""
+    if "HAS_LOSS_" in defines:
+        builds.add((defines["HAS_LOSS_"], defines["HAS_SAT_"]))
+    return kernel(passes, name, **defines)
+
+
+def full_terms(alpha, Isat):
+    """Stand for medium_terms: both terms, whatever the medium's constants."""
+    return MediumTerms()
 
 
 class Ahead:
