@@ -2392,7 +2392,7 @@ class OpenCLKernels:
         if A.dtype == INCREMENT_DTYPE:
             with LAUNCH_LOCK:
                 stepped = self._increment_of(A, propagator, plan, unnorm_ifft)
-                self.coupled_nonlinear_step(
+                self._launch_coupled_nonlinear(
                     A,
                     V1_scaled,
                     V2_scaled,
@@ -2412,8 +2412,25 @@ class OpenCLKernels:
         )
         return A
 
-    def coupled_nonlinear_step(
-        self, A, V1, V2, dz, physics, placement, grid_rank, increment=None
+    def coupled_nonlinear_step(self, A, V1, V2, dz, physics, placement, grid_rank):
+        """Launch the coupled nonlinear step and its Rabi rotation, once per member.
+
+        Args:
+            A (cla.Array): Interleaved field, modified in place.
+            V1 (cla.Array or None): Pre-scaled potential, component 1.
+            V2 (cla.Array or None): Pre-scaled potential, component 2.
+            dz (float): Nonlinear step size.
+            physics (tuple): alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2 and
+                the half Rabi coupling (None for none), each a scalar or per member.
+            placement (RabiPlacement): Where the rotation goes in the pass.
+            grid_rank (int): The number of grid axes, the last of A's.
+        """
+        self._launch_coupled_nonlinear(
+            A, V1, V2, dz, physics, placement, grid_rank, None
+        )
+
+    def _launch_coupled_nonlinear(
+        self, A, V1, V2, dz, physics, placement, grid_rank, increment
     ):
         """Launch the coupled nonlinear step and its Rabi rotation, once per member.
 

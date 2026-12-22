@@ -18,6 +18,7 @@ from NLSE import (
     Splitting,
 )
 from NLSE.backends import get_backend, list_available_backends
+from NLSE.kernels.fused_axis import GRID_AXES, PassShape
 from NLSE.solvers.parameter import GridAttribute
 from scipy.constants import atomic_mass, c, epsilon_0
 
@@ -44,6 +45,46 @@ INJECTED_PASS = "injected by nlse_metal_fail_next_passes"
 # MLX's error for a failed command buffer (its CommandEncoder::commit's completed
 # handler), as the tests' stand-in for it raises it.
 MLX_FAILURE = "[METAL] Command buffer execution failed: injected."
+# Points a thread the stood-for fused-axis tuners run with: any gives the same field.
+TUNER_SLOTS = 8
+
+
+def fixed_choice(shape, axes, device, *, potential, stepped):
+    """Stand for OpenCL's tuner: TUNER_SLOTS points a thread, one column a group."""
+    # Not importable without pyopencl.
+    from NLSE.backends import cl_tuning
+
+    column = None
+    if axes == GRID_AXES:
+        column = PassShape(shape[-2], TUNER_SLOTS, pad_shift=0)
+    line = PassShape(shape[-1], TUNER_SLOTS, stepped.lines, pad_shift=0)
+    return cl_tuning.Choice(line, column)
+
+
+def fixed_slots(shape, axes, device, *, potential, stepped):
+    """Stand for CUDA's tuner: TUNER_SLOTS points a thread, the widest tile."""
+    return TUNER_SLOTS, TUNER_SLOTS if axes == GRID_AXES else None, None, True
+
+
+def stub_tuner(monkeypatch, name):
+    """Stand for the fused-axis tuner of ``name``, CUPY or CL: nothing is measured."""
+    if name == "CUPY":
+        # Not importable without CuPy.
+        from NLSE.backends import cuda_tuning
+
+        monkeypatch.setattr(cuda_tuning, "slots", fixed_slots)
+    else:
+        # Not importable without pyopencl.
+        from NLSE.backends import cl_tuning
+
+        monkeypatch.setattr(cl_tuning, "choice", fixed_choice)
+
+
+def spy_open_segment(backend, seg, *, serve, taken):
+    """Open the segment in the passes, noting whether they took it."""
+    stepper = serve(backend, seg)
+    taken.append(stepper is not None)
+    return stepper
 
 
 class Ahead:

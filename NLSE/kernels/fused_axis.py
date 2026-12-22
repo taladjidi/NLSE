@@ -98,7 +98,9 @@ class PassShape(NamedTuple):
             "C_": self.tile,
             "STAGES_": " ".join(stages),
             "EACH_SLOT_": " ".join(f"SLOT({m})" for m in range(self.slots)),
-            "EACH_HALF_": " ".join(f"SLOT({m})" for m in range(self.slots // 2)),
+            "EACH_HALF_": " ".join(
+                f"SLOT({m})" for m in range(self.slots // COMPONENTS)
+            ),
             "PAD_SHIFT_": self.pad_shift,
             "SPAD_": self.plane,
             "PLANES_": self.planes,
