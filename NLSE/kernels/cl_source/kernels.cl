@@ -102,6 +102,25 @@ __kernel void apply_propagator(
     );
 }
 
+// P - 1 = (rows[y] + offsets[x]) * columns[x] into the plane at grid[start]:
+// y runs over the grid's first axis, x over the others, raveled.
+__kernel void increment_grid(
+    __global {{FP2_TYPE}}* grid,
+    __global const {{FP2_TYPE}}* rows,
+    __global const {{FP2_TYPE}}* columns,
+    __global const {{FP2_TYPE}}* offsets,
+    const int start
+) {
+    int y = get_global_id(0);
+    int x = get_global_id(1);
+    {{FP2_TYPE}} sum = rows[y] + offsets[x];
+    {{FP2_TYPE}} column = columns[x];
+    grid[start + y * (int)get_global_size(1) + x] = ({{FP2_TYPE}})(
+        sum.x * column.x - sum.y * column.y,
+        sum.x * column.y + sum.y * column.x
+    );
+}
+
 // SEPARATE KERNELS (required when nl_length > 0 or for coupled solvers)
 // Convolution between square_mod and nl_prop requires separate kernel calls
 

@@ -1309,6 +1309,33 @@ class OpenCLKernels:
             )
         return A
 
+    def increment_grid(
+        self,
+        grid: cla.Array,
+        rows: cla.Array,
+        columns: cla.Array,
+        offsets: cla.Array,
+    ) -> None:
+        """Write ``(rows + offsets) * columns`` into one plane of a grid.
+
+        Args:
+            grid (cla.Array): One plane, a view into the array of them.
+            rows (cla.Array): Raveled, one value per point of the grid's first axis.
+            columns (cla.Array): Raveled, over the grid's other axes.
+            offsets (cla.Array): As columns.
+        """
+        buffer, start = _v_args(grid)
+        self._get_kernels(grid.dtype)["increment_grid"](
+            self.queue,
+            (rows.size, columns.size),
+            None,
+            buffer,
+            rows.data,
+            columns.data,
+            offsets.data,
+            start,
+        )
+
     def rabi_coupling(
         self, A1: cla.Array, A2: cla.Array, dz: float, omega: float
     ) -> tuple[cla.Array, cla.Array]:
