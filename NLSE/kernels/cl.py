@@ -23,6 +23,7 @@ from .batching import (
     check_reservoir_operands,
     held_scales,
     loop_depth,
+    member_depth,
     member_grid,
     member_values,
     noise_pairs,
@@ -109,8 +110,9 @@ def _check_double_support(context):
     return True
 
 
-# A batch runs one launch per simulation (_launches), with its scalars, on the
-# slice its global_offset places it. Grids read grid[idx - get_global_offset(0)],
+# A batch runs one launch per simulation whose numbers or grids differ (_launches),
+# on the slice its global_offset places it; members that share them are dimension 1
+# of one launch. Grids read grid[get_global_id(0) - get_global_offset(0)],
 # contiguous to the compiler: an int offset or an idx % n_grid wrap cost
 # apply_propagator 3x at 1024^2 unbatched (commit 41fa968).
 
@@ -448,17 +450,16 @@ class OpenCLKernels:
             )
 
     def _launches(self, A, params=(), grid=None):
-        """Return one launch per simulation, or a single launch when unbatched.
+        """Return the launches that cover a field: one, unless its members differ.
 
         Args:
             A (cla.Array): The field the launches cover.
             params (tuple): Physical parameters, any of which may vary over the leading
                 (batch) axes of the field.
             grid (cla.Array or None):
-                A grid-shaped array the kernel reads at ``idx -
-                get_global_offset(0)``, broadcasting against the field. One the
-                field's shape needs no launch of its own; one shared by a batch
-                needs a launch per simulation it spans.
+                A grid-shaped array the kernel reads at ``GRID_ID`` (kernels.cl),
+                broadcasting against the field. One the field's shape needs no
+                launch of its own; one shared by a batch is read by every member.
 
         Returns:
             list of tuple: ``(offset, global_size, local_size, values)``. ``offset`` is both
@@ -481,8 +482,9 @@ class OpenCLKernels:
             params (tuple): Physical parameters, as for ``_launches``.
             grids (tuple of cla.Array): Grids read at the launch offset, as for
                 ``_launches``; their blocks follow the parameters in ``values``.
-            depth (int): Leading axes to launch over at least, whatever the
-                parameters and grids need.
+            depth (int): Leading axes that are members at least, whatever the
+                parameters and grids need. Those past the last one along which a
+                parameter or a grid varies share a launch's dimension 1.
 
         Returns:
             list of tuple: As for ``_launches``.
@@ -491,16 +493,25 @@ class OpenCLKernels:
         if not depth:
             points = math.prod(shape)
             return [(0, (points,), self._local_size(points), (*params, *grids))]
+        outer = member_depth(shape, params, grids, depth)
         size = math.prod(shape[depth:])
+        members = math.prod(shape[outer:depth])
+        if not members:
+            return []
         local = self._local_size(size)
-        columns = [member_values(p, shape, depth) for p in params]
+        global_size = (size,)
+        if members > 1:
+            global_size = (size, members)
+            # Named in both dimensions: a driver's own choice costs 10x.
+            local = None if local is None else (*local, 1)
+        columns = [member_values(p, shape, outer) for p in params]
         launches = []
-        for member, index in enumerate(np.ndindex(*shape[:depth])):
+        for member, index in enumerate(np.ndindex(*shape[:outer])):
             blocks = tuple(member_grid(g, shape, index) for g in grids)
             launches.append(
                 (
-                    member * size,
-                    (size,),
+                    member * members * size,
+                    global_size,
                     local,
                     (*(column[member] for column in columns), *blocks),
                 )
@@ -530,12 +541,15 @@ class OpenCLKernels:
         return kernels[base + REAL_V_SUFFIX]
 
     @staticmethod
-    def _offset(offset):
-        """Return the global_offset argument, or None when there is none."""
-        return (offset,) if offset else None
+    def _offset(offset, global_size):
+        """Return the global_offset argument, or None when there is none.
+
+        It has an entry per dimension of the launch; members' is 0.
+        """
+        return (offset, 0)[: len(global_size)] if offset else None
 
     def _coupled_launches(self, A, params, V1, V2, grid_rank):
-        """Return one launch per member of a coupled field, or one when unbatched.
+        """Return the launches that cover a coupled field, as ``_launches`` does.
 
         Args:
             A (cla.Array): Coupled field, (..., 2, *grid).
@@ -559,9 +573,8 @@ class OpenCLKernels:
         shape = A.shape[:axis] + A.shape[axis + 1 :]
         grids = () if V1 is None else (V1, V2)
         count = len(params)
-        # A kernel reads a pair at idx and idx + N_sq, so each member takes a
-        # launch of its own, and a member's pair starts at twice its offset in
-        # one component.
+        # A kernel reads a pair at idx and idx + N_sq (PAIR_ID strides by pairs),
+        # and a member's pair starts at twice its offset in one component.
         return [
             (2 * offset, gs, ls, values[:count], *(values[count:] or (None, None)))
             for offset, gs, ls, values in self._member_launches(
@@ -610,7 +623,8 @@ class OpenCLKernels:
             args = (*buffers, n, *params)
         # The keyword alone costs an unbatched launch measurably: pass it when set.
         if offset:
-            return kernel(self.queue, gs, ls, *args, global_offset=(offset,))
+            start = self._offset(offset, gs)
+            return kernel(self.queue, gs, ls, *args, global_offset=start)
         return kernel(self.queue, gs, ls, *args)
 
     def linear_step(self, A, propagator, plan, unnorm_ifft=False):
@@ -746,7 +760,7 @@ class OpenCLKernels:
                 increment.data,
                 *potential,
                 *self._cast_params(A.dtype, *values[: len(params)]),
-                global_offset=self._offset(offset),
+                global_offset=self._offset(offset, gs),
             )
         return A
 
@@ -790,7 +804,7 @@ class OpenCLKernels:
                 alpha_c,
                 g_c,
                 Isat_c,
-                global_offset=self._offset(offset),
+                global_offset=self._offset(offset, gs),
             )
         return A
 
@@ -829,7 +843,7 @@ class OpenCLKernels:
                 alpha_c,
                 g_c,
                 Isat_c,
-                global_offset=self._offset(offset),
+                global_offset=self._offset(offset, gs),
             )
         return A
 
@@ -877,7 +891,7 @@ class OpenCLKernels:
                 A_sq_2.data,
                 *_v_args(V_m),
                 *self._cast_params(A1.dtype, *values),
-                global_offset=self._offset(offset),
+                global_offset=self._offset(offset, gs),
             )
         return A1
 
@@ -922,7 +936,7 @@ class OpenCLKernels:
                 A_sq_1.data,
                 A_sq_2.data,
                 *self._cast_params(A1.dtype, *values),
-                global_offset=self._offset(offset),
+                global_offset=self._offset(offset, gs),
             )
         return A1
 
@@ -955,7 +969,7 @@ class OpenCLKernels:
                 *(starts[0] if V is not None else ()),
                 *self._cast_params(dtype, *numbers),
                 *(arg for start in starts[V is not None :] for arg in start),
-                global_offset=self._offset(offset),
+                global_offset=self._offset(offset, gs),
             )
 
     def grid_nl_prop(self, A, A_sq, dz, alpha, V, g, Isat):
@@ -1353,7 +1367,7 @@ class OpenCLKernels:
                 alpha_c,
                 g_c,
                 Isat_c,
-                global_offset=self._offset(offset),
+                global_offset=self._offset(offset, gs),
             )
         return A
 
@@ -1394,7 +1408,7 @@ class OpenCLKernels:
                 alpha_c,
                 g_c,
                 Isat_c,
-                global_offset=self._offset(offset),
+                global_offset=self._offset(offset, gs),
             )
         return A
 
@@ -1425,7 +1439,7 @@ class OpenCLKernels:
                 ls,
                 A.data,
                 (prop.copy() if prop.offset else prop).data,
-                global_offset=self._offset(offset),
+                global_offset=self._offset(offset, gs),
             )
         return A
 
@@ -1509,7 +1523,7 @@ class OpenCLKernels:
                 A2.data,
                 cosm1_c,
                 sin_c,
-                global_offset=self._offset(offset),
+                global_offset=self._offset(offset, gs),
             )
         return A1, A2
 
@@ -1540,7 +1554,7 @@ class OpenCLKernels:
                 A2.data,
                 n.data,
                 *self._cast_params(A1.dtype, *values),
-                global_offset=self._offset(offset),
+                global_offset=self._offset(offset, gs),
             )
         return A1, A2, n
 
@@ -1574,7 +1588,7 @@ class OpenCLKernels:
                 A1.data,
                 A2.data,
                 *self._cast_params(k1.dtype, *values),
-                global_offset=self._offset(offset),
+                global_offset=self._offset(offset, gs),
             )
         return k1, k2
 
@@ -1923,7 +1937,7 @@ class OpenCLKernels:
                 A.data,
                 A_sq.data,
                 *self._cast_params(A.dtype, *values),
-                global_offset=self._offset(offset),
+                global_offset=self._offset(offset, gs),
             )
         return A_prop
 
@@ -1962,7 +1976,7 @@ class OpenCLKernels:
                 A_sq.data,
                 *_v_args(V_m),
                 *self._cast_params(A.dtype, *values),
-                global_offset=self._offset(offset),
+                global_offset=self._offset(offset, gs),
             )
         return A_prop
 
@@ -1995,7 +2009,7 @@ class OpenCLKernels:
                 A_prop.data,
                 A.data,
                 *self._cast_params(A.dtype, *values),
-                global_offset=self._offset(offset),
+                global_offset=self._offset(offset, gs),
             )
         return A_prop
 
@@ -2031,7 +2045,7 @@ class OpenCLKernels:
                 A.data,
                 *_v_args(V_m),
                 *self._cast_params(A.dtype, *values),
-                global_offset=self._offset(offset),
+                global_offset=self._offset(offset, gs),
             )
         return A_prop
 
@@ -2075,7 +2089,7 @@ class OpenCLKernels:
                 A_sq_1.data,
                 A_sq_2.data,
                 *self._cast_params(A_orig.dtype, *values),
-                global_offset=self._offset(offset),
+                global_offset=self._offset(offset, gs),
             )
         return A_prop
 
@@ -2122,7 +2136,7 @@ class OpenCLKernels:
                 A_sq_2.data,
                 *_v_args(V_m),
                 *self._cast_params(A_orig.dtype, *values),
-                global_offset=self._offset(offset),
+                global_offset=self._offset(offset, gs),
             )
         return A_prop
 
@@ -2368,7 +2382,7 @@ class OpenCLKernels:
         mode: templating.Rk4StageMode,
         unnorm_ifft: bool,
     ) -> cla.Array:
-        """Run one fused RK4 stage: the transform once, the update per member.
+        """Run one fused RK4 stage: the transform once, then the update's launches.
 
         ``params`` are the plain twin's numbers, ``medium`` the grid twin's
         terms, read as V is (``_v_args``); the other is empty.
@@ -2395,7 +2409,7 @@ class OpenCLKernels:
                 *map_args,
                 *self._cast_params(A.dtype, w, c),
                 np.int32(mode),
-                global_offset=self._offset(offset),
+                global_offset=self._offset(offset, gs),
             )
         return out
 
@@ -2488,7 +2502,7 @@ class OpenCLKernels:
         return A
 
     def coupled_nonlinear_step(self, A, V1, V2, dz, physics, placement, grid_rank):
-        """Launch the coupled nonlinear step and its Rabi rotation, once per member.
+        """Launch the coupled nonlinear step and its Rabi rotation over every member.
 
         Args:
             A (cla.Array): Interleaved field, modified in place.
@@ -2507,7 +2521,7 @@ class OpenCLKernels:
     def _launch_coupled_nonlinear(
         self, A, V1, V2, dz, physics, placement, grid_rank, increment
     ):
-        """Launch the coupled nonlinear step and its Rabi rotation, once per member.
+        """Launch the coupled nonlinear step and its Rabi rotation over every member.
 
         Args:
             A (cla.Array): Interleaved field, modified in place.

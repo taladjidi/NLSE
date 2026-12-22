@@ -72,7 +72,7 @@ COMMENT_LINE = re.compile(r"^[ \t]*//(?! \{\{).*\n", re.MULTILINE)
 GRID_FORMS = {
     "OpenCL": (
         r"__global const {{FP_TYPE}}* \1, const int \1_start",
-        r"\1[\1_start + idx - (int)get_global_offset(0)]",
+        r"\1[\1_start + GRID_ID]",
     ),
     "CUDA": (r"const {{FP_TYPE}}* \1", r"\1[idx]"),
 }
