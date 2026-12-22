@@ -9,7 +9,8 @@ with ``I = |A|^2`` of each component, as a ``(members,)`` float64 host array. Th
 field stays where it is: ``moments.GROUPS`` numbers a member cross to the host. A
 maximum does not depend on the order it is taken in, and a member's points are read
 alike alone and in a batch, so the two agree to the bit. The rate is float64 numpy's
-to a few ulps of the field's float, |A|^2 past that float's range included.
+to a few ulps, of a double on the CPU and of the field's float on a GPU, |A|^2 past
+that float's range included.
 
 Nothing here imports a device library.
 """

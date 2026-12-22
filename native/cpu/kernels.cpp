@@ -507,7 +507,7 @@ void pair_peak_block(void *context, std::size_t index) {
     for (std::size_t i = start; i < stop; ++i) {
         const double *t = set + NLSE_CPU_PAIR_TERMS * i * job.point_step;
         double i1 = intensity(first + 2 * i), i2 = intensity(second + 2 * i);
-        double rate = std::max(t[0] * i1 + t[1] * i2, t[2] * i1 + t[3] * i2);
+        double rate = larger(t[0] * i1 + t[1] * i2, t[2] * i1 + t[3] * i2);
         peak = larger(peak, rate / (1.0 + t[4] * t[4] * i1 + t[5] * t[5] * i2));
     }
     job.partials[index] = peak;

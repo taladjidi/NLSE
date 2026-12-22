@@ -3,9 +3,14 @@
 // PAIR_TERMS and PAIR_GROUP. The peaks are of the rate's square root, taken from |A|
 // and not |A|^2, which leaves float32 where |A| does not.
 
+// The larger of two peaks. NaN wins, as numpy's max lets it; fmax drops it.
+DEVICE {{FP_TYPE}} pair_larger({{FP_TYPE}} peak, {{FP_TYPE}} seen) {
+    return seen > peak || seen != seen ? seen : peak;
+}
+
 // sqrt(max(t0 I1 + t1 I2, t2 I1 + t3 I2) / (1 + t4^2 I1 + t5^2 I2)), I = |a|^2 and
-// |b|^2: with q = a / big, v = big t and top = max(1, v4, v5), every square is at most
-// 2. A NaN makes it NaN, and so does an inf (inf / inf), as numpy's inf * 0.
+// |b|^2: with q = a / big, v = |a| t4 = |a| / sqrt(Isat) and top = max(1, v1, v2), the
+// denominator is between 1 and 3 whatever one rounds to. A NaN or inf makes it NaN.
 DEVICE {{FP_TYPE}} pair_rate_root({{FP2_TYPE}} a, {{FP2_TYPE}} b,
                                   PRIVATE const {{FP_TYPE}} *t) {
     {{FP_TYPE}} x1 = fabs(a.x), y1 = fabs(a.y), x2 = fabs(b.x), y2 = fabs(b.y);
@@ -20,20 +25,14 @@ DEVICE {{FP_TYPE}} pair_rate_root({{FP2_TYPE}} a, {{FP2_TYPE}} b,
     y2 /= big;
     {{FP_TYPE}} u1 = x1 * x1 + y1 * y1, u2 = x2 * x2 + y2 * y2;
     {{FP_TYPE}} first = t[0] * u1 + t[1] * u2, second = t[2] * u1 + t[3] * u2;
-    {{FP_TYPE}} v1 = big * t[4], v2 = big * t[5];
+    {{FP_TYPE}} v1 = big * t[4] * sqrt(u1), v2 = big * t[5] * sqrt(u2);
     {{FP_TYPE}} top = v1 > v2 ? v1 : v2;
     top = top > 1 ? top : 1;
     {{FP_TYPE}} one = 1 / top;
     v1 *= one;
     v2 *= one;
     return big * one *
-           sqrt((second > first ? second : first) /
-                (one * one + v1 * v1 * u1 + v2 * v2 * u2));
-}
-
-// The larger of two peaks. NaN wins, as numpy's max lets it; fmax drops it.
-DEVICE {{FP_TYPE}} pair_larger({{FP_TYPE}} peak, {{FP_TYPE}} seen) {
-    return seen > peak || seen != seen ? seen : peak;
+           sqrt(pair_larger(first, second) / (one * one + v1 * v1 + v2 * v2));
 }
 
 DEVICE void pair_terms_at(GLOBAL const {{FP_TYPE}} *terms, long index,

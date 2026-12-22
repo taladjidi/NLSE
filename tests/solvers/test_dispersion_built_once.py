@@ -10,6 +10,7 @@ from NLSE.solvers.propagator import DISPERSION_CACHE_SIZE, PROPAGATOR_CACHE_SIZE
 from NLSE.solvers.step_size import (
     COMPONENT_ABSORPTIONS,
     COMPONENT_POTENTIALS,
+    PAIR_MEDIUM,
     POTENTIAL_GRIDS,
 )
 from scipy.constants import hbar
@@ -38,8 +39,8 @@ METHODS = (Method.SPLIT_STEP, Method.RK4)
 NONLOCAL_POINTS = 2  # nl_length, in grid steps
 POTENTIAL_PEAK = 1e-3  # V's peak, twice an index change
 POTENTIAL_TILT = 0.5j  # Im V over Re V: an absorbing V needs a grid of its own
-# Grids dropped when a run starts, since the potential may have changed.
-PER_RUN = (*POTENTIAL_GRIDS, COMPONENT_POTENTIALS, COMPONENT_ABSORPTIONS)
+# Grids dropped when a run starts, since the potential or the medium may have changed.
+PER_RUN = (*POTENTIAL_GRIDS, COMPONENT_POTENTIALS, COMPONENT_ABSORPTIONS, PAIR_MEDIUM)
 # Points per axis, unequal on a plane so a swapped axis shows.
 NX, NY = 15, 9
 WAVELENGTH2 = 795e-9  # m, the second component's, so that k2 != k

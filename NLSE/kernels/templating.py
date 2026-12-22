@@ -490,12 +490,12 @@ FLOAT_TYPES = {
     },
 }
 
-# The words intensity_moments.h and pair_peak.h are written in, by dialect: memory spaces as a
-# pointer names them (GLOBAL, LOCAL, PRIVATE) and as a group array is declared
-# (SHARED), a group barrier, and the kernel and ids of a launch of groups by
-# members. Metal has no KERNEL: MLX writes the signature (mlx_kernels).
-# LID is the type of a local id: OpenCL keeps get_local_id's own, because
-# PoCL 6.0 can lose a cast of it across a barrier (docs/optimization-log.md).
+# The words intensity_moments.h and pair_peak.h are written in, by dialect: memory
+# spaces as a pointer names them (GLOBAL, LOCAL, PRIVATE) and as a group array is
+# declared (SHARED), a group barrier, and the kernel and ids of a launch of groups by
+# members. Metal has no KERNEL: MLX writes the signature (mlx_kernels). LID is the type
+# of a local id: OpenCL keeps get_local_id's own, because PoCL 6.0 can lose a cast of it
+# across a barrier (docs/optimization-log.md).
 MOMENTS_DIALECTS = {
     "OpenCL": {
         "KERNEL": "__kernel void",

@@ -23,8 +23,8 @@ MEDIUM = np.array(
         [4e-3, 5e-3, 1e-3, 2e-3, 2.0, np.inf],
     ]
 )
-# The peak against float64 numpy, over the epsilon of the field's float (measured
-# under 4 on Metal and OpenCL); the CPU computes in double at either width.
+# The peak against float64 numpy, over the epsilon of the float it is computed in:
+# the field's on a device (measured under 4 on Metal and OpenCL), double on the CPU.
 PEAK_EPS = 16
 # A component's points under one group (moments.GROUP) and under MLX's 8 elements.
 SMALL_GRIDS = [(1, 1), (1, 3), (1, 7)]
@@ -76,9 +76,10 @@ def reduced(backend, field, values):
     return backend.kernels.pair_peak(backend.from_numpy(field), terms)
 
 
-def rtol(dtype):
-    """Return the tolerance of a field's peak."""
-    return PEAK_EPS * np.finfo(dtype).eps
+def rtol(backend, dtype):
+    """Return the tolerance of a backend's peak of a field."""
+    computed = dtype if backend.is_device_backend else np.float64
+    return PEAK_EPS * np.finfo(computed).eps
 
 
 @pytest.fixture(params=AVAILABLE_BACKENDS)
@@ -95,7 +96,9 @@ def test_the_peak_is_numpys_alone_and_in_a_batch(backend, grid, dtype):
         pytest.skip("no double precision")
     field = random_field((MEMBERS, 2, *grid), dtype)
     got = reduced(backend, field, constants(MEDIUM))
-    np.testing.assert_allclose(got, numpys(field, constants(MEDIUM)), rtol(dtype))
+    np.testing.assert_allclose(
+        got, numpys(field, constants(MEDIUM)), rtol(backend, dtype)
+    )
     for m in range(MEMBERS):
         alone = reduced(backend, field[m : m + 1], constants(MEDIUM[m : m + 1]))
         assert alone[0] == got[m]
@@ -108,7 +111,7 @@ def test_a_peak_anywhere_is_found(backend):
         field[m, m % 2][point] = 1.0
     values = constants(MEDIUM)
     got = reduced(backend, field, values)
-    np.testing.assert_allclose(got, numpys(field, values), rtol(field.dtype))
+    np.testing.assert_allclose(got, numpys(field, values), rtol(backend, field.dtype))
 
 
 @pytest.mark.parametrize("sets", [1, MEMBERS])
@@ -119,7 +122,7 @@ def test_a_medium_on_the_grid_is_read_point_by_point(backend, sets):
     values[4][:, ::2] = np.inf
     field = random_field((MEMBERS, 2, *GRID))
     got = reduced(backend, field, values)
-    np.testing.assert_allclose(got, numpys(field, values), rtol(field.dtype))
+    np.testing.assert_allclose(got, numpys(field, values), rtol(backend, field.dtype))
 
 
 @pytest.mark.parametrize("scale", OUTSIDE_FLOAT32, ids=str)
@@ -132,15 +135,35 @@ def test_an_intensity_outside_float32(backend, scale, saturated):
     want = numpys(field, constants(medium))
     assert np.all(np.isfinite(want)) and np.all(want > 0)
     got = reduced(backend, field, constants(medium))
-    np.testing.assert_allclose(got, want, rtol(field.dtype))
+    np.testing.assert_allclose(got, want, rtol(backend, field.dtype))
 
 
-def test_a_saturation_far_under_the_intensity(backend):
-    """I / Isat over float32's range: the rate is its limit, g Isat."""
-    medium = np.array([[2.0, 0.0, 0.0, 0.0, 1e-20, np.inf]])
-    field = np.full((1, 2, *GRID), 1e15, np.complex64)
+@pytest.mark.parametrize(
+    "row, amplitudes, want",
+    [
+        ([2.0, 0.0, 0.0, 0.0, 1e-20, np.inf], (1e15, 1e15), 2e-20),
+        ([0.0, 0.0, 0.0, 2.0, 1e-20, np.inf], (0.0, 1e15), 2e30),
+    ],
+    ids=["saturated", "empty_saturable"],
+)
+def test_a_saturation_far_under_the_intensity(backend, row, amplitudes, want):
+    """I / Isat over float32's range, of a component that is there or is 0."""
+    field = np.empty((1, 2, *GRID), np.complex64)
+    field[:] = np.reshape(amplitudes, (2, 1, 1))
+    got = reduced(backend, field, constants(np.array([row])))
+    np.testing.assert_allclose(got, [want], rtol(backend, field.dtype))
+
+
+@pytest.mark.parametrize("column", range(pair_peak.COUPLINGS))
+def test_a_nan_coupling_is_kept(backend, column):
+    """A NaN in any coupling makes its member's peak NaN, and no other's."""
+    medium = MEDIUM.copy()
+    medium[1, column] = np.nan
+    field = np.ones((MEMBERS, 2, *GRID), np.complex64)
     got = reduced(backend, field, constants(medium))
-    np.testing.assert_allclose(got, [2e-20], rtol(field.dtype))
+    want = numpys(field, constants(medium))
+    assert np.isnan(got[1])
+    np.testing.assert_allclose(got[[0, 2]], want[[0, 2]], rtol(backend, field.dtype))
 
 
 @pytest.mark.parametrize("bad", [np.nan, np.inf, complex(0, np.nan)], ids=str)
@@ -155,7 +178,7 @@ def test_a_nan_spoils_its_member_alone(backend, bad, component, rest):
         want = numpys(field, constants(medium))
     got = reduced(backend, field, constants(medium))
     assert np.isnan(want[1])
-    np.testing.assert_allclose(got, want, rtol(field.dtype))
+    np.testing.assert_allclose(got, want, rtol(backend, field.dtype))
 
 
 def test_no_field_and_no_coupling_have_no_rate(backend):
@@ -204,7 +227,23 @@ def test_the_solver_s_peaks_are_the_pointwise_maximum(name, cls, per_grid):
     values = [np.asarray(simu._constant(term), np.float64) for term in names]
     values[:4] = [np.abs(g) for g in values[:4]]
     got = np.reshape(simu._interaction_peaks(field), -1)
-    np.testing.assert_allclose(got, numpys(field, values), rtol(field.dtype))
+    np.testing.assert_allclose(
+        got, numpys(field, values), rtol(simu._backend, field.dtype)
+    )
+
+
+@pytest.mark.parametrize("name", AVAILABLE_BACKENDS)
+def test_a_batched_constant_outside_a_run(name):
+    """A constant shaped against the field loses its component axis with no run."""
+    simu, field = coupled_solver(CNLSE, name)
+    n2 = simu.n2
+    factors = np.array([1.0, 2.0, 3.0])
+    simu.n2 = n2 * factors.reshape(MEMBERS, 1, 1, 1)
+    got = np.reshape(simu._interaction_peaks(field), -1)
+    for m in range(MEMBERS):
+        simu.n2 = n2 * factors[m]
+        alone = simu._interaction_peaks(field[m])
+        np.testing.assert_allclose(got[m], alone, rtol(simu._backend, field.dtype))
 
 
 @pytest.mark.parametrize("name", AVAILABLE_BACKENDS)
