@@ -6959,6 +6959,8 @@ kernel alone, 1 to 64 steps a launch: 11.99 to 1.71 us a step for one line of
   step in eight of the nine cells above, 12% at 64 x 1024.
 - **Grids.** Their line pass does not loop (`PART_` 1): the PTX of 40
   builds (five lengths, 8 and 16 slots, three media and the pair) is the base's.
+  The half step that opens a Strang or Yoshida run on a grid uses the looping
+  build (`PART_` 0) once a run: its PTX is not the base's, and it is not timed.
 
 **Open:** `out_field` is not timed on OpenCL (RTX 3050, M3 Max), nor coupled
 pairs on any device. A line's shape is still raced at one step a launch, and so

@@ -27,6 +27,7 @@ from .test_fused_axis_pairs import (
     pair_segment,
     pair_solver,
     phases,
+    pytest_generate_tests as pytest_generate_tests,
     relative_l2,
     run,
 )
@@ -37,12 +38,21 @@ LONG_RUN = 5 * fa.STEPS_A_LAUNCH + 7
 LOOK_EVERY = fa.STEPS_A_LAUNCH + 36  # steps between a callback's looks
 MODE = 9  # Fourier mode of the plane waves
 ALPHA = 20.0  # 1/m
+WINDOW = 8e-3  # m, the line solver's window
+POWER = 1.05  # W, its beam's power
+LENGTH = 10e-3  # m, its medium's length
+WAIST = 2e-3  # m, a line's Gaussian waist at its batch's first member
+TILT = 2e3  # rad/m, a line's tilt per unit of its narrowing
+CUT_STEP = 0.6  # of DZ, the step a callback changes to
 CHI_NODES = np.logspace(0, 9, 451)  # W/m^2, 50 nodes a decade
 MEMBER_LINES = SWEEP_FACTORS.reshape(-1, 1)  # over a batch of lines
 MEMBER_PAIRS = SWEEP_FACTORS.reshape(-1, 1, 1)  # over a batch of pairs of lines
 # LONG_RUN steps of a pair against its closed form, relative L2: 1e-6 of float32's
 # round-off a step (4e-7 measured on an RTX 3050); one kick is 6e-3 rad.
 LONG_RTOL = 1e-6 * LONG_RUN
+# A cut Strang or Yoshida run against the uncut one, relative L2: each cut adds a
+# rounding, as a step does.
+CUT_RTOL = LONG_RTOL
 # g of that pair: a few rad over the run, or the waves' own modulation instability
 # grows the round-off by exp(g I z).
 LONG_KERR = KERR / 100
@@ -53,11 +63,11 @@ def line_solver(backend, *, well=False, n2=N2, alpha=ALPHA, chi=False):
     """Return NLSE_1d, in a well, or a chi(I) medium of its Kerr index, where asked."""
     simu = NLSE_1d(
         alpha=0.0 if chi else alpha,
-        power=1.05,
-        window=8e-3,
+        power=POWER,
+        window=WINDOW,
         n2=0.0 if chi else n2,
         V=None,
-        L=10e-3,
+        L=LENGTH,
         NX=N,
         Isat=np.inf if chi else ISAT,
         backend=backend,
@@ -99,7 +109,7 @@ def line_run(case, backend):
     make_solver, options, batch = LINE_RUNS[case]
     simu = make_solver(backend, **options)
     narrow = 1 + np.arange(np.prod(batch, dtype=int)).reshape(*batch, 1) / 4
-    beam = np.exp(-((narrow * simu.X / 2e-3) ** 2) + 2e3j * (narrow - 1) * simu.X)
+    beam = np.exp(-((narrow * simu.X / WAIST) ** 2) + TILT * 1j * (narrow - 1) * simu.X)
     return simu, beam.astype(np.complex64).reshape(*batch, N)
 
 
@@ -154,33 +164,87 @@ def look_seldom(simu, A, z, i, seen):
 look_seldom.steps_ahead = lambda simu, z, i, seen: LOOK_EVERY - i % LOOK_EVERY
 
 
+@pytest.mark.filterwarnings("ignore:splitting=Splitting.YOSHIDA on a complex64")
+@pytest.mark.filterwarnings("ignore:delta_z=.* exceeds split-step accuracy limit")
+@pytest.mark.parametrize("splitting", list(Splitting))
 @pytest.mark.parametrize("callback", [look, look_seldom])
 @pytest.mark.parametrize("case", ["a potential", "a sweep of pairs"])
 def test_callbacks_cut_a_run_of_lines_and_keep_its_field(
-    case, callback, gpu, no_failure
+    case, callback, splitting, gpu, no_failure, monkeypatch
 ):
-    """A Lie run cut at each step, or at more steps than a launch takes, is one run."""
+    """A run cut at each step, or at more steps than a launch takes, is one run."""
     seen, outs = [], []
     for given in ({}, {"callback": callback, "callback_args": (seen,)}):
+        launched = note_launches(monkeypatch)
         simu, field = line_run(case, gpu.name)
         z = LONG_RUN * DZ
         out = simu.out_field(
-            field, z, delta_z=DZ, splitting=Splitting.LIE, verbose=False, **given
+            field, z, delta_z=DZ, splitting=splitting, verbose=False, **given
         )
         outs.append(gpu.to_numpy(out))
     # a run's first step is always looked at, and its last
     seldom = [0, *range(LOOK_EVERY - 1, LONG_RUN, LOOK_EVERY), LONG_RUN - 1]
     assert seen == (list(range(LONG_RUN)) if callback is look else seldom)
+    assert max(launched) == 1 if callback is look else max(launched) > 1
+    if splitting is Splitting.LIE:
+        assert np.array_equal(*outs)
+    else:
+        # a cut splits a merged step in two: the same to round-off, not to the bit
+        assert relative_l2(outs[1], outs[0]) < CUT_RTOL
+
+
+def shorten(simu, A, z, i, seen):
+    """Note the step, and change to a shorter one at the first look after the start."""
+    seen.append(i)
+    return CUT_STEP * DZ if i == LOOK_EVERY - 1 else None
+
+
+shorten.steps_ahead = look_seldom.steps_ahead
+
+
+@pytest.mark.filterwarnings("ignore:splitting=Splitting.YOSHIDA on a complex64")
+@pytest.mark.filterwarnings("ignore:delta_z=.* exceeds split-step accuracy limit")
+@pytest.mark.parametrize("splitting", list(Splitting))
+@pytest.mark.parametrize("case", ["a potential", "a sweep of pairs"])
+def test_a_step_changed_in_a_run_of_lines_goes_on_many_a_launch(
+    case, splitting, gpu, no_failure, monkeypatch
+):
+    """To the bit of one step a launch, with the new step."""
+    outs, looks, longest = [], [], []
+    for most in (fa.STEPS_A_LAUNCH, 1):
+        launched = note_launches(monkeypatch, STEPS_A_LAUNCH=most)
+        simu, field = line_run(case, gpu.name)
+        seen = []
+        out = simu.out_field(
+            field,
+            LONG_RUN * DZ,
+            delta_z=DZ,
+            splitting=splitting,
+            verbose=False,
+            callback=shorten,
+            callback_args=(seen,),
+        )
+        outs.append(gpu.to_numpy(out))
+        looks.append(seen)
+        longest.append(max(launched))
+    assert longest[0] > 1 == longest[1]
     assert np.array_equal(*outs)
+    assert looks[0] == looks[1]
+    # shorter steps: more of them than LONG_RUN reach the same z
+    assert looks[0][-1] >= LONG_RUN
 
 
-def test_a_long_run_of_a_pair_follows_its_closed_form(gpu, no_failure):
+@pytest.mark.parametrize("splitting", [Splitting.LIE, Splitting.STRANG])
+def test_a_long_run_of_a_pair_follows_its_closed_form(splitting, gpu, no_failure):
     """A plane wave turns by its propagator and by both intensities, at each step."""
     wave = np.exp(2j * np.pi * MODE * np.arange(N) / N)
     planes = (phases(N), phases(N))
     second = {"g": -LONG_KERR, "g12": LONG_KERR / 2, "g21": LONG_KERR / 4}
     field = np.stack([wave, 2 * wave]).astype(np.complex64)
-    out = run(gpu, pair_segment(planes, field, second, g=LONG_KERR, n_steps=LONG_RUN))
+    segment = pair_segment(
+        planes, field, second, g=LONG_KERR, n_steps=LONG_RUN, splitting=splitting
+    )
+    out = run(gpu, segment)
     I1, I2 = 1.0, 4.0
     turns = (LONG_KERR * I1 + LONG_KERR / 2 * I2, LONG_KERR / 4 * I1 - LONG_KERR * I2)
     kicks = [P[MODE] * np.exp(1j * t * DZ) for P, t in zip(planes, turns, strict=True)]
