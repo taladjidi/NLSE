@@ -102,22 +102,25 @@ __kernel void apply_propagator(
     );
 }
 
-// P - 1 = (rows[y] + offsets[x]) * columns[x] into the plane at grid[start]:
-// y runs over the grid's first axis, x over the others, raveled.
+// P - 1 = (rows[y] + offsets[x]) * columns[x] into plane z of the grid, the
+// launch's global offset: y runs over the grid's first axis, x over the others,
+// raveled. The factors are double where the device has it, so P - 1 rounds once.
 __kernel void increment_grid(
     __global {{FP2_TYPE}}* grid,
-    __global const {{FP2_TYPE}}* rows,
-    __global const {{FP2_TYPE}}* columns,
-    __global const {{FP2_TYPE}}* offsets,
-    const int start
+    __global const {{FACTOR2_TYPE}}* rows,
+    __global const {{FACTOR2_TYPE}}* columns,
+    __global const {{FACTOR2_TYPE}}* offsets
 ) {
-    int y = get_global_id(0);
-    int x = get_global_id(1);
-    {{FP2_TYPE}} sum = rows[y] + offsets[x];
-    {{FP2_TYPE}} column = columns[x];
-    grid[start + y * (int)get_global_size(1) + x] = ({{FP2_TYPE}})(
-        sum.x * column.x - sum.y * column.y,
-        sum.x * column.y + sum.y * column.x
+    int y = get_global_id(1);
+    int x = get_global_id(2);
+    int row = (int)get_global_id(0) * (int)get_global_size(1) + y;
+    {{FACTOR2_TYPE}} sum = rows[y] + offsets[x];
+    {{FACTOR2_TYPE}} column = columns[x];
+    grid[row * (int)get_global_size(2) + x] = convert_{{FP2_TYPE}}(
+        ({{FACTOR2_TYPE}})(
+            sum.x * column.x - sum.y * column.y,
+            sum.x * column.y + sum.y * column.x
+        )
     );
 }
 

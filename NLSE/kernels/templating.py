@@ -93,6 +93,7 @@ PLACEHOLDERS = frozenset(
     {
         "FP_TYPE",  # the real type: float or double
         "FP2_TYPE",  # its two-component form, used for complex values
+        "FACTOR2_TYPE",  # OpenCL increment_grid factors: double2 where the device can
         "FP_SUFFIX",  # what a literal of that type is suffixed with
         "SINCOS_FUNC",  # the combined sine/cosine, which CUDA names per width
         "NONLINEAR_FIELDS",  # NlseNonlinear's scalars, from NONLINEAR_FIELDS
