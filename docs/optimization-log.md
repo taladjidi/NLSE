@@ -1479,6 +1479,82 @@ A split step taken at 2048² is about 1.95 ms there (13.97 ms per step asked,
 7.18 taken), so the NLSE call is still worth about 19 steps. What it is made
 of is not broken down yet.
 
+### A new step is built from its axis factors (2026-12-21)
+
+**Problem.** A step size not in the cache cost a full-grid complex128 `expm1` on
+the host, then an upload: 57 ms at 2048² on the M3 Max against a step of 1 ms,
+paid at every change of an adaptive run. The operator behind it was written three
+times a solver (full grid, eigenvalues for the limits, axis factors for the fused
+passes), the last two checked against the first at each construction.
+
+**Change.** A solver gives one rate per axis (`_axis_rates`), and the grid, the
+limits and the factors are read from it. A new step takes one exponential per
+axis, and `P - 1 = (r[y] + u[x]) s[x]` is multiplied out on the device: in
+complex128 on CUDA, in double precision and rounded once on an OpenCL device that
+has it, in `float32` on Apple's OpenCL and on MLX, in complex128 slabs of 16 rows
+on the CPU (`libnlse_cpu`). An operator that does not split takes the old path.
+
+**Numbers**, complex64 Lie, 60 steps, best of 3, ms a new step beyond a step at a
+known size:
+
+| | 1024² | 2048² | 4096² |
+|---|---|---|---|
+| CUPY, RTX 3050 | 38.4 → 0.59 | 165.8 → 1.04 | |
+| CL, RTX 3050 | 38.3 → 5.04 | 163.1 → 18.9 | |
+| MLX, M3 Max | 14.2 → 0.12 | 56.7 → 0.32 | 1.79 |
+| CL, M3 Max | 15.1 → 3.23 | 59.6 → 12.0 | 32.9 |
+| CPU, M3 Max | 14.6 → 2.86 | 59.5 → 9.16 | 21.3 |
+
+The CL and CPU cells are from before the grid was multiplied out in OpenCL and in
+the native library, and one queued run each. On MLX the grid's evaluation is
+started and not waited for: an adaptive step takes 3.34 ms at 2048² against 3.77
+with a lazy graph and 5.74 with a wait (loaded machine). A new solver no longer
+builds the full grid to check its factors: 21 ms less at 2048², 84 ms at 4096².
+
+### A call's work around its steps (2026-12-21)
+
+**Problem.** One `out_field` call of one step cost many steps: the field was
+normalized on the host, copied in and out, and the propagator folded with `1/N`
+again at each call.
+
+**Change.** The field is scaled where it is, in one pass; the last run's folded
+propagator is kept; the step limit reads the peak without a transform; MLX hands
+its result over without a copy.
+
+**Numbers**, one-step call, complex64, M3 Max, ms, prototype of the same change:
+MLX 5.36 → 1.65 at 1024² and 16.52 → 3.34 at 2048², CL 8.67 → 3.43 and 25.19 →
+7.67, CPU 5.42 → 3 and 22.05 → 8.6. A complex64 field is no longer normalized bit
+for bit as in 6.0.1: 1.5e-7 of the peak at most. A complex64 field of subnormal
+values (1e-40) is flushed to zero on the GPUs.
+
+### The split step's limit in closed form (2026-12-22)
+
+**Problem.** The limit of 1 rad of linear phase at the grid's corner set the step
+on fine grids, not the interaction: `examples/cnlse.py` took 12,586 steps of 0.02
+rad of nonlinear phase. It also missed the Rabi coupling: at `omega` three times
+the grid's fastest dispersion rate `CNLSE` was unstable at its own default step.
+
+**The threshold.** A plane wave is stable while `phi + 2 atan(theta) + omega dz <
+pi`, `phi` the linear and `theta` the nonlinear phase of a step ([Weideman and
+Herbst 1986](https://doi.org/10.1137/0723033)). The first `phi` that grows, found
+by scanning, against that form: 3.2/3.07, 2.7/2.62 and 1.9/1.85 rad on `NLSE`,
+3.1/3.04, 2.5/2.43 and 1.7/1.60 on `CNLSE`. Vortices at 256² stay clean at 3.0
+rad, are off by 1.8e-3 at 3.1 and are destroyed at 3.3. The 1.3 to 1.6 rad of
+4.1.0 does not reproduce.
+
+**Change.** The limit solves `linear dz + 2 atan(peak dz) = 2.5` with `peak` the
+interaction rate at the brightest point of any batch member, `omega` counted in
+the linear rate. Runs with gain or a drive also keep 1 rad, their density rising
+after the step is settled; loss is gain on a backward run. A first version on the
+mean rate blew up on a batch with one member 24 times brighter.
+
+**What it costs.** Up to 2.5 times fewer steps, and their step error, after 40
+nonlinear lengths: Lie 1.0e-4 → 3.6e-4 and Strang 7.8e-6 → 4.1e-5 on vortices, Lie
+6e-3 → 3e-2 on a strongly uneven 1D fluid. The accuracy target (0.1 rad of
+interaction phase) is unchanged. `DDGPE` counts `omega` under 1 rad: 0.176 → 0.070
+ps at a detuning of 5.11 and a coupling of 7.75 /ps. Yoshida's threshold is not
+lower than Lie's (3.2, 2.6, 2.1), so dividing by its span is on the safe side.
+
 ### DDGPE noise on the device
 
 `DDGPE.add_noise` drew its normals on the host with numpy in float64 (CPU, CL),
@@ -2030,6 +2106,19 @@ all 5 `chi_maps` calls (4 slabs + entrance) still made, fluid keeping
 0.978 and defect 0.938 of their entrance power: no dark slab, no saving
 at these detunings. The rule pays only on a two-beam march the vapour
 has absorbed, as the one-beam rule does.
+
+### NonlocalChi: the host work around a slab's solve (2026-12-22)
+
+**Problem.** A two-beam slab at 2048² spent 125 ms on the host around its solve
+(M3 Max, MLX, complex64, solve replaced by a constant): chi transposed 57 ms,
+points past the table's top masked 9 to 15, chi(0) subtracted 14, the potential
+scaled 11, powers 7, intensity 5.5, narrowing 4.4.
+
+**Change.** chi is built at the field's width in one pass; no plane is turned on a
+square grid read out where it is solved, chi being symmetric there under x ↔ y (to
+1e-13 on the CPU solve, 4e-7 on Metal); the mask is taken only where a point is
+past the table. A finer readout keeps its transposition. **Numbers**: 125 → 21 to
+36 ms on MLX, 131 → 24 to 43 on the CPU, the higher ends on a loaded machine.
 
 ### A grid medium: what it costs, and what a scalar run pays for it (2026-12-09)
 
@@ -4107,10 +4196,9 @@ built on the host in complex128 (NumPy's complex `expm1`, expm1 and sin² forms)
 and rounded once; the separable factors become (r, s, u) with
 (P - 1)/N = (r[y] + u[x]) s[x], declined (the step takes the grid) where one
 passes `INCREMENT_FACTOR_BOUND`, 2^23: the column pass multiplies spectra by
-r + u. The operator is computed afresh for each new step, not kept: kept in
-complex128 (16 B a point, 64 MiB at 2048², 256 MiB at 256³) it would save
-9 ms of a 47 ms build at 2048² and 56 of 211 ms at 256³ (M3 Max,
-median of 5). Unblocked, one native call copies, transforms, multiplies,
+r + u. (Since 2026-12-21 the grid is
+[built from the factors](#a-new-step-is-built-from-its-axis-factors-2026-12-21).)
+Unblocked, one native call copies, transforms, multiplies,
 transforms back and adds, on a scratch of the batch's size;
 blocked, the transforms run on a field-sized buffer and the third pass adds it
 (7 field transfers a step instead of 6). complex128 and RK4 are unchanged to
@@ -7306,19 +7394,6 @@ out-of-place linear step.
 was rejected against loops that could not vectorize at all (see above). Now
 that the lossless ones do, the question is live again, and `backends/cpu.py`
 allocates with plain `np.zeros` since pyFFTW's aligned allocator went away.
-
-**The propagator's exponent is computed twice a run, on the host.**
-`_compute_propagator_rk4` (`solvers/nlse.py`) evaluates
-`-1j * 0.5 * (Kxx**2 + Kyy**2) / k` in numpy at complex128, 256 MiB a
-temporary at 4096², and a split-step CUPY run reaches it under two cache keys:
-for the run's propagator (`_build_run_propagator`) and for the fused passes'
-arguments (`_fused_axis_args`, through `_split_dispersion`). On the Ryzen 3
-4100 at 4096² that is 0.79 to 0.84 s a call, 1.57 to 1.68 s of a ten-step run
-of 3.9 to 4.2 s (cProfile, 3 runs, 2026-12-04, af992a5, 5.0 GB in swap); an
-hour earlier, shorter of memory, 2.2 to 3.5 s a call in runs of 7.1 to 8.9 s.
-The fused passes take a row and a column, which need no full-grid temporary;
-whether the two arrays are equal, so that one could serve both, is not
-checked. Not built, not timed on the M3 Max.
 
 **A coupled Strang step that merges its half steps.** `CNLSE` runs
 `coupled_nl_prop_c` twice a Strang step where the scalar solvers merge the
