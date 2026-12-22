@@ -381,21 +381,22 @@ def run_losses(backend_name, A, alpha, alpha2, callback):
     return np.asarray(solver._backend.to_numpy(out))
 
 
+@pytest.mark.parametrize("callback", [None, no_callback], ids=["merged", "called back"])
 @pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
-def test_a_merged_coupled_batch_keeps_each_members_losses(backend_name):
-    """Each member of a merged batch is its own run, stepped under a callback."""
+def test_a_coupled_batch_keeps_each_members_losses(backend_name, callback):
+    """Each member of a batch, merged or not, is its own run, stepped under a callback."""
     alpha = COUPLED_ALPHA * BATCH_LOSS_1
     alpha2 = COUPLED_LOSS_RATIO * COUPLED_ALPHA * BATCH_LOSS_2
     A = beam(coupled=True)
     batch = np.stack([A] * len(alpha))
-    merged = run_losses(backend_name, batch, alpha, alpha2, None)
+    stepped = run_losses(backend_name, batch, alpha, alpha2, callback)
     for k in range(len(alpha)):
         alone = run_losses(
             backend_name, A, alpha[k].item(), alpha2[k].item(), no_callback
         )
-        difference = np.max(np.abs(merged[k] - alone)) / np.max(np.abs(alone))
+        difference = np.max(np.abs(stepped[k] - alone)) / np.max(np.abs(alone))
         assert difference < COUPLED_TOLERANCE, (
-            f"{backend_name}: member {k} of a merged coupled batch differs by "
+            f"{backend_name}: member {k} of a coupled batch differs by "
             f"{difference:.3e} from the same run alone"
         )
 

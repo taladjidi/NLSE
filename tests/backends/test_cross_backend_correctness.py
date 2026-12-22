@@ -816,6 +816,7 @@ CNLSE_RUNS = {
     ),
     "nonlocal_with_V": ({"nl_length": 1e-3}, True, {}),
     "strang": ({}, False, {"splitting": Splitting.STRANG}),
+    "strang_with_V": ({}, True, {"splitting": Splitting.STRANG}),
     "cnlse_rk4_with_potential": ({}, True, {"method": Method.RK4}),
 }
 
