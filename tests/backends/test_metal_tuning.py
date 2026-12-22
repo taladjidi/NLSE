@@ -89,15 +89,12 @@ def test_a_batch_of_planes_is_measured_as_its_own(measures):
     assert len(entries()) == 3
 
 
-def test_a_stale_entry_is_measured_again(measures):
-    """An entry older than the cache's lifetime is not used."""
+@pytest.mark.parametrize("age", [STALE, -STALE], ids=["stale", "from the future"])
+def test_an_entry_out_of_its_time_is_measured_again(measures, age):
+    """An entry past the cache's lifetime, or later than now, is not trusted."""
     metal_tuning.setting((NY, NX))
-    metal_tuning._SETTLED.clear()  # as a new process
-    path = get_metal_tuning_cache_path()
-    cache = json.loads(path.read_text())
-    for entry in cache["entries"].values():
-        entry["timestamp"] = (datetime.now() - STALE).isoformat(timespec="seconds")
-    path.write_text(json.dumps(cache))
+    stamp = (datetime.now() - age).isoformat(timespec="seconds")
+    rewrite_entries(lambda entry: entry.update(timestamp=stamp))
     metal_tuning.setting((NY, NX))
     assert len(measures) == 2
 
@@ -144,19 +141,6 @@ def test_the_tuned_step_uses_the_measured_values():
     measured = metal_tuning.setting((NY, NX))
     assert measured == (step.coalesced_bytes, step.fused_columns)
     assert metal_tuning.tuned_step((NY, NX)) is step
-
-
-def test_an_entry_from_the_future_is_measured_again(measures):
-    """A timestamp later than now, from a clock set back, is not trusted."""
-    metal_tuning.setting((NY, NX))
-    metal_tuning._SETTLED.clear()  # as a new process
-    path = get_metal_tuning_cache_path()
-    cache = json.loads(path.read_text())
-    for entry in cache["entries"].values():
-        entry["timestamp"] = (datetime.now() + STALE).isoformat(timespec="seconds")
-    path.write_text(json.dumps(cache))
-    metal_tuning.setting((NY, NX))
-    assert len(measures) == 2
 
 
 def test_a_grid_every_candidate_fails_on_is_not_cached(monkeypatch):
