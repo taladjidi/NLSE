@@ -318,13 +318,10 @@ INLINE float2 kicked(const struct Kick *kick, float2 a, const int p) {
   return a;
 }
 
-// Line l of each component of an exciton-photon pair, laid out as pair_pass's, per group
-// of T_ threads: each adds its increment, then N(dz) R K R2 N(dz2) steps the two, a zero
-// dz or a null rotation skipped. The exciton's increment is a number, turns[member % planes],
-// so it takes no transform. part holds the cavity's lines alone, `rows` a member,
-// transformed along the line: IFFT(part), after polariton_col, is the cavity's increment,
-// and the transform of the stepped cavity goes back into part. The pass that opens a run
-// (OPENS_) adds no increment.
+// Line l of each component of an exciton-photon pair: each adds its increment, then N(dz) R K R2
+// N(dz2) steps the two (zero dz, null rotation: skipped). The exciton's increment, a number,
+// turns[member % planes], takes no transform. part holds the cavity's lines, `rows` a member:
+// IFFT(part), after polariton_col, is its increment; its stepped FFT goes back. OPENS_ adds none.
 PASS(T_) polariton_pass(
     GLOBAL const float2 *src, GLOBAL float2 *dst, GLOBAL float2 *part, GLOBAL const float2 *RESTRICT tw,
     GLOBAL const float2 *RESTRICT turns, const unsigned int planes, const int rows,

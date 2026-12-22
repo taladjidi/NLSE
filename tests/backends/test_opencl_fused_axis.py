@@ -11,6 +11,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from helpers import fixed_choice
 from NLSE import NLSE, ChiTable, Method, NLSE_1d, Splitting
 from NLSE.backends import get_backend, list_available_backends
 
@@ -80,13 +81,6 @@ def passes_of(shape):
     if not cl_fused_axis.fits(DEVICE, shape):
         pytest.skip(f"{shape} is past this device's limits")
     return cl_fused_axis.OpenCLPasses(CL.queue, shape)
-
-
-def fixed_choice(shape, axes, device, *, potential, stepped):
-    """Stand for the tuner: 8 points a thread, one column a group, the passes serve."""
-    column = PassShape(shape[-2], 8, pad_shift=0) if axes == 2 else None
-    line = PassShape(shape[-1], 8, stepped.lines, pad_shift=0)
-    return cl_tuning.Choice(line, column)
 
 
 def count_opened(backend, opened, segment):

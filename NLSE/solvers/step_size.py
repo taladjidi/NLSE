@@ -614,7 +614,7 @@ class StepSize:
         Returns:
             Any: One rate per simulation, over the batch axes.
         """
-        peak = peaks.reshape(*peaks.shape, *(1,) * self._field_ndim)
+        peak = peaks.reshape(*peaks.shape, *(1,) * len(self._last_axes))
         g = np.abs(self._as_host_array(self._constant("_g")))
         Isat = self._as_host_array(self._constant("_Isat_conv"))
         return self._member_max(g * peak / (1 + peak / Isat))
