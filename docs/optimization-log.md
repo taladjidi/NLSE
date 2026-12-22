@@ -1642,8 +1642,9 @@ device again: more than the rest of a one-step call.
 
 **Change.** Both are taken where the potential is. A pair's two potentials are
 stacked on the device, and one shared by a batch is spread there
-(`_component_potentials`, `_built_on_device`). A complex potential, RK4's limit
-and a pair whose potentials differ in shape still go through the host.
+(`_component_potentials`, `_built_on_device`). A pair whose potentials differ in
+shape still goes through the host; so did a complex potential and RK4's limit,
+until the next entry.
 
 **Numbers**, fixed cost of a call, `complex64`, split step, RTX 3050, ms (the
 pairs: medians of 3 interleaved runs):
@@ -1657,6 +1658,25 @@ pairs: medians of 3 interleaved runs):
 | OpenCL, a pair | 2048² | 85.84 | 42.29 | 31.66 |
 
 The steps themselves take the same time.
+
+### A complex potential and RK4's limit stay on the device (2026-12-22)
+
+**Problem.** The entry above left three reads on the host: a complex potential's
+two parts for the step limits, the search for gain in its imaginary part, and
+the largest `|V|` RK4's limit takes.
+
+**Change.** Each is a peak over the grid, reduced where the potential is by the
+kernel that reads the field's intensity moments (`_member_peak`). Gain is the
+peak of `|loss| - loss`, zero but where the loss is negative; a NaN counts as
+gain. `NLSE_radial` still reduces its potential on the host: its grid is one
+line.
+
+**Numbers**, fixed cost of a call, `complex64`, RTX 3050, ms (medians of 3
+interleaved runs):
+
+| run | grid | before | after |
+|---|---|---|---|
+| TODO-timing | | | |
 
 ### The step in force builds its grid when read (2026-12-22)
 
