@@ -2247,8 +2247,14 @@ def test_a_fused_context_keeps_vkffts_step_on_a_grid_propagator():
         step.close()
 
 
-# (ny, nx, columns): the test grid, then a group of columns exchanged whole and split.
-AXES_GRIDS = [(NY, NX, FUSED_COLUMNS), (64, 128, 64), (128, 64, 64), (32, 256, 256)]
+# (ny, nx, columns): the test grid, a group of columns exchanged whole and split, and one.
+AXES_GRIDS = [
+    (NY, NX, FUSED_COLUMNS),
+    (64, 128, 64),
+    (128, 64, 64),
+    (32, 256, 256),
+    (64, 128, 1),
+]
 # id: (potential kind, alpha, the medium's terms bound as grids).
 AXES_FORMS = {
     "local": (PotentialKind.NONE, 0.0, ()),

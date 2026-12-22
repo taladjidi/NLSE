@@ -163,6 +163,8 @@ def tuned_step(
         MetalStep: Shared by every run on this grid and batch size in this
         thread while it is kept.
     """
+    # without fused columns both settings are the split step's: one context
+    per_axis = per_axis and bool(_fused_columns(grid))
     key = (threading.get_ident(), batch, hankel, per_axis, *grid)
     with _contexts_lock:
         step = _contexts.pop(key, None)

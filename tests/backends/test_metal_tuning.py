@@ -621,6 +621,13 @@ def test_a_per_axis_context_is_made_of_rk4_s_setting_and_kept(monkeypatch):
     assert split.fused_columns == FUSED.fused_columns
 
 
+def test_a_grid_without_fused_columns_keeps_one_context(monkeypatch):
+    """Its RK4 runs share the split step's: the same setting, held once."""
+    monkeypatch.setattr(metal_tuning, "setting", lambda grid, batch: WHOLE)
+    split = metal_tuning.tuned_step((48, 40))
+    assert metal_tuning.tuned_step((48, 40), per_axis=True) is split
+
+
 @pytest.mark.parametrize("planes", [1, metal_tuning.BATCHED_PLANES])
 @pytest.mark.parametrize("candidate", [metal_tuning.Setting(8), FUSED])
 def test_both_rk4_operators_time_a_plane(candidate, planes):
