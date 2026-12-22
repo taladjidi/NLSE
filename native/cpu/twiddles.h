@@ -13,17 +13,18 @@
 
 namespace nlse::kernels {
 
+// What a point's modulus error costs against its distance from the exact one
+// when put_turns rounds it: at 10 the excess of a butterfly falls 4 times, and
+// the twiddles' own error grows from 2.1e-8 to 3.1e-8.
+constexpr double EXCESS_WEIGHT = 10;
+constexpr double BEYOND_ONE = 2;  // past any sine: the direction of nextafter
+
 // The frequency of row b of a bit-reversed transform, in turns.
 inline double turns(std::size_t b) {
     double sum = 0, weight = 0.5;
     for (; b != 0; b /= 2, weight /= 2) sum += static_cast<double>(b % 2) * weight;
     return sum;
 }
-
-// What a point's modulus error costs against its distance from the exact one
-// when put_turns rounds it: at 10 the excess of a butterfly falls 4 times, and
-// the twiddles' own error grows from 2.1e-8 to 3.1e-8.
-constexpr double EXCESS_WEIGHT = 10;
 
 // exp(-2 pi i turn), and it in T: x + iy, |x + iy|^2 = 1 + excess.
 template <class T>
@@ -45,9 +46,9 @@ struct Turn {
 // `at` moved to the neighbour in T that brings excess + rest nearest 0.
 template <class T>
 Turn<T> balanced(const Turn<T> &at, double rest) {
-    constexpr T LIMIT = 2;
-    const T xs[] = {at.x, std::nextafter(at.x, LIMIT), std::nextafter(at.x, -LIMIT)};
-    const T ys[] = {at.y, std::nextafter(at.y, LIMIT), std::nextafter(at.y, -LIMIT)};
+    const T up = static_cast<T>(BEYOND_ONE), down = static_cast<T>(-BEYOND_ONE);
+    const T xs[] = {at.x, std::nextafter(at.x, up), std::nextafter(at.x, down)};
+    const T ys[] = {at.y, std::nextafter(at.y, up), std::nextafter(at.y, down)};
     Turn<T> best = at, tried = at;
     double least = std::numeric_limits<double>::infinity();
     for (const T x : xs) {
@@ -66,10 +67,9 @@ Turn<T> balanced(const Turn<T> &at, double rest) {
 }
 
 // The twiddles exp(-2 pi i m turn), m = 1..count, of one butterfly, `step` Ts
-// apart, the imaginary parts `split` Ts after the real ones. A transform and its
-// inverse multiply the field by 1 + the mean of their excesses: in float32 they
-// are rounded for the sum to cancel, or a run's norm drifts ("Twiddles that keep
-// the norm", docs/optimization-log.md).
+// apart, the imaginary parts `split` Ts after the real ones. In float32 they are
+// rounded for the sum of their excesses to cancel, or a run's norm drifts
+// ("Twiddles that keep the norm", docs/optimization-log.md).
 template <class T>
 void put_turns(T *twiddles, std::size_t count, std::size_t step, std::size_t split, double turn) {
     double sum = 0;
