@@ -9,7 +9,7 @@ import functools
 
 import numpy as np
 import pytest
-from helpers import make
+from helpers import AVAILABLE_BACKENDS, make
 from NLSE import NLSE, CNLSE_1d, NLSE_1d
 from NLSE.backends.backend import Method, Splitting
 from NLSE.solvers.chi_medium import ChiTable
@@ -38,6 +38,8 @@ PAST_THE_LIMIT = 10
 MAX_SHORTEST_WAVE_PHASE = 2.5
 # Relative slack on a step compared with its closed form: float32 grids.
 STEP_RTOL = 1e-6
+# Index change, unitless, at the far end of a potential's ramp: a weak one.
+WEAK_POTENTIAL = 1e-6
 # A run of 229 steps of 9.4e-6 m, its distance written as a decimal: in floats
 # distance / step is 229.00000000000003, and the leftover 4.6e-14 of a step.
 WHOLE_STEPS = 229
@@ -192,3 +194,32 @@ def test_a_backward_yoshida_step_counts_loss_as_gain():
     dispersion = float(np.max(simu._max_dispersion_rate()))
 
     assert YOSHIDA_SPAN * abs(step) * dispersion <= SPLIT_STEP_PUMPED_PHASE_LIMIT
+
+
+def _noting_download(seen, download, array):
+    """Note an array's shape and dtype in seen, then download it."""
+    seen.append((array.shape, array.dtype))
+    return download(array)
+
+
+@pytest.mark.parametrize(
+    "backend", [name for name in AVAILABLE_BACKENDS if name != "CPU"]
+)
+def test_a_real_potential_stays_on_the_device(backend, monkeypatch):
+    """One field, split step: a real V's run downloads no real grid of its size.
+
+    Coupled, batched and RK4 runs still download V once or twice a call.
+    """
+    V = np.linspace(0.0, WEAK_POTENTIAL, N * N, dtype=np.float64).reshape(N, N)
+    simu = make(NLSE, backend, n=N, V=V, L=LOSSY_LENGTH)
+    seen = []
+    noting = functools.partial(_noting_download, seen, simu._backend.to_numpy)
+    monkeypatch.setattr(simu._backend, "to_numpy", noting)
+    simu.out_field(np.ones((N, N), dtype=np.complex64), LOSSY_LENGTH, delta_z=None)
+
+    real = [
+        shape
+        for shape, dtype in seen
+        if np.prod(shape) == N * N and "complex" not in str(dtype)
+    ]
+    assert not real

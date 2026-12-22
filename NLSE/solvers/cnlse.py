@@ -326,10 +326,7 @@ class CNLSE(NLSE):
         means = np.divide(
             rows, totals[:, None], out=np.zeros_like(rows), where=totals[:, None] > 0
         )
-        present = [
-            self._as_host_array(V) is not None
-            for V in (self._V_scaled, self._V2_scaled)
-        ]
+        present = [V is not None for V in (self._V_scaled, self._V2_scaled)]
         potential = max(
             (means[c, moments.FIRST] for c in range(COMPONENTS) if present[c]),
             default=0.0,
@@ -413,12 +410,12 @@ class CNLSE(NLSE):
             Any: The grid on the host, or None where neither component has a
                 potential, or, for ``np.imag``, where neither is complex.
         """
-        V1 = self._as_host_array(self._V_scaled)
-        V2 = self._as_host_array(self._V2_scaled)
+        V1, V2 = self._V_scaled, self._V2_scaled
         if V1 is None and V2 is None:
             return None
         if part is np.imag and not any(np.iscomplexobj(V) for V in (V1, V2)):
             return None
+        V1, V2 = self._as_host_array(V1), self._as_host_array(V2)
         magnitudes = [np.abs(part(V)) if V is not None else 0.0 for V in (V1, V2)]
         grid = np.stack(
             np.broadcast_arrays(*magnitudes), axis=-len(self._last_axes) - 1
