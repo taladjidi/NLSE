@@ -13,7 +13,6 @@ from NLSE.kernels.templating import (
     SEPARABLE_CALLBACK,
     STORE_CALLBACKS,
 )
-from NLSE.solvers.propagator import StepPropagator
 
 cp = pytest.importorskip("cupy")
 
@@ -331,7 +330,6 @@ def test_the_nonlinear_callback_is_the_kernel(dtype, kind):
     host = (rng.normal(size=(N, N)) + 1j * rng.normal(size=(N, N))).astype(dtype)
     phase = rng.uniform(0, 2 * np.pi, size=(N, N))
     propagator = cp.asarray((np.exp(1j * phase) / (N * N)).astype(dtype))
-    step = StepPropagator(partial(cp.asarray, propagator), propagator.shape)
     V = potential(kind, dtype)
     V = None if V is None else cp.asarray(V)
     plan = _CuFFTPlan(cp.asarray(host), axes=(-2, -1))
@@ -346,7 +344,9 @@ def test_the_nonlinear_callback_is_the_kernel(dtype, kind):
         else:
             kernels.square_mod_nl_prop_v(expected, V, dz, alpha, G, ISAT)
         got = cp.asarray(host)
-        if not kernels.linear_nonlinear_step(got, step, plan, V, dz, alpha, G, ISAT):
+        if not kernels.linear_nonlinear_step(
+            got, propagator, plan, V, dz, alpha, G, ISAT
+        ):
             symbol = plan._nonlinear_symbol(V)
             if symbol in plan._refused:
                 pytest.skip(f"this cuFFT will not link {symbol} into a transform")

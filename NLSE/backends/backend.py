@@ -122,13 +122,21 @@ def _dtype_key(dtype: Any) -> str:
         return str(dtype)
 
 
+def multiplier_of(propagator: Any) -> Any:
+    """Return what a kernel multiplies the spectrum by, built here if it was not.
+
+    Args:
+        propagator (Any): A ``StepPropagator`` (solvers/propagator.py), or the array.
+    """
+    return getattr(propagator, "multiplier", propagator)
+
+
 @dataclass(frozen=True)
 class LinearStep:
     """One linear sub-step of a segment's steps, as the solver's kernels take it."""
 
     delta_z: float
-    # The array, or a StepPropagator (solvers/propagator.py) that builds it when read.
-    linear: Any
+    linear: Any  # what multiplier_of takes
     unnorm_ifft: bool
     # (rows, columns) of it from _propagator_factors, (rows, columns, offsets)
     # where the field steps by increment, or None where the dispersion has a
@@ -141,7 +149,7 @@ class LinearStep:
 
         Read it only without factors: reading builds it.
         """
-        return getattr(self.linear, "multiplier", self.linear)
+        return multiplier_of(self.linear)
 
 
 @dataclass(frozen=True)
@@ -292,15 +300,15 @@ class Backend(ABC):
 
     # kernels.split_step_fused(A, propagator, V_scaled, dz, alpha, g, Isat,
     #     splitting, plan, unnorm_ifft=False, factors=None): a whole one-component
-    # split step without returning to Python; factors() returns the propagator
-    # as (rows, columns) of one grid, or None.
+    # split step without returning to Python; propagator is what multiplier_of
+    # takes, and factors() returns it as (rows, columns) of one grid, or None.
     has_fused_split_step = False
 
     # kernels.linear_nonlinear_step(A, propagator, plan, V_scaled, dz, alpha, g,
     #     Isat, factors=None) -> bool: both steps in fewer passes (cuFFT store
     # callback on CUPY, blocked passes on CPU). False, A untouched, where it cannot;
-    # propagator is a StepPropagator, whose multiplier is built when read, and
-    # factors() returns it as (rows, columns) or None.
+    # propagator is what multiplier_of takes, and factors() returns it as
+    # (rows, columns) or None.
     has_linear_nonlinear_step = False
 
     # kernels.blocked_linear_step(A, propagator, plan, factors) -> bool: the

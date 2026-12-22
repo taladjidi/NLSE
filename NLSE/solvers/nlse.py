@@ -1053,7 +1053,7 @@ class NLSE(Propagator, StepSize):
             )
             return kernels.split_step_fused(
                 A,
-                step.multiplier,
+                step,
                 V_scaled,
                 dz,
                 alpha_half,

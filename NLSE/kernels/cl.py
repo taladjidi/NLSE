@@ -16,7 +16,7 @@ import numpy as np
 import pyopencl as cl
 from pyopencl import array as cla
 
-from ..backends.backend import INCREMENT_WEIGHT, Splitting
+from ..backends.backend import INCREMENT_WEIGHT, Splitting, multiplier_of
 from . import moments, templating
 from .batching import (
     check_device_map,
@@ -2030,7 +2030,7 @@ class OpenCLKernels:
 
         Args:
             A (cla.Array): Complex field array (modified in-place).
-            propagator (cla.Array): Pre-computed propagator, ``P - 1`` at
+            propagator (StepPropagator or cla.Array): ``P - 1`` at
                 complex64 and P at complex128 (pre-divided by N_fft when
                 unnorm_ifft is True).
             V_scaled (cla.Array or None): Pre-scaled potential (V * k/2), or None.
@@ -2048,6 +2048,7 @@ class OpenCLKernels:
         Returns:
             cla.Array: The propagated field A.
         """
+        propagator = multiplier_of(propagator)
         # Strang: NL half-step before the linear step
         if splitting is Splitting.STRANG:
             self._nonlinear_step(A, V_scaled, dz, alpha, g, Isat)

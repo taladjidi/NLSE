@@ -146,9 +146,10 @@ def test_a_yoshida_run_says_it_does_not_use_it():
     "backend", [b for b in AVAILABLE_BACKENDS if get_backend(b).is_device_backend]
 )
 def test_steps_taken_from_the_factors_build_no_grid(backend):
-    """A 2D scalar run of whole steps holds no propagator grid until one is read."""
+    """A 2D scalar run holds no propagator grid until one is read."""
     simu = solver(NLSE, backend, SIZES[-1])
-    run(simu, field(simu), STEPS)
+    # OpenCL takes a cut step from the grid (kernels.split_step_fused).
+    run(simu, field(simu), STEPS if backend == "CL" else STEPS - 0.5)
     steps = [vars(step) for step in simu._propagator_cache.values()]
     assert steps, "no propagator cached: nothing is checked"
     assert all("grid" not in step and "multiplier" not in step for step in steps)
