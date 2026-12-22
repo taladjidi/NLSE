@@ -2215,6 +2215,7 @@ def test_a_fused_batch_takes_the_loss_its_members_gain_between_runs():
         lossless = run_on(step, fields, params)
         step.members()[-1, 0] = LOSS_ALPHA
         out = run_on(step, fields, params)
+        assert_fused(step, fields, params)
     finally:
         step.close()
     np.testing.assert_allclose(out[:-1], lossless[:-1], rtol=0, atol=FUSED_TOL)

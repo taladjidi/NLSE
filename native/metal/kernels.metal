@@ -40,8 +40,9 @@ constant bool COMPLEX_V = POTENTIAL == 2;
 constant bool NONLOCAL [[function_constant(1)]];
 // The interaction reads its medium terms from maps where MediumParams.bound says so.
 constant bool GRID_MEDIUM [[function_constant(2)]];
-// Every member's alpha is 0 and no map holds one: set for a line_pass alone, whose loss branch, never
-// taken, costs 9% of the pass at 1024x1024 (M3 Max).
+// Set where a pass applies no loss: it takes no lengths, or every alpha is 0 and no
+// map holds one. The loss branch, never taken, costs 9% of a line_pass at 1024x1024
+// (M3 Max).
 constant bool LOSSLESS_SET [[function_constant(LOSSLESS_CONSTANT)]];
 constant bool LOSSLESS = is_function_constant_defined(LOSSLESS_SET) ? LOSSLESS_SET : false;
 
