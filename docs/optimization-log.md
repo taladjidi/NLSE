@@ -6468,6 +6468,29 @@ passes lose to VkFFT on a 4096 x 32 plane (0.51x): the tuner keeps VkFFT there.
 
 The scripts were not kept.
 
+### RK4 in passes of one axis on Metal (2026-12-22)
+
+**Problem.** MLX's RK4 step took 1.67 times OpenCL's at 2048². It applied the
+full propagator at each of its four stages by VkFFT, where OpenCL and CUPY
+transform one axis a pass and join a stage's last pass to the next one's first.
+
+**Change.** The same scheme on the Metal step's fused columns: 4n + 1 passes for
+n steps between callbacks. It does not win everywhere, so the tuner times both
+at a grid's first local RK4 run and takes the passes where they are 5% faster
+(`metal_tuning.rk4_operator`).
+
+**Numbers**, `complex64`, a lossy saturable medium, M3 Max, ms a step: medians of
+8 whole runs (100, 30, 8 and 30 steps), interleaved in one process:
+
+| grid | full operator | passes of one axis | ratio | tuner's own timing |
+|---|---|---|---|---|
+| 1024² | 1.008 | 1.032 | 1.02 | 0.5 s |
+| 2048² | 5.744 | 4.325 | 0.75 | 2.0 s |
+| 4096² | 31.15 | 27.54 | 0.88 | 10.5 s |
+| 4 of 1024² | 5.056 | 3.865 | 0.76 | 0.5 s |
+
+Three races a grid picked the same operator each time.
+
 ### MLX: two solved half steps are not compiled together (2026-12-22)
 
 A coupled Strang step whose loss varies over the grid holds two of the solved

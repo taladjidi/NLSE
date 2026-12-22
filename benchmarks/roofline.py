@@ -704,7 +704,7 @@ def slope_runs(simu, E, method, splitting, steps):
 
 
 class StepperLog:
-    """A solver's ``_stepper``, keeping the class name of the last stepper it opened.
+    """A solver's ``_stepper``, keeping the last stepper's class name and propagator.
 
     It holds its solver weakly: a solver in a cycle is freed by the collector,
     which did so inside a later row's timed run (docs/optimization-log.md).
@@ -714,10 +714,14 @@ class StepperLog:
         self._simu = weakref.ref(simu)
         self._open = type(simu)._stepper
         self.last = None
+        self.propagator = None
 
     def __call__(self, steps, segment):
         stepper = self._open(self._simu(), steps, segment)
         self.last = type(stepper).__name__
+        self.propagator = (
+            stepper._params.propagator if self.last == "MetalStepper" else None
+        )
         return stepper
 
 
@@ -790,7 +794,7 @@ def step_path(simu, method):
         case _, "OneAxisStepper" | "Rk4Stepper":
             path = "one-axis"
         case _, "MetalStepper" if method is Method.RK4:
-            path = metal_rk4_path(simu.NY)
+            path = metal_rk4_path(simu._stepper.propagator)
         case _ if method is not Method.SPLIT_STEP:
             pass  # the callbacks in CUPY's slopes are not counted
         case "CPU", _ if simu.plans[0].blocked_step() is not None:
@@ -852,15 +856,15 @@ def metal_path(ny):
     return "convolution" if ny & (ny - 1) == 0 else "native"
 
 
-def metal_rk4_path(ny):
-    """Name the Metal RK4 step of a lone ny x ny plane: "one-axis" or "separate".
+def metal_rk4_path(propagator):
+    """Name the Metal RK4 step run on ``propagator``: "one-axis" or "separate".
 
-    From the tuner's choice, settled by the run just timed.
+    ``propagator``, a ``metal_step.PROPAGATOR_*``, is read from what the run
+    just timed stepped on.
     """
-    from NLSE.backends import metal_tuning
+    from NLSE.kernels import metal_step
 
-    operator = metal_tuning.rk4_operator(metal_tuning.tuned_step((ny, ny)))
-    return "one-axis" if operator is metal_tuning.Operator.AXES else "separate"
+    return "one-axis" if propagator == metal_step.PROPAGATOR_AXES else "separate"
 
 
 def ceiling_shares(cost, points, ceiling, fixed, measured):

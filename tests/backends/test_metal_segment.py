@@ -352,6 +352,11 @@ def per_axis(step):
     return metal_tuning.Operator.AXES if fused else metal_tuning.Operator.GRID
 
 
+def takes_axes(method, nl_length, columns):
+    """Return whether a run on ``columns`` fused columns takes a term per axis."""
+    return method is Method.RK4 and nl_length == 0 and columns > 0
+
+
 def full_operator(asked, step):
     """``metal_tuning.rk4_operator`` pinned to the full one, step appended to asked."""
     asked.append(step)
@@ -619,8 +624,13 @@ def test_a_local_rk4_run_alone_asks_for_the_operator(
 @pytest.mark.parametrize("method", list(METHODS))
 @pytest.mark.parametrize("nl_length", [0.0, NL_LENGTH], ids=["local", "non-local"])
 @pytest.mark.parametrize("case", list(BATCH_CASES))
-def test_a_batch_is_as_close_to_cpu_as_mlx(runs, monkeypatch, case, nl_length, method):
+@pytest.mark.parametrize("columns", [0, TUNED[1]], ids=["VkFFT", "fused columns"])
+def test_a_batch_is_as_close_to_cpu_as_mlx(
+    runs, monkeypatch, case, nl_length, method, columns
+):
     """A batch, its parameters shared or broadcast over it, natively in one run."""
+    chosen = metal_tuning.Setting(TUNED[0], columns)
+    monkeypatch.setattr(metal_tuning, "setting", lambda grid, batch: chosen)
     lead, overrides, v_scales = BATCH_CASES[case]
     overrides = overrides | {"nl_length": nl_length}
     run = functools.partial(
@@ -633,6 +643,8 @@ def test_a_batch_is_as_close_to_cpu_as_mlx(runs, monkeypatch, case, nl_length, m
     reference = run("CPU", np.complex128)
     native = run("MLX", np.complex64)
     assert len(runs) == 1
+    axes = runs[0][0].propagator == metal_step.PROPAGATOR_AXES
+    assert axes == takes_axes(method, nl_length, columns)
     with monkeypatch.context() as patch:
         patch.setattr(mlx_backend.MLXBackend, "open_segment", decline)
         mlx = run("MLX", np.complex64)
@@ -657,10 +669,13 @@ def test_a_one_value_n2_keeps_the_batch_axis(runs):
 @pytest.mark.parametrize(("method", "splitting"), COUPLED_STEPPINGS, ids=COUPLED_IDS)
 @pytest.mark.parametrize("nl_length", [0.0, NL_LENGTH], ids=["local", "non-local"])
 @pytest.mark.parametrize("medium", list(GRID_MEDIA))
+@pytest.mark.parametrize("columns", [0, TUNED[1]], ids=["VkFFT", "fused columns"])
 def test_a_grid_medium_takes_the_native_step(
-    runs, monkeypatch, medium, nl_length, method, splitting
+    runs, monkeypatch, medium, nl_length, method, splitting, columns
 ):
     """n2, alpha or Isat on the grid: one native run, within ERROR_RATIO of MLX's error."""
+    chosen = metal_tuning.Setting(TUNED[0], columns)
+    monkeypatch.setattr(metal_tuning, "setting", lambda grid, batch: chosen)
     native, mlx = errors(
         monkeypatch,
         splitting,
@@ -669,6 +684,8 @@ def test_a_grid_medium_takes_the_native_step(
         **GRID_MEDIA[medium],
     )
     assert len(runs) == 1
+    axes = runs[0][0].propagator == metal_step.PROPAGATOR_AXES
+    assert axes == takes_axes(method, nl_length, columns)
     assert native <= error_bound(mlx)
 
 
@@ -713,12 +730,19 @@ def test_a_solver_steps_a_grid_medium_between_scalar_ones(runs):
     [PHYSICS["n2"] * SCALES, PHYSICS["n2"] * SCALES * GRID_PROFILE],
     ids=["members", "grid"],
 )
-def test_an_rk4_medium_of_members_broadcasts_a_lone_field(runs, n2):
+@pytest.mark.parametrize("columns", [0, TUNED[1]], ids=["VkFFT", "fused columns"])
+def test_an_rk4_medium_of_members_broadcasts_a_lone_field(
+    runs, monkeypatch, n2, columns
+):
     """A medium of 3 members on an unbatched field under RK4: one native run, a member each."""
+    chosen = metal_tuning.Setting(TUNED[0], columns)
+    monkeypatch.setattr(metal_tuning, "setting", lambda grid, batch: chosen)
     stepping = {"method": Method.RK4, "n2": n2}
     native = propagate("MLX", Splitting.LIE, well, np.complex64, **stepping)
     reference = propagate("CPU", Splitting.LIE, well, np.complex128, **stepping)
     assert len(runs) == 1
+    axes = runs[0][0].propagator == metal_step.PROPAGATOR_AXES
+    assert axes == takes_axes(Method.RK4, 0.0, columns)
     assert native.shape == reference.shape == (len(SCALES), N, N)
     for m in range(len(SCALES)):
         assert relative_error(native[m], reference[m]) <= error_bound(0.0)

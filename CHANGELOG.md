@@ -52,9 +52,11 @@ Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11
   Its tuner times each setting over 8 passes, not 2.
 - **A local RK4 run on MLX steps a plane of powers of two in passes of one
   axis** where that is 5% faster than the full operator, timed at the first such
-  run of a grid and kept: TODO-timing ms a step at 2048², `complex64`, and
-  TODO-timing for four fields at 1024² (M3 Max). A lone 1024² plane:
-  TODO-timing.
+  run of a grid and kept: 5.7 to 4.3 ms a step at 2048², 31 to 28 at 4096² and
+  5.1 to 3.9 for four fields at 1024² (`complex64`, M3 Max). A lone 1024² plane
+  keeps the full operator, 1.01 ms against 1.03. The timing takes 0.5 s at
+  1024², 2 at 2048² and 11 at 4096², once ([RK4 in passes of one axis on
+  Metal](docs/optimization-log.md#rk4-in-passes-of-one-axis-on-metal-2026-12-22)).
 - **`NLSE_radial` on MLX steps in libnlse_metal** where that is faster (2048
   nodes, one row: 0.120 to 0.070 ms a Lie step, M3 Max).
 - **CUPY and OpenCL choose their steps with one tuner**: CUPY now races the

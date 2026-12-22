@@ -572,6 +572,16 @@ def test_rk4_on_a_batch_of_planes_is_measured_as_its_own(operators):
     assert len(entries()) == 2
 
 
+def test_rk4_is_timed_again_under_another_setting(operators):
+    """An entry speaks for the columns it was timed on, not for a later pick's."""
+    metal_tuning.rk4_operator(fused_step())
+    other = metal_step.MetalStep((NY, NX), FUSED[0], 2 * FUSED[1])
+    metal_tuning.rk4_operator(other)
+    passes = metal_tuning.TUNE_PASSES * len(metal_tuning.Operator)
+    assert len(operators.timed) == 2 * passes
+    assert len(entries()) == 2
+
+
 def test_an_rk4_entry_stands_beside_the_grids_setting(measures, operators):
     """The two choices of one grid have a key each: neither replaces the other."""
     metal_tuning.setting((NY, NX))

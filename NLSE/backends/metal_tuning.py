@@ -263,7 +263,10 @@ def rk4_operator(step: MetalStep) -> Operator:
     planes = min(step.batch, BATCHED_PLANES)
     chosen_with = Setting(step.coalesced_bytes, step.fused_columns)
     measure = functools.partial(_measured_operator, step.shape, planes, chosen_with)
-    key = f"{_cache_key(step.shape, planes)} RK4"
+    key = (
+        f"{_cache_key(step.shape, planes)} {step.coalesced_bytes} B"
+        f" {step.fused_columns} columns RK4"
+    )
     chosen = _chosen(key, measure, functools.partial(_usable_contender, Operator))
     return Operator.GRID if chosen is None else chosen
 
