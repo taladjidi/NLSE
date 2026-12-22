@@ -43,7 +43,7 @@ inline void swap_slots(Slots x, int a, int b) {
 }
 
 // cos(pi / 4) and cos(pi / 8), the floats below in the forward transform and those above in the inverse:
-// rounded to the nearest, both below, they take 1.4e-7 of the norm at every pass.
+// rounded to the nearest, both below, they take 1.2e-7 to 2.1e-7 more of the norm at every pass.
 template <int DIR> constexpr float root_half() { return DIR > 0 ? 0x1.6a09e8p-1f : 0x1.6a09e6p-1f; }
 template <int DIR> constexpr float cos_16th() { return DIR > 0 ? 0x1.d906bep-1f : 0x1.d906bcp-1f; }
 constant float SIN_16TH = 0.38268343236508977f;  // sin(pi / 8)
@@ -108,8 +108,8 @@ template <int DIR> inline float2 axis_root(constant float2* table, uint k) {
 }
 
 // v[r] times root^(r step), r < R: from the table's step, 3 step and 8 step, three products deep at most.
-// The powers' moduli stray from 1 by the entries' roundings, the same at each pass: of the sets of three
-// these stray least, 2e-8 of the norm a pass where step and 4 step alone take up to 1.4e-7.
+// The powers' moduli stray from 1 by the entries' roundings, the same at each pass: 512 to 4096 points at
+// E = 16 change the norm by up to 7.5e-8 a pass, where step and 4 step alone take up to 1.4e-7 of it.
 template <int R, int DIR> inline void twiddle(Slots v, uint step, constant float2* table) {
     const float2 w1 = axis_root<DIR>(table, step), w3 = axis_root<DIR>(table, 3u * step);
     const float2 w4 = cmul(w3, w1), w8 = R > 8 ? axis_root<DIR>(table, 8u * step) : float2(0.0f);

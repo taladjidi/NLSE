@@ -2015,8 +2015,11 @@ FUSED_COLUMNS = 4  # columns a group on the test grid
 FUSED_STEPS = 3
 FUSED_NORM_STEPS = 100
 FUSED_NORM_PHASE = 0.37  # radians at wave number 1: every other turns by any angle
-# Relative norm change a lossless step may leave, TODO
-FUSED_NORM_TOL = 1.2e-7
+# Relative norm change a step (two passes) may leave. Expected -1.5e-7 at 512,
+# -3.5e-8 at 1024 and -1.0e-7 at 2048 a side, from the passes' float32 arithmetic
+# emulated in numpy, which gives the M3 Max's change to 2e-9 for the twiddles
+# before these: -5.4e-7, -5.6e-7 and -4.9e-7 a step there, complex64.
+FUSED_NORM_TOL = 2.2e-7
 # id: (before, after, open, close), in units of NL_DZ: Lie, Strang merged and as
 # its halves, two applications a line pass, and Yoshida's three sub-steps.
 FUSED_SPLITTINGS = {
