@@ -5355,6 +5355,28 @@ which add up to about 0.4 s.
 
 The scripts were not kept.
 
+### Short lines cost 1-2 µs more on the host (2026-12-22)
+
+Lines on OpenCL against 6.0.1, `complex64`, no callbacks, µs a step, medians of five
+interleaved rounds of one process a tree, each the median of seven slopes, M3 Max:
+
+| run | splitting | 6.0.1 | now |
+|---|---|---|---|
+| `NLSE_1d`, 8192 | Lie / Strang | 35.0 / 35.2 | 36.5 / 36.8 |
+| `NLSE_1d`, 16384 | Lie / Strang | 36.0 / 36.1 | 36.4 / 38.0 |
+| `NLSE_1d`, 32768 | Lie / Strang | 40.5 / 40.7 | 42.5 / 42.2 |
+| `CNLSE_1d`, 16384 | Lie / Strang | 45.3 / 53.9 | 49.6 / 48.9 |
+
+Four times the points add 6 µs: these steps wait on Python, not on the GPU. cProfile
+names what a step now does more: `LockedKernel` around each launch, which lets two threads
+share a kernel, and for a pair `rabi_rotation_terms`, which keeps the rotation's precision
+at `complex64`. Both are there for correct results, and both stay. Taking the terms with
+`math.sin` where the angle is one float gives the same bits in 0.10 µs against 0.89: not
+taken, 0.8 µs of a 49 µs step and nothing on a plane.
+
+The 1.7-3.3 % that `NLSE_1d` at 2^20 on the CPU had read slower than 6.0.1 did not repeat:
+4,086 → 4,051 µs (Lie) and 4,069 → 3,988 (Strang) in the same rounds.
+
 ## MLX (Metal)
 
 **A coupled batch with one potential per pair on the Metal step — deployed**
