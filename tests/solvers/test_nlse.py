@@ -375,3 +375,34 @@ def test_a_refilled_propagator_buffer_is_read_again(backend):
     fresh = make(RefillingNLSE, backend, n=CACHE_N, L=L)
     expected = short_run(fresh, field, delta_z=STEP_CHANGE * DZ_TEST)
     np.testing.assert_array_equal(got, expected)
+
+
+def test_a_result_is_writeable_and_outlives_the_next_run(backend):
+    """The returned array is the caller's: nothing of the solver's writes in it."""
+    simu = make_solver(backend, n=CACHE_N)
+    field = random_field(simu.XX.shape)
+    first = short_run(simu, field)
+    assert first.flags.writeable
+    held = first.copy()
+    short_run(simu, field, delta_z=STEP_CHANGE * DZ_TEST)
+    np.testing.assert_array_equal(first, held)
+
+
+def keep_field(simu, A, z, i, kept):
+    """Keep the field the callback is handed."""
+    kept.append(A)
+
+
+def test_a_field_a_callback_kept_misses_the_callers_writes(backend):
+    """The returned array shares no memory with what a callback holds."""
+    simu = make_solver(backend, n=CACHE_N)
+    if not simu._backend.is_device_backend:
+        pytest.skip("a host run returns the field itself, which is what was kept")
+    kept = []
+    out = short_run(
+        simu, random_field(simu.XX.shape), callback=keep_field, callback_args=(kept,)
+    )
+    before = np.array(simu._backend.to_numpy(kept[-1]))
+    assert np.any(before != 0)
+    out[...] = 0
+    np.testing.assert_array_equal(simu._backend.to_numpy(kept[-1]), before)

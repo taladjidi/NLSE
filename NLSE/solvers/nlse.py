@@ -831,7 +831,11 @@ class NLSE(StepSize):
                 steps, z, delta_z, callback, callback_args, verbose
             )
             if self._backend.is_device_backend and isinstance(E_in, np.ndarray):
-                A = self._backend.to_numpy(A)
+                # A callback or an excitation may have kept A, which the
+                # caller's writes must miss.
+                kept = bool(callback) or self._excitation is not None
+                transfer = self._backend.to_numpy if kept else self._backend.handed_over
+                A = transfer(A)
         if plot:
             self.plot_field(A, z)
         return A

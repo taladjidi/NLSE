@@ -670,6 +670,20 @@ class Backend(ABC):
             _fill_increment(out, *factors)
         return self.from_numpy(grids.reshape(*lead, rows.size, *columns.shape))
 
+    def handed_over(self, array: Any) -> np.ndarray:
+        """Return as a NumPy array a device array its caller gives up.
+
+        ``to_numpy``, but free to share the array's memory: nothing else may read
+        or write the array afterwards.
+
+        Args:
+            array (Any): Array on this backend.
+
+        Returns:
+            np.ndarray: Its values on the host.
+        """
+        return self.to_numpy(array)
+
     def copy_field(self, array: Any) -> Any:
         """Return a duplicate of a field, without it leaving the device.
 
