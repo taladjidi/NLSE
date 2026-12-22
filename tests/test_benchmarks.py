@@ -194,6 +194,8 @@ def test_a_table_that_is_not_there_is_not_invented():
         ("void pair_pass<(bool)1>(const float2 *)", "fused-axis line pass"),
         ("void polariton_pass<(bool)0>(const float2 *)", "fused-axis line pass"),
         ("col_pass", "fused-axis column pass"),
+        ("axis_line", "fused-axis line pass"),
+        ("axis_col", "fused-axis column pass"),
         ("polariton_col", "fused-axis column pass"),
         (
             "entrypoint_nx2048_ny1_prec0_trp14_lyt0_twd0_eptx16_1_1_bpb1_mincta5",
