@@ -61,7 +61,7 @@ under 3; 16 CPU threads, pyopencl 2026.1.2, mlx 0.32.0
 ([optimization log](optimization-log.md#what-the-machine-allows)). Not run
 again since, but for CL: the fused-axis passes of 2026-12-22, median of 5
 interleaved rounds under a load of 14 to 19, its memory share against the
-ceilings of 2026-12-04, the others not measured. Ceilings: memory 353–403 GB/s
+ceilings of 2026-12-04, the others from one roofline run that day. Ceilings: memory 353–403 GB/s
 (GPU), 231–246 GB/s (CPU); FP32 FMA 8.55–9.54 TFLOP/s (GPU), 1.43–1.52 TFLOP/s
 (CPU); sin+cos+exp 73.9–77.0 G/s (GPU), 6.1–7.0 G/s (CPU).
 
