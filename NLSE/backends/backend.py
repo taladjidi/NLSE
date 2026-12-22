@@ -133,7 +133,10 @@ class LinearStep:
     unnorm_ifft: bool
     # (rows, columns) of it from _propagator_factors, (rows, columns, offsets)
     # where the field steps by increment, or None where the dispersion has a
-    # cross term or the propagator is not one the solver built.
+    # cross term or the propagator is not one the solver built. A coupled pair's,
+    # None unless the backend takes_component_factors: such a tuple per component,
+    # or DDGPE's ((values,), None), its exciton's P - 1 flat over the grid, one
+    # value or one per member, and its cavity's not in factors.
     factors: tuple | None
 
 
@@ -345,6 +348,10 @@ class Backend(ABC):
     # open_segment steps a chi(I) segment (Segment.chi set) through its table,
     # and raises its peak. Where False a chi run steps on a HostStepper.
     takes_chi_segments = False
+
+    # open_segment reads a 2D coupled segment's propagators as one factor per axis
+    # and component (LinearStep.factors). Where False they are not built.
+    takes_component_factors = False
 
     # open_segment steps a radial line's segment (Segment.hankel set) on its Hankel
     # matrix. Where False NLSE_radial steps on a HostStepper.

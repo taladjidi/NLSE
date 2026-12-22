@@ -2327,7 +2327,7 @@ class OpenCLKernels:
 
         # Strang: Rabi and NL half-steps before the linear step
         if splitting is Splitting.STRANG:
-            self._coupled_nonlinear(
+            self.coupled_nonlinear_step(
                 A, V1_scaled, V2_scaled, dz, physics, opening, plan.grid_rank
             )
 
@@ -2335,7 +2335,7 @@ class OpenCLKernels:
         if A.dtype == INCREMENT_DTYPE:
             with self._increment_lock:
                 stepped = self._increment_of(A, propagator, plan, unnorm_ifft)
-                self._coupled_nonlinear(
+                self.coupled_nonlinear_step(
                     A,
                     V1_scaled,
                     V2_scaled,
@@ -2350,12 +2350,12 @@ class OpenCLKernels:
         # Linear step: FFT → propagator multiply → IFFT (on full 2*N_sq)
         self.linear_step(A, propagator, plan, unnorm_ifft)
 
-        self._coupled_nonlinear(
+        self.coupled_nonlinear_step(
             A, V1_scaled, V2_scaled, dz, physics, closing, plan.grid_rank
         )
         return A
 
-    def _coupled_nonlinear(
+    def coupled_nonlinear_step(
         self, A, V1, V2, dz, physics, placement, grid_rank, increment=None
     ):
         """Launch the coupled nonlinear step and its Rabi rotation, once per member.

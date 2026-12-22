@@ -16,9 +16,7 @@ _KERNELS: dict = {}
 
 
 class FusedAxisKernels(FusedAxisPasses):
-    """line_pass and col_pass on the current device.
-
-    line_pass takes one column whatever the shape's tile, which is col_pass's.
+    """The passes on the current device, a line pass's tile its own (``_shapes``).
 
     Args:
         shape (PassShape): The length, and how a block shares it out.
@@ -32,12 +30,12 @@ class FusedAxisKernels(FusedAxisPasses):
         """Compile kernel ``name``."""
         smem = self._shapes[name].local_bytes
         per_sm = cp.cuda.Device().attributes["MaxSharedMemoryPerMultiprocessor"]
-        if name == "line_pass":
+        if defines["COLUMN_"]:
+            held = COLUMN_BLOCKS_PER_SM * smem <= per_sm
+            bound = f", {COLUMN_BLOCKS_PER_SM if held else 1}"
+        else:
             # no bound: one of 1 lets nvcc take registers till a block an SM is left
             bound = ""
-        else:
-            fits = COLUMN_BLOCKS_PER_SM * smem <= per_sm
-            bound = f", {COLUMN_BLOCKS_PER_SM if fits else 1}"
         source = templating.fused_axis_source("CUDA", {**defines, "MIN_GROUPS_": bound})
         kernel = cp.RawModule(code=source, options=NVRTC_OPTIONS).get_function(name)
         kernel.max_dynamic_shared_size_bytes = smem
@@ -54,6 +52,15 @@ class FusedAxisKernels(FusedAxisPasses):
         )
 
 
+def fits(shape: PassShape) -> bool:
+    """Whether a block of the shape is within the current device's limits."""
+    attributes = cp.cuda.Device().attributes
+    return (
+        shape.local_bytes <= attributes["MaxSharedMemoryPerBlockOptin"]
+        and shape.threads <= attributes["MaxThreadsPerBlock"]
+    )
+
+
 def column_tiles(n: int, slots: int) -> tuple:
     """Return the ``COLUMN_TILES`` a col_pass block of length n may take here.
 
@@ -64,14 +71,7 @@ def column_tiles(n: int, slots: int) -> tuple:
         n (int): The length, one of ``LENGTHS``.
         slots (int): Points a thread holds.
     """
-    attributes = cp.cuda.Device().attributes
-    return tuple(
-        t
-        for t in COLUMN_TILES
-        if PassShape(n, slots, t).local_bytes
-        <= attributes["MaxSharedMemoryPerBlockOptin"]
-        and PassShape(n, slots, t).threads <= attributes["MaxThreadsPerBlock"]
-    )
+    return tuple(t for t in COLUMN_TILES if fits(PassShape(n, slots, t)))
 
 
 def kernels(n: int, slots: int, tile: int | None = None) -> FusedAxisKernels | None:

@@ -6,7 +6,7 @@ from typing import Any, ClassVar
 import numpy as np
 from scipy.constants import c, epsilon_0
 
-from ..backends.backend import Coupling, Splitting
+from ..backends.backend import Coupling, LinearStep, Splitting
 from ..kernels import moments
 from ..kernels.batching import scalar_value
 from ..kernels.templating import Rk4StageMode
@@ -1016,6 +1016,16 @@ class CNLSE(NLSE):
     def _native_bypassed(self, *, rk4: bool) -> tuple[type, tuple]:
         """Return CNLSE and the coupled steps' names a native segment replaces."""
         return CNLSE, COUPLED_RK4_BYPASSED if rk4 else COUPLED_BYPASSED
+
+    def _linear_step(self, delta_z: float, rows: int) -> LinearStep:
+        """Return the pair's linear sub-step of ``delta_z``, as ``NLSE._linear_step``.
+
+        Its factors are one tuple per component, where the backend takes them.
+        """
+        prop, unnorm = self._fused_propagator(self.propagator)
+        taken = self._backend.takes_component_factors
+        factors = self._plane_factors(prop, unnorm) if taken else None
+        return LinearStep(delta_z, prop, unnorm, factors)
 
     def _native_coupling(self) -> Coupling:
         """Return the second component's constants and the cross terms, per component."""

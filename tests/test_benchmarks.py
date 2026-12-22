@@ -191,7 +191,10 @@ def test_a_table_that_is_not_there_is_not_invented():
         # cub name is shortened, and line_pass_chi follows line_pass (not in those runs).
         ("void line_pass<(bool)1>(const float2 *, float2 *)", "fused-axis line pass"),
         ("void line_pass_chi<(bool)0>(const float2 *)", "fused-axis line pass"),
+        ("void pair_pass<(bool)1>(const float2 *)", "fused-axis line pass"),
+        ("void polariton_pass<(bool)0>(const float2 *)", "fused-axis line pass"),
         ("col_pass", "fused-axis column pass"),
+        ("polariton_col", "fused-axis column pass"),
         (
             "entrypoint_nx2048_ny1_prec0_trp14_lyt0_twd0_eptx16_1_1_bpb1_mincta5",
             "transform",

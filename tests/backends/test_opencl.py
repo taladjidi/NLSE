@@ -442,9 +442,9 @@ class TestIncrementKernels:
         step = (V1, V2, INCREMENT_PHYSICS[0], COUPLED_PHYSICS, placement, 2)
         fused = cla.to_device(self.queue, A)
         increment = cla.to_device(self.queue, B)
-        self.kernels._coupled_nonlinear(fused, *step, increment)
+        self.kernels.coupled_nonlinear_step(fused, *step, increment)
         plain = cla.to_device(self.queue, A + B)
-        self.kernels._coupled_nonlinear(plain, *step)
+        self.kernels.coupled_nonlinear_step(plain, *step)
         np.testing.assert_array_equal(fused.get(), plain.get())
 
     @pytest.mark.parametrize("shape", INCREMENT_GRIDS)

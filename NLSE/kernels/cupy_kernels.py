@@ -1648,7 +1648,7 @@ class CUDAKernels:
         closing = RabiPlacement.NONE if omega is None else RabiPlacement.AFTER
 
         if splitting is Splitting.STRANG:
-            self._coupled_nonlinear(
+            self.coupled_nonlinear_step(
                 A, V1_scaled, V2_scaled, dz, physics, opening, plan.grid_rank
             )
 
@@ -1657,12 +1657,12 @@ class CUDAKernels:
         else:
             self.linear_step(A, propagator, plan, unnorm_ifft)
 
-        self._coupled_nonlinear(
+        self.coupled_nonlinear_step(
             A, V1_scaled, V2_scaled, dz, physics, closing, plan.grid_rank
         )
         return A
 
-    def _coupled_nonlinear(self, A, V1, V2, dz, physics, placement, grid_rank):
+    def coupled_nonlinear_step(self, A, V1, V2, dz, physics, placement, grid_rank):
         """Launch the interleaved nonlinear step and its Rabi rotation, per member.
 
         Args:

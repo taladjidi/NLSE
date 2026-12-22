@@ -38,7 +38,7 @@ import cupyx.scipy.fft as _cufft
 from cupyx.scipy.fftpack import get_fft_plan
 
 from ..kernels import cupy_fused_axis as fa
-from ..kernels.fused_axis import GRID_AXES
+from ..kernels.fused_axis import GRID_AXES, PassShape, Stepped
 
 # Rewrites a store callback's block. A launch rather than a host-to-device
 # copy, which a CUDA graph capture forbids from pageable memory: Yoshida's
@@ -468,6 +468,7 @@ class CUPYBackend(Backend):
     supports_unnormalized_ifft = True
     has_linear_nonlinear_step = True
     takes_chi_segments = True
+    takes_component_factors = True
     has_fused_rk4_stage_update = True
     has_fused_rk4_final_update = True
     has_fused_rk4_stage = True
@@ -738,7 +739,13 @@ class CuPyFusedAxis(FusedAxisDevice):
         except ValueError:
             return None
 
-    def passes(self, shape: tuple, axes: int, *, potential: bool) -> tuple | None:
+    def concatenate(self, arrays: tuple) -> Any:
+        """Return one-dimensional arrays end to end."""
+        return cp.concatenate(arrays)
+
+    def passes(
+        self, shape: tuple, axes: int, *, potential: bool, stepped: Stepped
+    ) -> tuple | None:
         """Return a shape's ``(line kernels, column kernels or None)``, or None.
 
         None where its grids outnumber a launch's, where cuFFT's path stepped it
@@ -748,6 +755,7 @@ class CuPyFusedAxis(FusedAxisDevice):
             shape (tuple): The field's.
             axes (int): Transformed axes, 1 or 2.
             potential (bool): Whether the run applies a potential.
+            stepped (Stepped): What the passes step.
         """
         # Loaded here: through cpu_tuning, it loads libnlse_cpu.
         from . import cuda_tuning
@@ -755,8 +763,11 @@ class CuPyFusedAxis(FusedAxisDevice):
         ny, nx = (1, *shape[-axes:])[-2:]
         if axes == GRID_AXES and math.prod(shape) // (ny * nx) > _max_grids():
             return None
+        # A pair's shared memory, the same for any slots, may be past an older device's.
+        if not fa.fits(PassShape(nx, cuda_tuning.UNTUNED, stepped.lines)):
+            return None
         line_slots, column_slots, tile, serve = cuda_tuning.slots(
-            shape, axes, self.backend, potential=potential
+            shape, axes, self, potential=potential, stepped=stepped
         )
         if not serve:
             return None

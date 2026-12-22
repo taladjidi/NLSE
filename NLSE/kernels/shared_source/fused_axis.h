@@ -1,15 +1,20 @@
 // The fused-axis split step, complex64, for CUDA and OpenCL C: a 2D step is two
-// passes (col_pass, then line_pass) and a 1D step one, each from real space to
+// passes (col_pass, then line_pass or a coupled pair's pair_pass; or
+// polariton_col, then polariton_pass) and a 1D step one, each from real space to
 // real space, each adding the increment IFFT((P - 1)/N FFT(A)) to the field
 // (NLSE._steps_by_increment). Stockham FFTs, E_ points per thread in registers,
 // natural order in and out. templating.fused_axis_source prepends the dialect's
 // words, nonlinear_step.cuh and chi_medium.h's device functions, and defines
-// COLUMN_ (1: col_pass, 0: line_pass) and N_, E_, C_ (columns a group), STAGES_
-// (a STAGE per radix, each at most E_), EACH_SLOT_ (SLOT(0) to SLOT(E_ - 1)),
+// the kernel to build, COLUMN_ (1: a column pass, 0: a line's), PAIR_ (1:
+// pair_pass) and POLARITON_ (1: polariton_col or polariton_pass), and
+// N_, E_, C_ (columns a group), STAGES_ (a STAGE per radix, each at most E_),
+// EACH_SLOT_ (SLOT(0) to SLOT(E_ - 1)), EACH_HALF_ (to SLOT(E_ / 2 - 1)),
 // PAD_SHIFT_ (a float of padding every 2**PAD_SHIFT_ of a line's plane, 0 for none),
 // SPAD_ (floats of a padded plane), PLANES_ (2: re and im exchanged at once, 1: in
 // turn through one plane), MIN_GROUPS_ (CUDA's launch bound), and for
-// line_pass PART_ (1: a grid's lines), MEDIUM_ and KERR_CONSTANTS_.
+// line_pass and pair_pass PART_ (1: a grid's lines), for line_pass MEDIUM_ and
+// KERR_CONSTANTS_, for the pairs' PAIR_CONSTANTS_ (floats a pair's row holds), and
+// for polariton_pass OPENS_ (1: the one that opens a run).
 // The inlined functions take the stage's shape as constant arguments, which fold.
 
 #define T_ (N_ / E_)
@@ -133,27 +138,232 @@ INLINE void fft(float2 *x, const int j, GLOBAL const float2 *RESTRICT tw, LOCAL 
 }
 
 #if COLUMN_
-// C_ columns of an (N_, nx) grid per group, MEMBER the grid of the batch: FFT down
-// the column, x rows[ky] (the increment's row factor, 1/N in it), IFFT, into out.
-PASS(C_ * T_) col_pass(
-    GLOBAL const float2 *RESTRICT A, GLOBAL float2 *RESTRICT out, GLOBAL const float2 *RESTRICT tw,
-    GLOBAL const float2 *RESTRICT rows, const int nx) {
-  GROUP_ARRAY(smem, SPAD_ * C_ * PLANES_);
+// A thread's column of an (N_, nx) grid, from a to o: FFT down it, x the increment's
+// factor (1/N in it), IFFT. Row ky takes factor[ky * stride]: stride 1 for a row
+// factor, nx for a column of a factor on the grid.
+INLINE void column_steps(
+    GLOBAL const float2 *a, GLOBAL float2 *o, GLOBAL const float2 *RESTRICT tw,
+    GLOBAL const float2 *RESTRICT factor, LOCAL float *s, const int nx, const int stride) {
   const int c = LOCAL_ID % C_, j = LOCAL_ID / C_;
-  // The column in 32 bits: in 64 the pass is 7% slower at 1024 (RTX 3050, CUDA).
-  const size_t first = (size_t)MEMBER * N_ * nx + GROUP_ID * C_ + c;
-  GLOBAL const float2 *a = A + first;
-  GLOBAL float2 *o = out + first;
   float2 x[E_];
 #pragma unroll
   for (int m = 0; m < E_; ++m) x[m] = a[(size_t)(j + m * T_) * nx];
-  fft(x, j, tw, smem, C_, c, SPAD_ * C_, -1);
+  fft(x, j, tw, s, C_, c, SPAD_ * C_, -1);
 #pragma unroll
-  for (int m = 0; m < E_; ++m) x[m] = cmul(x[m], CONSTANT_AT(rows, j + m * T_));
-  fft(x, j, tw, smem, C_, c, SPAD_ * C_, 1);
+  for (int m = 0; m < E_; ++m) x[m] = cmul(x[m], CONSTANT_AT(factor, (j + m * T_) * stride));
+  fft(x, j, tw, s, C_, c, SPAD_ * C_, 1);
 #pragma unroll
   for (int m = 0; m < E_; ++m) o[(size_t)(j + m * T_) * nx] = x[m];
 }
+
+#if !POLARITON_
+// C_ columns of an (N_, nx) grid per group, MEMBER the grid of the batch, by
+// rows[ky], the increment's row factor, into out. Grid g takes factor
+// g % row_factors: 1, or a coupled pair's component's.
+PASS(C_ * T_) col_pass(
+    GLOBAL const float2 *RESTRICT A, GLOBAL float2 *RESTRICT out, GLOBAL const float2 *RESTRICT tw,
+    GLOBAL const float2 *RESTRICT rows, const int nx, const int row_factors) {
+  GROUP_ARRAY(smem, SPAD_ * C_ * PLANES_);
+  // The column in 32 bits: in 64 the pass is 7% slower at 1024 (RTX 3050, CUDA).
+  const size_t first = (size_t)MEMBER * N_ * nx + GROUP_ID * C_ + LOCAL_ID % C_;
+  column_steps(A + first, out + first, tw, rows + (MEMBER % row_factors) * N_, smem, nx, 1);
+}
+#else
+// col_pass in place on part, by the cavity's increment on the whole grid, member g's
+// plane g % planes of the cavities' in P: every other one, an exciton's ahead of each.
+PASS(C_ * T_) polariton_col(
+    GLOBAL float2 *part, GLOBAL const float2 *RESTRICT tw, GLOBAL const float2 *RESTRICT P,
+    const int nx, const unsigned int planes) {
+  GROUP_ARRAY(smem, SPAD_ * C_ * PLANES_);
+  const size_t size = (size_t)N_ * nx, column = GROUP_ID * C_ + LOCAL_ID % C_;
+  GLOBAL float2 *grid = part + MEMBER * size + column;
+  column_steps(grid, grid, tw, P + ((MEMBER % planes) * 2 + 1) * size + column, smem, nx, nx);
+}
+#endif
+
+#elif PAIR_ || POLARITON_
+// A coupled pair's medium at a line: V1 and V2 its components' potentials there
+// (both or neither null), then its member's constants, in nlse_coupled_element's
+// order.
+struct Pair {
+  GLOBAL const float *V1, *V2;
+  float alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2;
+};
+
+// The Pair of line l of a component, its potentials' lines l % their count.
+INLINE struct Pair pair_at(
+    const size_t l, const size_t member, GLOBAL const float *V1, GLOBAL const float *V2,
+    const INDEX v1_lines, const INDEX v2_lines, GLOBAL const float *RESTRICT constants) {
+  GLOBAL const float *own = constants + PAIR_CONSTANTS_ * member;
+  struct Pair pair = {V1, V2, own[0], own[1], own[2], own[3], own[4], own[5], own[6], own[7]};
+  if (V1 != 0) {
+    pair.V1 = V1 + (l % v1_lines) * N_;
+    pair.V2 = V2 + (l % v2_lines) * N_;
+  }
+  return pair;
+}
+
+// N(h) of the pair at the line's point p.
+INLINE void pair_medium(const struct Pair *pair, float2 *a1, float2 *a2, const float h, const int p) {
+  if (pair->V1 == 0)
+    nlse_coupled_element(a1, a2, p, h, pair->alpha1, pair->alpha2, pair->g11, pair->g12,
+                         pair->g21, pair->g22, pair->Isat1, pair->Isat2);
+  else
+    nlse_coupled_element_v(a1, a2, pair->V1, pair->V2, p, h, pair->alpha1, pair->alpha2, pair->g11,
+                           pair->g12, pair->g21, pair->g22, pair->Isat1, pair->Isat2);
+}
+
+// A member's Rabi rotation, its cos - 1 and sin (rabi_rotate); zeros where rotation is
+// null, which pair_turn skips.
+INLINE float2 turn_of(GLOBAL const float *RESTRICT rotation, const size_t member) {
+  return rotation == 0 ? make_float2(0.f, 0.f) : make_float2(rotation[2 * member], rotation[2 * member + 1]);
+}
+INLINE void pair_turn(float2 *a1, float2 *a2, const float2 turn) {
+  if (turn.x != 0.f || turn.y != 0.f) rabi_rotate(a1, a2, turn.x, turn.y);
+}
+
+#if PAIR_
+#define HALF_ (E_ / 2)
+
+// N(dz), the Rabi rotation, N(dz2) at the line's point p.
+INLINE void pair_join(const struct Pair *pair, float2 *a1, float2 *a2, const float dz, const float2 turn, const float dz2, const int p) {
+  pair_medium(pair, a1, a2, dz, p);
+  pair_turn(a1, a2, turn);
+  if (dz2 != 0.f) pair_medium(pair, a1, a2, dz2, p);
+}
+
+// Line l of each component of a coupled pair, a member's `rows` lines of the first ahead
+// of the second's, per group of 2 T_ threads: each half of the group transforms one, as
+// line_pass with an increment P, then the halves trade half their points and step both
+// components there. P and W hold a component's N_ values after the other's.
+PASS(2 * T_) pair_pass(
+    GLOBAL const float2 *src, GLOBAL float2 *dst, GLOBAL const float2 *RESTRICT tw,
+    GLOBAL const float2 *RESTRICT P, GLOBAL const float2 *RESTRICT part, GLOBAL const float2 *RESTRICT W,
+    const int rows, GLOBAL const float *RESTRICT V1, GLOBAL const float *RESTRICT V2,
+    const INDEX v1_lines, const INDEX v2_lines, GLOBAL const float *RESTRICT constants,
+    const float dz, GLOBAL const float *RESTRICT rotation, const float dz2) {
+  GROUP_ARRAY(smem, 2 * PLANES_ * SPAD_);
+  const int c = LOCAL_ID / T_, j = LOCAL_ID % T_;
+  const size_t l = GROUP_ID, member = l / rows;
+  const size_t first = (member * rows + l) * N_, second = first + (size_t)rows * N_;
+  const size_t line = c ? second : first;
+  LOCAL float *s = smem + c * PLANES_ * SPAD_;
+  float2 x[E_], a0[E_];
+#pragma unroll
+  for (int m = 0; m < E_; ++m) x[m] = src[line + j + m * T_];
+#pragma unroll
+  for (int m = 0; m < E_; ++m) a0[m] = x[m];
+  fft(x, j, tw, s, 1, 0, SPAD_, -1);
+#if PART_
+  if (part != 0) {  // tested at run time, as line_pass does
+    float2 y[E_];
+#pragma unroll
+    for (int m = 0; m < E_; ++m) y[m] = part[line + j + m * T_];
+    fft(y, j, tw, s, 1, 0, SPAD_, -1);
+#pragma unroll
+    for (int m = 0; m < E_; ++m) x[m] = cadd(cmul(x[m], CONSTANT_AT(W, c * N_ + j + m * T_)), y[m]);
+  }
+#endif
+#pragma unroll
+  for (int m = 0; m < E_; ++m) x[m] = cmul(x[m], CONSTANT_AT(P, c * N_ + j + m * T_));
+  fft(x, j, tw, s, 1, 0, SPAD_, 1);
+#pragma unroll
+  for (int m = 0; m < E_; ++m) x[m] = cadd(a0[m], x[m]);
+  // The first component steps the line's first half, the second its second: the other
+  // half goes through one plane, re in its first half and im in its second.
+  const int mul = 1, off = 0;  // SIDX's
+#pragma unroll
+  for (int m = 0; m < HALF_; ++m) {
+    const float2 v = c ? x[m] : x[m + HALF_];
+    s[SIDX(j + m * T_)] = v.x;
+    s[SIDX(j + (m + HALF_) * T_)] = v.y;
+  }
+  SYNC();
+  LOCAL const float *got = smem + (1 - c) * PLANES_ * SPAD_;
+  const struct Pair pair = pair_at(l, member, V1, V2, v1_lines, v2_lines, constants);
+  const float2 turn = turn_of(rotation, member);
+#define SLOT(m) { \
+    const int p = j + ((m) + c * HALF_) * T_; \
+    const float2 mine = c ? x[(m) + HALF_] : x[m]; \
+    const float2 other = make_float2(got[SIDX(j + (m) * T_)], got[SIDX(j + ((m) + HALF_) * T_)]); \
+    float2 a1 = c ? other : mine, a2 = c ? mine : other; \
+    pair_join(&pair, &a1, &a2, dz, turn, dz2, p); \
+    dst[first + p] = a1; \
+    dst[second + p] = a2; \
+  }
+  EACH_HALF_
+#undef SLOT
+}
+
+#else
+// A driven pair's additive drive at a line: pump and probe its two profiles there, each
+// null for none, each times its rate.
+struct Kick {
+  GLOBAL const float2 *pump, *probe;
+  float2 pump_rate, probe_rate;
+};
+INLINE float2 kicked(const struct Kick *kick, float2 a, const int p) {
+  if (kick->pump != 0) a = cadd(a, cmul(kick->pump[p], kick->pump_rate));
+  if (kick->probe != 0) a = cadd(a, cmul(kick->probe[p], kick->probe_rate));
+  return a;
+}
+
+// Line l of each component of an exciton-photon pair, laid out as pair_pass's, per group
+// of T_ threads: each adds its increment, then N(dz) R K R2 N(dz2) steps the two, a zero
+// dz or a null rotation skipped. The exciton's increment is a number, turns[member % planes],
+// so it takes no transform. part holds the cavity's lines alone, `rows` a member,
+// transformed along the line: IFFT(part), after polariton_col, is the cavity's increment,
+// and the transform of the stepped cavity goes back into part. The pass that opens a run
+// (OPENS_) adds no increment.
+PASS(T_) polariton_pass(
+    GLOBAL const float2 *src, GLOBAL float2 *dst, GLOBAL float2 *part, GLOBAL const float2 *RESTRICT tw,
+    GLOBAL const float2 *RESTRICT turns, const unsigned int planes, const int rows,
+    GLOBAL const float *RESTRICT V1, GLOBAL const float *RESTRICT V2, const INDEX v1_lines,
+    const INDEX v2_lines, GLOBAL const float *RESTRICT constants, const float dz,
+    GLOBAL const float *RESTRICT rotation, GLOBAL const float2 *RESTRICT pump,
+    GLOBAL const float2 *RESTRICT probe, const INDEX pump_lines, const INDEX probe_lines,
+    const float2 pump_rate, const float2 probe_rate, GLOBAL const float *RESTRICT rotation2,
+    const float dz2) {
+  GROUP_ARRAY(smem, SPAD_ * PLANES_);
+  const int j = LOCAL_ID;
+  const size_t l = GROUP_ID, member = l / rows;
+  const size_t first = (member * rows + l) * N_, second = first + (size_t)rows * N_;
+  float2 x[E_];
+#if !OPENS_
+#pragma unroll
+  for (int m = 0; m < E_; ++m) x[m] = part[l * N_ + j + m * T_];
+  fft(x, j, tw, smem, 1, 0, SPAD_, 1);
+#endif
+  const struct Pair pair = pair_at(l, member, V1, V2, v1_lines, v2_lines, constants);
+  const float2 turn = turn_of(rotation, member), turn2 = turn_of(rotation2, member);
+  const float2 exciton = turns[member % planes];
+  const struct Kick kick = {pump == 0 ? pump : pump + (l % pump_lines) * N_,
+                            probe == 0 ? probe : probe + (l % probe_lines) * N_, pump_rate, probe_rate};
+#if OPENS_
+#define INCREMENT(m)
+#else
+#define INCREMENT(m) a1 = cadd(a1, cmul(a1, exciton)); a2 = cadd(a2, x[m]);
+#endif
+#define SLOT(m) { \
+    const int p = j + (m) * T_; \
+    float2 a1 = src[first + p], a2 = src[second + p]; \
+    INCREMENT(m) \
+    if (dz != 0.f) pair_medium(&pair, &a1, &a2, dz, p); \
+    pair_turn(&a1, &a2, turn); \
+    a2 = kicked(&kick, a2, p); \
+    pair_turn(&a1, &a2, turn2); \
+    if (dz2 != 0.f) pair_medium(&pair, &a1, &a2, dz2, p); \
+    dst[first + p] = a1; \
+    dst[second + p] = a2; \
+    x[m] = a2; \
+  }
+  EACH_SLOT_
+#undef SLOT
+  fft(x, j, tw, smem, 1, 0, SPAD_, -1);
+#pragma unroll
+  for (int m = 0; m < E_; ++m) part[l * N_ + j + m * T_] = x[m];
+}
+#endif
 #else
 
 // The real-space step of one point, idx its potential's, by medium: Kerr
