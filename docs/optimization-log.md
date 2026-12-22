@@ -4634,7 +4634,7 @@ and two kernels between them, 112 bytes a point; CUPY's passes move 40
 turns into CUDA C or OpenCL C, and `backends/fused_axis.py` steps both. The
 passes take what they took on CUDA: complex64, axes of 256 to 4096 points that
 are powers of two, one or two of them, Lie, Strang and Yoshida, batches, a real
-or complex potential, a medium per member or on a grid. RK4, complex128, the
+potential, a medium per member or on a grid. RK4, complex128, the
 coupled solvers and 3D keep VkFFT.
 
 `benchmarks/profile_backends.py`'s case is lossless; this one is the lossy,
