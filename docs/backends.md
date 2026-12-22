@@ -209,12 +209,13 @@ batched plan.
 
 ### Fused-axis passes
 
-CUPY and OpenCL step `complex64` lines and grids of 256 to 4096 points an axis
-in passes of their own (`kernels/shared_source/fused_axis.h`, one source for
-both), where the tuner finds them faster. The field stays in real space between
-steps: a pass transforms one axis there and back, multiplies by the
-propagator's factor in between, and the last pass of a step takes the nonlinear
-step too. Through cuFFT, a 2D step sweeps the field four times.
+CUPY and OpenCL step `complex64` lines and grids of 256 to 4096 points an axis,
+and volumes of 64 to 4096, all powers of two, in passes of their own
+(`kernels/shared_source/fused_axis.h`, one source for both), where the tuner
+finds them faster. The field stays in real space between steps: a pass
+transforms one axis there and back, multiplies by the propagator's factor in
+between, and the last pass of a step takes the nonlinear step too. Through
+cuFFT, a 2D step sweeps the field four times.
 
 | Run | Passes a linear sub-step | Conditions |
 |-----|--------------------------|------------|
@@ -223,23 +224,26 @@ step too. Through cuFFT, a 2D step sweeps the field four times.
 | One field on a grid, axes in turn | 1, and one more a launch | a propagator that is a product of one factor per axis (`NLSE`, `GPE`) |
 | One field on a grid, non-local | 3 | as above, for the response too; Kerr medium |
 | One field on a grid, RK4 | 4 a step | as above; Kerr medium, local |
+| One field on a volume (`NLSE_3d`) | 2, and one more a launch | a propagator that is a product of one factor per axis; local medium |
 | A `CNLSE` or `CNLSE_1d` pair | as one field, 1 or 2 | Kerr medium, constants shared by the batch or one per pair |
 | A `DDGPE` pair | 2 | the drive of `laser_excitation` included |
 
 All of them take a batch, a potential that is absent or real, and every
 splitting. One field's `alpha`, `n2` and `Isat` are shared, one per member, or
 maps over the grid; its medium may be a chi(I) table. Everything else steps
-through cuFFT or VkFFT: `complex128`, other lengths, volumes, a complex
-potential, a reservoir, a pair with a constant on the grid, RK4 or a non-local
-response on a line, on a pair or in a chi(I) medium.
+through cuFFT or VkFFT: `complex128`, other lengths, a complex potential, a
+reservoir, a pair with a constant on the grid, RK4 or a non-local response on a
+line, on a volume, on a pair or in a chi(I) medium.
 
 With the axes in turn, a step shares its passes with its neighbours: the linear
 steps along the two axes commute, so a pass closes one step and opens the next,
 and n steps take n + 1 passes of 16 B a point, against 40 B a point for the two
 passes of a step. A launch of one step, as beside a callback, has no neighbour
-to share with. With two passes a step, the half nonlinear step that opens a
-Strang or Yoshida run takes one more. A `DDGPE` pair transforms its cavity
-alone, since its exciton's propagator is one number.
+to share with. On a volume, the passes along x and t are those of a grid, and
+one along y, a linear step alone, goes between them: 32 B a point and a step.
+With two passes a step, the half nonlinear step that opens a Strang or Yoshida
+run takes one more. A `DDGPE` pair transforms its cavity alone, since its
+exciton's propagator is one number.
 
 On lines, one launch takes many steps: a line, or a pair's two, goes back to
 local memory after its nonlinear step instead of being written out. A launch

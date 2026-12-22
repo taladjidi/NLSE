@@ -76,6 +76,10 @@
   bytes a point instead of 624 and no copy a slope, where each parameter has one
   value a field (`libnlse_cpu` ABI 22). @@C2@@ (`docs/optimization-log.md`,
   "RK4 in the mixed domain on the CPU"). Such a run holds four more fields.
+- **`NLSE_3d` steps in passes of one axis on CUPY and OpenCL** where the tuner
+  finds them faster: `complex64`, a local medium, 64 to 4096 points an axis, in
+  powers of two ([Fused-axis passes](docs/backends.md#fused-axis-passes)). Each
+  volume is measured once.
 - **A 1D run takes many steps in one launch on CUPY and OpenCL**, up to 64
   linear sub-steps (`NLSE_1d`, `CNLSE_1d` and batches of them, complex64, 256
   to 4096 points): the lines stay in the GPU's local memory between steps. A
