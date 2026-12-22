@@ -1076,8 +1076,13 @@ class OpenCLKernels:
         real = np.dtype(A.dtype).type(0).real.dtype
         inverse_host = (1 / moments.member_isat(isat, members)).astype(real)
         with LAUNCH_LOCK:
-            inverse, partials = self._moment_scratch(members, real)
-            cl.enqueue_copy(self.queue, inverse, inverse_host)
+            partials = self._moment_scratch(members, real)
+            # created with its contents: a copy into one kept would wait for the GPU
+            inverse = cl.Buffer(
+                self.context,
+                cl.mem_flags.READ_ONLY | cl.mem_flags.COPY_HOST_PTR,
+                hostbuf=inverse_host,
+            )
             kernel(
                 self.queue,
                 (group * moments.GROUPS, members),
@@ -1124,25 +1129,20 @@ class OpenCLKernels:
         return self._moment_kernels[dtype]
 
     def _moment_scratch(self, members, real):
-        """Return the saturation and partials buffers for this many members.
+        """Return the partials buffer for this many members.
 
         Args:
             members (int): Members of the field.
             real (np.dtype): Real width of the field.
 
         Returns:
-            tuple: The saturations' ``cl.Buffer`` and the ``cla.Array`` of
-                ``(members, GROUPS, MOMENTS)`` partials.
+            cla.Array: ``(members, GROUPS, MOMENTS)`` partials.
         """
         key = (members, np.dtype(real).str)
         if key not in self._moment_buffers:
-            inverse = cl.Buffer(
-                self.context, cl.mem_flags.READ_ONLY, members * np.dtype(real).itemsize
-            )
-            partials = cla.empty(
+            self._moment_buffers[key] = cla.empty(
                 self.queue, (members, moments.GROUPS, moments.MOMENTS), real
             )
-            self._moment_buffers[key] = (inverse, partials)
         return self._moment_buffers[key]
 
     def _radial_kernel(self, dtype):

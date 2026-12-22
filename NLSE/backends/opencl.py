@@ -27,6 +27,25 @@ from ..kernels.cl import LAUNCH_LOCK, OpenCLKernels
 from ..kernels.cl_fused_axis import OpenCLPasses, fits
 from ..kernels.fused_axis import PassShape
 
+# Bytes. An upload up to here is a buffer created with its contents, which does not wait
+# for the GPU: 0.014 ms against 0.7 for to_device while it computes, but 11 against 6-8
+# at 128 MB (M3 Max, PyOpenCL 2026.1.2, 2026-12-22).
+CREATED_UPLOAD_LIMIT = 8 << 20
+
+
+def _upload(queue: cl.CommandQueue, array: Any) -> cla.Array:
+    """Return a host array on the queue's device."""
+    if (
+        isinstance(array, np.ndarray)
+        and 0 < array.nbytes <= CREATED_UPLOAD_LIMIT
+        and array.flags.c_contiguous
+        and not array.dtype.hasobject  # to_device refuses it; a buffer would not
+    ):
+        flags = cl.mem_flags.READ_WRITE | cl.mem_flags.COPY_HOST_PTR
+        buffer = cl.Buffer(queue.context, flags, hostbuf=array)
+        return cla.Array(queue, array.shape, array.dtype, data=buffer)
+    return cla.to_device(queue, array)
+
 
 class _VkFFTPlan:
     """VkFFT plan wrapper with .fft()/.ifft()/.ifft_unnorm() API.
@@ -125,7 +144,7 @@ class OpenCLFusedAxis(FusedAxisDevice):
 
     def upload(self, host: np.ndarray) -> Any:
         """Return a host array on the device."""
-        return cla.to_device(self._queue, host)
+        return _upload(self._queue, host)
 
     def copy(self, field: Any, out: Any) -> None:
         """Copy a field into ``out``, of its shape."""
@@ -288,7 +307,7 @@ class OpenCLBackend(Backend):
             if array.flags.f_contiguous and not array.flags.c_contiguous:
                 return cla.to_device(self._queue, np.ascontiguousarray(array.get()))
             return array
-        return cla.to_device(self._queue, array)
+        return _upload(self._queue, array)
 
     def broadcast_field(self, array: Any, batch: tuple, grid_rank: int) -> Any:
         """Return the field copied up to ``(*batch, *grid)``, one grid per member.

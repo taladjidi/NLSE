@@ -250,6 +250,33 @@ def test_a_component_round_trips_through_the_device(shape, grid_rank, component)
     np.testing.assert_array_equal(field.get(), expected)
 
 
+@pytest.mark.parametrize("kind", ["contiguous", "read only", "one element"])
+def test_an_uploaded_array_keeps_its_values(kind):
+    """The device array is a copy: overwriting the host's does not reach it."""
+    backend = OpenCLBackend()
+    host = np.arange(1 if kind == "one element" else 12, dtype=np.complex64) + 1j
+    host.flags.writeable = kind != "read only"
+    expected = host.copy()
+    sent = backend.from_numpy(host)
+    host.flags.writeable = True
+    host[:] = 0
+    np.testing.assert_array_equal(sent.get(), expected)
+
+
+def test_an_array_over_the_limit_round_trips(monkeypatch):
+    """One past CREATED_UPLOAD_LIMIT goes by to_device."""
+    monkeypatch.setattr(cl_backend, "CREATED_UPLOAD_LIMIT", 8)
+    host = np.arange(12, dtype=np.float32).reshape(3, 4)
+    np.testing.assert_array_equal(OpenCLBackend().from_numpy(host).get(), host)
+
+
+def test_an_empty_array_round_trips():
+    """A buffer cannot be created from no bytes."""
+    host = np.empty((0, 3), np.complex64)
+    sent = OpenCLBackend().from_numpy(host)
+    assert sent.get().shape == host.shape
+
+
 # One field and a shared grid, a batch and a shared grid, a batch and a grid
 # per member, a batch of rank 2 and a shared grid.
 @pytest.mark.parametrize(
