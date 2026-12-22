@@ -1426,6 +1426,19 @@ halves.
 rate. Solving the complex potential's step too: its decay does not follow the
 saturation, so the clock is not shared.
 
+**Both lossy steps from their series in u (2026-12-22).** CPU kernels. `u = 2 alpha dz`, `s` the starting saturation, `m_k = x1 u1^k + x2 u2^k`, `a = s^2 m1/2`, `b = s^3 m2/6`, `c = s^4 m3/24`, `w = s u`:
+a pair takes `P = s (1 + a + (2a^2 - b) + (5a^3 - 5ab + c))`, one field `P = s (1 + s w (-1/2 + w (s/2 - 1/3) + w^2 (-1/4 + s (5/6 - 5s/8))))`.
+Largest relative error of P (x1, x2 in 0..100, loss ratios -1..1, double): one field 4.43e-5 -> 8.6e-7 at u = 0.1, 2.3e-6 -> 5.3e-8 at 0.05; pair 1.31e-7 and 8.2e-9, unchanged; pair's amplitude 4.3e-8 -> 4.5e-9 at 0.1.
+The CUDA and OpenCL kernels take the same series from one shared header, `NLSE/kernels/shared_source/loss_series.h`, and on the CPU too `sqrt(1 - z) - 1` became a polynomial in `z`.
+ns an element, before -> after; one thread, 4096 points in cache, best of 15, M3 Max NEON and Ryzen 3 4100 AVX2:
+
+| | M3 Max c64 | M3 Max c128 | Ryzen c64 | Ryzen c128 |
+|---|---|---|---|---|
+| one of a pair | 3.20 -> 1.96 | 7.39 -> 5.67 | 2.72 -> 2.29 | 5.87 -> 5.09 |
+| single field | 2.22 -> 1.50 | 4.99 -> 3.41 | 2.54 -> 1.85 | 5.49 -> 4.27 |
+| (lossless pair) | 1.02 | 2.56 | 1.27 | 3.10 |
+| (lossless single) | 0.96 | 2.36 | 1.30 | 3.32 |
+
 ## Cross-cutting
 
 **Propagator caching — deployed.** Linear propagators are cached by

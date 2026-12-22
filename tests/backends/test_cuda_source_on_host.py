@@ -100,9 +100,8 @@ STEPS = [
 ]
 
 # Relative to the largest output, in units of the width's epsilon. Measured
-# worst over every case here: 1.6 (Apple clang 21, arm64). A pass less in the
-# loss is 8.9e7 or more in every case under the limit at complex128, and a
-# limit of 0.5 for 0.1 is 1.9e12 in the 0.12 case.
+# worst over every case here: 1.6 (Apple clang 21, arm64). A limit of 0.5 for
+# 0.1 is 1.9e12 in the 0.12 case.
 STEP_EPS = 50
 # One or two complex products, against numpy's: measured 0.75.
 PRODUCT_EPS = 8

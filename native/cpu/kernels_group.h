@@ -41,7 +41,6 @@ struct Twin {
     }
     friend Twin min(Twin a, Twin b) { return {min(a.lo, b.lo), min(a.hi, b.hi)}; }
     friend Twin max(Twin a, Twin b) { return {max(a.lo, b.lo), max(a.hi, b.hi)}; }
-    friend Twin sqrt(Twin a) { return {sqrt(a.lo), sqrt(a.hi)}; }
     friend Twin rint(Twin a) { return {rint(a.lo), rint(a.hi)}; }
     friend Twin floor(Twin a) { return {floor(a.lo), floor(a.hi)}; }
     friend Twin two_pow(Twin a) { return {two_pow(a.lo), two_pow(a.hi)}; }

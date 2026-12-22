@@ -82,7 +82,6 @@ inline F32 operator/(F32 a, F32 b) { return _mm256_div_ps(a.v, b.v); }
 inline F32 operator-(F32 a) { return _mm256_xor_ps(a.v, _mm256_set1_ps(-0.0f)); }
 inline F32 mad(F32 a, F32 b, F32 c) { return _mm256_fmadd_ps(a.v, b.v, c.v); }
 inline F32 nmad(F32 a, F32 b, F32 c) { return _mm256_fnmadd_ps(a.v, b.v, c.v); }
-inline F32 sqrt(F32 a) { return _mm256_sqrt_ps(a.v); }
 inline F32 min(F32 a, F32 b) { return _mm256_min_ps(a.v, b.v); }
 inline F32 max(F32 a, F32 b) { return _mm256_max_ps(a.v, b.v); }
 inline F32 rint(F32 a) {
@@ -102,7 +101,6 @@ inline F64 nmad(F64 a, F64 b, F64 c) { return _mm256_fnmadd_pd(a.v, b.v, c.v); }
 // One lane of mad(), rounded as the vectors' (scatter_columns' complex multiply).
 inline float mad(float a, float b, float c) { return __builtin_fmaf(a, b, c); }
 inline double mad(double a, double b, double c) { return __builtin_fma(a, b, c); }
-inline F64 sqrt(F64 a) { return _mm256_sqrt_pd(a.v); }
 inline F64 min(F64 a, F64 b) { return _mm256_min_pd(a.v, b.v); }
 inline F64 max(F64 a, F64 b) { return _mm256_max_pd(a.v, b.v); }
 inline F64 rint(F64 a) {
@@ -290,7 +288,6 @@ inline F32 operator-(F32 a) { return _mm_xor_ps(a.v, _mm_set1_ps(-0.0f)); }
 // No FMA at this level: two roundings, as the scalar build on x86-64.
 inline F32 mad(F32 a, F32 b, F32 c) { return a * b + c; }
 inline F32 nmad(F32 a, F32 b, F32 c) { return c - a * b; }
-inline F32 sqrt(F32 a) { return _mm_sqrt_ps(a.v); }
 inline F32 min(F32 a, F32 b) { return _mm_min_ps(a.v, b.v); }
 // x86 max returns b when either is NaN (neon returns NaN): callers that need
 // NaN to win test for it themselves.
@@ -312,7 +309,6 @@ inline F64 nmad(F64 a, F64 b, F64 c) { return c - a * b; }
 // One lane of mad(), rounded as the vectors' (scatter_columns' complex multiply).
 inline float mad(float a, float b, float c) { return a * b + c; }
 inline double mad(double a, double b, double c) { return a * b + c; }
-inline F64 sqrt(F64 a) { return _mm_sqrt_pd(a.v); }
 inline F64 min(F64 a, F64 b) { return _mm_min_pd(a.v, b.v); }
 inline F64 max(F64 a, F64 b) { return _mm_max_pd(a.v, b.v); }
 inline F64 rint(F64 a) {
@@ -473,7 +469,6 @@ inline F32 operator/(F32 a, F32 b) { return vdivq_f32(a.v, b.v); }
 inline F32 operator-(F32 a) { return vnegq_f32(a.v); }
 inline F32 mad(F32 a, F32 b, F32 c) { return vfmaq_f32(c.v, a.v, b.v); }
 inline F32 nmad(F32 a, F32 b, F32 c) { return vfmsq_f32(c.v, a.v, b.v); }
-inline F32 sqrt(F32 a) { return vsqrtq_f32(a.v); }
 inline F32 min(F32 a, F32 b) { return vminq_f32(a.v, b.v); }
 inline F32 max(F32 a, F32 b) { return vmaxq_f32(a.v, b.v); }
 inline F32 rint(F32 a) { return vrndnq_f32(a.v); }
@@ -489,7 +484,6 @@ inline F64 nmad(F64 a, F64 b, F64 c) { return vfmsq_f64(c.v, a.v, b.v); }
 // One lane of mad(), rounded as the vectors' (scatter_columns' complex multiply).
 inline float mad(float a, float b, float c) { return __builtin_fmaf(a, b, c); }
 inline double mad(double a, double b, double c) { return __builtin_fma(a, b, c); }
-inline F64 sqrt(F64 a) { return vsqrtq_f64(a.v); }
 inline F64 min(F64 a, F64 b) { return vminq_f64(a.v, b.v); }
 inline F64 max(F64 a, F64 b) { return vmaxq_f64(a.v, b.v); }
 inline F64 rint(F64 a) { return vrndnq_f64(a.v); }
@@ -664,8 +658,6 @@ inline F64 nmad(F64 a, F64 b, F64 c) { return c - a * b; }
 inline float mad(float a, float b, float c) { return a * b + c; }
 inline double mad(double a, double b, double c) { return a * b + c; }
 #endif
-inline F32 sqrt(F32 a) { return __builtin_sqrtf(a.v); }
-inline F64 sqrt(F64 a) { return __builtin_sqrt(a.v); }
 inline F32 min(F32 a, F32 b) { return a.v < b.v ? a.v : b.v; }
 inline F32 max(F32 a, F32 b) { return a.v > b.v ? a.v : b.v; }
 inline F64 min(F64 a, F64 b) { return a.v < b.v ? a.v : b.v; }

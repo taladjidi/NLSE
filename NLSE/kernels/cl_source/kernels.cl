@@ -10,55 +10,9 @@
 // A kernel between the GRID_BLOCK markers is also compiled as grid_<name>, which
 // reads the terms its marker names as grids (expand_grid_blocks, same file).
 
-// The saturation P the interaction sees over a lossy step, u = 2*alpha*dz: the
-// step applies g*y0*P*dz for the phase and (1 + d) for the amplitude, d = -P*u / (1 + sqrt(1 - P*u)).
-// Derivation in docs/numerical_methods.md. u == 0 returns early, so a lossless
-// run is unchanged to the bit.
-inline {{FP_TYPE}} nlse_loss_factor(const {{FP_TYPE}} sat, const {{FP_TYPE}} u) {
-    if (u == 0.0{{FP_SUFFIX}}) return sat;
-    {{FP_TYPE}} P = sat;
-    for (int pass = 0; pass < 3; ++pass) {
-        {{FP_TYPE}} Pu = P * u;
-        P = sat * (1.0{{FP_SUFFIX}} - Pu * P * (0.5{{FP_SUFFIX}}
-            + Pu / 3.0{{FP_SUFFIX}} + Pu * Pu * 0.25{{FP_SUFFIX}}));
-    }
-    return P;
-}
-
-// (1 - exp(-v)) / v, the mean of exp(-v t) over t in [0, 1], to v^3 as
-// nlse_loss_factor is.
-inline {{FP_TYPE}} nlse_mean_decay(const {{FP_TYPE}} v) {
-    {{FP_TYPE}} series = 1.0{{FP_SUFFIX}} - 0.25{{FP_SUFFIX}} * v;
-    series = 1.0{{FP_SUFFIX}} - v * series / 3.0{{FP_SUFFIX}};
-    return 1.0{{FP_SUFFIX}} - 0.5{{FP_SUFFIX}} * v * series;
-}
-
-// nlse_loss_factor for two components, of intensities x Isat and losses u =
-// 2*alpha*dz: the mean P of the saturation over the step, and the mean decay q
-// of each one's intensity. P solves P (1 + x1 q1 + x2 q2) = 1: one Newton pass, its
-// slope's inverse to first order in u, from a guess exact to u, leaves an error
-// in u^4. Derivation in docs/numerical_methods.md.
-inline {{FP_TYPE}} nlse_pair_loss(
-    const {{FP_TYPE}} sat,
-    const {{FP_TYPE}} x1,
-    const {{FP_TYPE}} x2,
-    const {{FP_TYPE}} u1,
-    const {{FP_TYPE}} u2,
-    {{FP_TYPE}}* q1,
-    {{FP_TYPE}}* q2
-) {
-    {{FP_TYPE}} lost = x1 * u1 + x2 * u2;
-    {{FP_TYPE}} P = sat * (1.0{{FP_SUFFIX}} + 0.5{{FP_SUFFIX}} * sat * sat * lost);
-    {{FP_TYPE}} spent = 1.0{{FP_SUFFIX}} + x1 * nlse_mean_decay(P * u1) + x2 * nlse_mean_decay(P * u2);
-    P -= fma(P, spent, -1.0{{FP_SUFFIX}}) * sat * (1.0{{FP_SUFFIX}} + sat * P * lost);
-    *q1 = nlse_mean_decay(P * u1);
-    *q2 = nlse_mean_decay(P * u2);
-    return P;
-}
-
-// Largest |u| = |2*alpha*dz| the iteration is used at: past it the iteration
-// stops contracting and the kernels use the frozen step. A propagation stays
-// under a quarter of it (LOSS_PER_STEP_LIMIT in solvers/step_size.py).
+// Largest |u| = |2*alpha*dz| the series of loss_series.h are used at: past it the
+// kernels use the frozen step. A propagation stays under a quarter of it
+// (LOSS_PER_STEP_LIMIT in solvers/step_size.py).
 #define NLSE_LOSS_SOLVED_LIMIT 0.1
 
 // A launch is (points,), or (points, members) for members that share their grids
@@ -87,12 +41,6 @@ inline {{FP2_TYPE}} nlse_rotate(const {{FP2_TYPE}} a, const {{FP_TYPE}} phase) {
     return ({{FP2_TYPE}})(a.x + fma(a.x, cm1, -(a.y * s)), a.y + fma(a.x, s, a.y * cm1));
 }
 
-// a * sqrt(1 - lost), as square_mod_nl_prop's d times a added to a.
-inline {{FP2_TYPE}} nlse_lose(const {{FP2_TYPE}} a, const {{FP_TYPE}} lost) {
-    {{FP_TYPE}} d = -lost / (1.0{{FP_SUFFIX}} + sqrt(1.0{{FP_SUFFIX}} - lost));
-    return ({{FP2_TYPE}})(fma(a.x, d, a.x), fma(a.y, d, a.y));
-}
-
 // FUSED: square_mod + nl_prop
 // Combines square modulus calculation and nonlinear propagation in single kernel
 // Eliminates kernel launch overhead and one memory pass. Its increment twin
@@ -115,21 +63,20 @@ __kernel void square_mod_nl_prop(
     INCREMENT_ADD(A_val, idx)
     {{FP_TYPE}} A_sq_val = A_val.x * A_val.x + A_val.y * A_val.y;
 
-    // Apply nonlinear propagation immediately. Where the step is solved, the loss
-    // is in d and the final fma, not in arg_real; what remains there is a complex
-    // potential's own absorption, zero in the other twins.
+    // Apply nonlinear propagation immediately. Over a solved step, u = 2*alpha*dz,
+    // the interaction sees the mean saturation P and the loss is in d and the final
+    // fma; arg_real keeps a complex potential's absorption (numerical_methods.md).
     {{FP_TYPE}} u = 2.0{{FP_SUFFIX}} * alpha * dz;
     {{FP_TYPE}} sat = 1.0{{FP_SUFFIX}} / (1.0{{FP_SUFFIX}} + A_sq_val / Isat);
     // Solved, or frozen as before where solving it is out of reach. Both
     // branches are uniform across the grid: u is a scalar.
     bool solved = u <= ({{FP_TYPE}})NLSE_LOSS_SOLVED_LIMIT
         && u >= -({{FP_TYPE}})NLSE_LOSS_SOLVED_LIMIT;
-    {{FP_TYPE}} P = solved ? nlse_loss_factor(sat, u) : sat;
+    {{FP_TYPE}} P = solved ? nlse_loss_saturation(sat, u) : sat;
     {{FP_TYPE}} alpha_left = solved ? 0.0{{FP_SUFFIX}} : alpha;
-    // sqrt(1 - x) rounds with a bias near 1: the solved step adds d = sqrt(1 - x) - 1
-    // times the result instead, d small and the one rounding near |A| the final add.
-    {{FP_TYPE}} x = P * u;
-    {{FP_TYPE}} d = solved ? -x / (1.0{{FP_SUFFIX}} + sqrt(fmax(1.0{{FP_SUFFIX}} - x, 0.0{{FP_SUFFIX}}))) : 0.0{{FP_SUFFIX}};
+    // The solved step adds d = sqrt(1 - P*u) - 1 times the result, d small and
+    // the one rounding near |A| the final add.
+    {{FP_TYPE}} d = solved ? nlse_loss_root(P * u) : 0.0{{FP_SUFFIX}};
     {{FP_TYPE}} arg_real = -(alpha_left * sat V_LOSS(V, GRID_ID)) * dz;
     {{FP_TYPE}} arg_imag = (g * A_sq_val * P V_PHASE(V, GRID_ID)) * dz;
     {{FP2_TYPE}} out = exp(arg_real) * nlse_rotate(A_val, arg_imag);
@@ -212,19 +159,18 @@ __kernel void nl_prop(
     const {{FP_TYPE}} Isat
 ) {
     int idx = FIELD_ID;
-    // See square_mod_nl_prop above, and nlse_loss_factor for why P and not sat.
+    // See square_mod_nl_prop above for P and d.
     {{FP_TYPE}} u = 2.0{{FP_SUFFIX}} * alpha * dz;
     {{FP_TYPE}} sat = 1.0{{FP_SUFFIX}} / (1.0{{FP_SUFFIX}} + A_sq[idx] / Isat);
     // Solved, or frozen as before where solving it is out of reach. Both
     // branches are uniform across the grid: u is a scalar.
     bool solved = u <= ({{FP_TYPE}})NLSE_LOSS_SOLVED_LIMIT
         && u >= -({{FP_TYPE}})NLSE_LOSS_SOLVED_LIMIT;
-    {{FP_TYPE}} P = solved ? nlse_loss_factor(sat, u) : sat;
+    {{FP_TYPE}} P = solved ? nlse_loss_saturation(sat, u) : sat;
     {{FP_TYPE}} alpha_left = solved ? 0.0{{FP_SUFFIX}} : alpha;
-    // sqrt(1 - x) rounds with a bias near 1: the solved step adds d = sqrt(1 - x) - 1
-    // times the result instead, d small and the one rounding near |A| the final add.
-    {{FP_TYPE}} x = P * u;
-    {{FP_TYPE}} d = solved ? -x / (1.0{{FP_SUFFIX}} + sqrt(fmax(1.0{{FP_SUFFIX}} - x, 0.0{{FP_SUFFIX}}))) : 0.0{{FP_SUFFIX}};
+    // The solved step adds d = sqrt(1 - P*u) - 1 times the result, d small and
+    // the one rounding near |A| the final add.
+    {{FP_TYPE}} d = solved ? nlse_loss_root(P * u) : 0.0{{FP_SUFFIX}};
     {{FP_TYPE}} arg_real = -(alpha_left * sat V_LOSS(V, GRID_ID)) * dz;
     {{FP_TYPE}} arg_imag = (g * A_sq[idx] * P V_PHASE(V, GRID_ID)) * dz;
     {{FP2_TYPE}} out = exp(arg_real) * nlse_rotate(A[idx], arg_imag);
@@ -255,20 +201,22 @@ __kernel void nl_prop_c(
     {{FP_TYPE}} u2 = 2.0{{FP_SUFFIX}} * alpha2 * dz;
     bool solved = nlse_pair_solved(u1, u2);
     {{FP_TYPE}} alpha_left = solved ? 0.0{{FP_SUFFIX}} : alpha;
-    {{FP_TYPE}} q1 = 1.0{{FP_SUFFIX}};
-    {{FP_TYPE}} q2 = 1.0{{FP_SUFFIX}};
+    {{FP_TYPE}} d1 = 0.0{{FP_SUFFIX}};
     {{FP_TYPE}} sq1 = A_sq_1[idx];
     {{FP_TYPE}} sq2 = A_sq_2[idx];
     {{FP_TYPE}} sat = 1.0{{FP_SUFFIX}} / (1.0{{FP_SUFFIX}} + sq1 / Isat1 + sq2 / Isat2);
     if (solved) {
-        sat = nlse_pair_loss(sat, sq1 / Isat1, sq2 / Isat2, u1, u2, &q1, &q2);
-        sq1 *= q1;
-        sq2 *= q2;
+        sat = nlse_pair_saturation(sat, sq1 / Isat1, sq2 / Isat2, u1, u2);
+        const {{FP_TYPE}} v1 = sat * u1;
+        const {{FP_TYPE}} v2 = sat * u2;
+        sq1 *= nlse_mean_decay(v1);
+        sq2 *= nlse_mean_decay(v2);
+        d1 = nlse_half_decay(v1);
     }
     {{FP_TYPE}} arg_real = -(alpha_left * sat V_LOSS(V, GRID_ID)) * dz;
     {{FP_TYPE}} arg_imag = (g11 * sq1 * sat + g12 * sq2 * sat V_PHASE(V, GRID_ID)) * dz;
     {{FP2_TYPE}} out = exp(arg_real) * nlse_rotate(A1[idx], arg_imag);
-    A1[idx] = solved ? nlse_lose(out, sat * u1 * q1) : out;
+    A1[idx] = solved ? ({{FP2_TYPE}})(fma(out.x, d1, out.x), fma(out.y, d1, out.y)) : out;
 }
 // {{END_VBLOCK}}
 // {{END_GRID_BLOCK}}
@@ -683,28 +631,32 @@ __kernel void coupled_nl_prop_c(
     bool solved = nlse_pair_solved(u1, u2);
     {{FP_TYPE}} alpha1_left = solved ? 0.0{{FP_SUFFIX}} : alpha1;
     {{FP_TYPE}} alpha2_left = solved ? 0.0{{FP_SUFFIX}} : alpha2;
-    {{FP_TYPE}} q1 = 1.0{{FP_SUFFIX}};
-    {{FP_TYPE}} q2 = 1.0{{FP_SUFFIX}};
+    {{FP_TYPE}} d1 = 0.0{{FP_SUFFIX}};
+    {{FP_TYPE}} d2 = 0.0{{FP_SUFFIX}};
     {{FP_TYPE}} sq1 = a1.x * a1.x + a1.y * a1.y;
     {{FP_TYPE}} sq2 = a2.x * a2.x + a2.y * a2.y;
     {{FP_TYPE}} sat = 1.0{{FP_SUFFIX}} / (1.0{{FP_SUFFIX}} + sq1 / Isat1 + sq2 / Isat2);
     if (solved) {
-        sat = nlse_pair_loss(sat, sq1 / Isat1, sq2 / Isat2, u1, u2, &q1, &q2);
-        sq1 *= q1;
-        sq2 *= q2;
+        sat = nlse_pair_saturation(sat, sq1 / Isat1, sq2 / Isat2, u1, u2);
+        const {{FP_TYPE}} v1 = sat * u1;
+        const {{FP_TYPE}} v2 = sat * u2;
+        sq1 *= nlse_mean_decay(v1);
+        sq2 *= nlse_mean_decay(v2);
+        d1 = nlse_half_decay(v1);
+        d2 = nlse_half_decay(v2);
     }
 
     // Component 1
     {{FP_TYPE}} r1 = -(alpha1_left * sat V_LOSS(V1, GRID_ID)) * dz;
     {{FP_TYPE}} i1 = (g11 * sq1 * sat + g12 * sq2 * sat V_PHASE(V1, GRID_ID)) * dz;
     {{FP2_TYPE}} out1 = exp(r1) * nlse_rotate(a1, i1);
-    if (solved) out1 = nlse_lose(out1, sat * u1 * q1);
+    if (solved) out1 = ({{FP2_TYPE}})(fma(out1.x, d1, out1.x), fma(out1.y, d1, out1.y));
 
     // Component 2
     {{FP_TYPE}} r2 = -(alpha2_left * sat V_LOSS(V2, GRID_ID)) * dz;
     {{FP_TYPE}} i2 = (g22 * sq2 * sat + g21 * sq1 * sat V_PHASE(V2, GRID_ID)) * dz;
     {{FP2_TYPE}} out2 = exp(r2) * nlse_rotate(a2, i2);
-    if (solved) out2 = nlse_lose(out2, sat * u2 * q2);
+    if (solved) out2 = ({{FP2_TYPE}})(fma(out2.x, d2, out2.x), fma(out2.y, d2, out2.y));
     if (placement == RABI_AFTER) rabi_rotate(&out1, &out2, cosm1_val, sin_val);
     A[idx] = out1;
     A[idx + N_sq] = out2;

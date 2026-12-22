@@ -30,6 +30,7 @@ MOMENTS_SOURCE = Path(__file__).parent / "shared_source" / "intensity_moments.h"
 CHI_SOURCE = Path(__file__).parent / "shared_source" / "chi_medium.h"
 RADIAL_SOURCE = Path(__file__).parent / "shared_source" / "radial_product.h"
 FUSED_AXIS_SOURCE = Path(__file__).parent / "shared_source" / "fused_axis.h"
+LOSS_SOURCE = Path(__file__).parent / "shared_source" / "loss_series.h"
 
 # How fft_callbacks.cu opens a callback. cuFFT calls a __device__ function,
 # so this is what expand_v_blocks renames in each callback twin.
@@ -774,7 +775,9 @@ def fused_axis_source(dialect: str, defines: dict) -> str:
             f"#undef {word}\n" for word in words if word in shared
         ) + "".join(f"#define {word} {value}\n" for word, value in words.items())
         step = expand_v_blocks(
-            NONLINEAR_SOURCE.read_text().replace("unsigned long long", "UINDEX"),
+            # chi_source has defined DEVICE, so the loss goes in without loss_source
+            LOSS_SOURCE.read_text()
+            + NONLINEAR_SOURCE.read_text().replace("unsigned long long", "UINDEX"),
             NONLINEAR_DECL,
             f"{MOMENTS_DIALECTS[dialect]['GLOBAL']} ".lstrip(),
         )
@@ -876,15 +879,30 @@ def mode_defines() -> str:
     )
 
 
+def loss_source(dialect: str) -> str:
+    """Return loss_series.h in a dialect, placeholders unfilled.
+
+    Args:
+        dialect (str): A key of ``MOMENTS_DIALECTS``.
+
+    Returns:
+        str: The DEVICE #define, then the header.
+
+    """
+    device = MOMENTS_DIALECTS[dialect]["DEVICE"]
+    return f"#define DEVICE {device}\n" + LOSS_SOURCE.read_text()
+
+
 def cuda_kernel_template() -> str:
     """Return the CUDA kernel template, with the step it shares prepended.
 
     Returns:
-        str: The mode #defines, nonlinear_step.cuh, then kernels.cu, placeholders
-            unfilled.
+        str: The mode #defines, loss_series.h, nonlinear_step.cuh, then kernels.cu,
+            placeholders unfilled.
 
     """
-    return mode_defines() + NONLINEAR_SOURCE.read_text() + KERNEL_SOURCE.read_text()
+    step = loss_source("CUDA") + NONLINEAR_SOURCE.read_text()
+    return mode_defines() + step + KERNEL_SOURCE.read_text()
 
 
 def store_callbacks_source(dtype) -> str:
@@ -906,7 +924,8 @@ def store_callbacks_source(dtype) -> str:
             ``INCREMENT_SEPARABLE_CALLBACK``.
 
     """
-    source = NONLINEAR_SOURCE.read_text() + CALLBACK_SOURCE.read_text()
+    step = loss_source("CUDA") + NONLINEAR_SOURCE.read_text()
+    source = step + CALLBACK_SOURCE.read_text()
     for placeholder, value in CALLBACK_LAYOUT.items():
         source = source.replace("{{" + placeholder + "}}", value)
     return fill_types(expand_v_blocks(source, CALLBACK_DECL), dtype, "CUDA")

@@ -102,20 +102,24 @@ extern "C" __global__ void nl_prop_c(
     {{FP_TYPE}} u2 = ({{FP_TYPE}})2.0 * alpha2 * dz;
     bool solved = nlse_pair_solved(u1, u2);
     {{FP_TYPE}} alpha_left = solved ? ({{FP_TYPE}})0.0 : alpha;
-    {{FP_TYPE}} q1 = ({{FP_TYPE}})1.0;
-    {{FP_TYPE}} q2 = ({{FP_TYPE}})1.0;
+    {{FP_TYPE}} d1 = ({{FP_TYPE}})0.0;
     {{FP_TYPE}} sq1 = A_sq_1[idx];
     {{FP_TYPE}} sq2 = A_sq_2[idx];
     {{FP_TYPE}} sat = ({{FP_TYPE}})1.0 / (({{FP_TYPE}})1.0 + sq1 / Isat1 + sq2 / Isat2);
     if (solved) {
-        sat = nlse_pair_loss(sat, sq1 / Isat1, sq2 / Isat2, u1, u2, &q1, &q2);
-        sq1 *= q1;
-        sq2 *= q2;
+        sat = nlse_pair_saturation(sat, sq1 / Isat1, sq2 / Isat2, u1, u2);
+        const {{FP_TYPE}} v1 = sat * u1;
+        const {{FP_TYPE}} v2 = sat * u2;
+        sq1 *= nlse_mean_decay(v1);
+        sq2 *= nlse_mean_decay(v2);
+        d1 = nlse_half_decay(v1);
     }
     {{FP_TYPE}} arg_real = -(alpha_left * sat V_LOSS(V, idx)) * dz;
     {{FP_TYPE}} arg_imag = (g11 * sq1 * sat + g12 * sq2 * sat V_PHASE(V, idx)) * dz;
     {{FP2_TYPE}} out = nlse_scale(exp{{FP_SUFFIX}}(arg_real), nlse_rotate(A1[idx], arg_imag));
-    A1[idx] = solved ? nlse_lose(out, sat * u1 * q1) : out;
+    A1[idx] = solved
+        ? make_{{FP2_TYPE}}(fma{{FP_SUFFIX}}(out.x, d1, out.x), fma{{FP_SUFFIX}}(out.y, d1, out.y))
+        : out;
 }
 // {{END_VBLOCK}}
 // {{END_GRID_BLOCK}}

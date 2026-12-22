@@ -258,20 +258,16 @@ inline void mul_cexp(F &re, F &im, F scale, F wr, F wi) {
     re = x;
 }
 
-// The saturation the interaction sees over a lossy step, u = 2 alpha dz: the
-// fixed point of P = sat (1 - P^2 u (1/2 + P u/3 + P^2 u^2/4)), sat at u = 0;
-// it contracts while |u| <= LOSS_SOLVED_LIMIT. Derived in "Solving the lossy
-// real-space step", docs/optimization-log.md.
+// The mean saturation over a lossy step, u = 2 alpha dz, its series in u to u^3;
+// sat at u = 0, to the bit. Holds while |u| <= LOSS_SOLVED_LIMIT. Derived in
+// "Solving the lossy real-space step", docs/optimization-log.md.
 template <class F>
 inline F loss_factor(F sat, F u) {
     using T = typename F::Scalar;
-    F P = sat;
-    for (int pass = 0; pass < LOSS_PASSES; ++pass) {
-        F Pu = P * u;
-        F bracket = mad(Pu * Pu, F(T(0.25)), mad(Pu, F(T(1) / T(3)), F(T(0.5))));
-        P = sat * nmad(Pu * P, bracket, F(T(1)));
-    }
-    return P;
+    F w = sat * u;
+    F cubic = mad(sat, nmad(sat, F(T(0.625)), F(T(5) / T(6))), F(T(-0.25)));
+    F square = mad(sat, F(T(0.5)), F(T(-1) / T(3)));
+    return mad(sat * (sat * w), mad(w, mad(w, cubic, square), F(T(-0.5))), sat);
 }
 
 // (1 - exp(-v)) / v, the mean of exp(-v t) over t in [0, 1], to v^3 as
@@ -279,31 +275,56 @@ inline F loss_factor(F sat, F u) {
 template <class F>
 inline F mean_decay(F v) {
     using T = typename F::Scalar;
-    F series = nmad(v, F(T(0.25)), F(T(1)));
-    series = nmad(v * series, F(T(1) / T(3)), F(T(1)));
-    return nmad(v * series, F(T(0.5)), F(T(1)));
+    return mad(v, mad(v, nmad(v, F(T(1) / T(24)), F(T(1) / T(6))), F(T(-0.5))), F(T(1)));
 }
 
-// A lossy step of two components: P, the mean over it of the saturation s, and
-// the mean decay of each one's intensity, q = mean_decay(P u).
+// sqrt(1 - z) - 1 up to z^5: off by 21/1024 z^6.
 template <class F>
-struct PairLoss {
-    F P, q1, q2;
+inline F loss_root(F z) {
+    using T = typename F::Scalar;
+    F series = mad(z, F(T(-7) / T(256)), F(T(-5) / T(128)));
+    series = mad(z, series, F(T(-0.0625)));
+    series = mad(z, series, F(T(-0.125)));
+    return z * mad(z, series, F(T(-0.5)));
+}
+
+// exp(-v / 2) - 1 to v^4: the amplitude a loss of v of the intensity adds.
+template <class F>
+inline F half_decay(F v) {
+    using T = typename F::Scalar;
+    F series = mad(v, mad(v, F(T(1) / T(384)), F(T(-1) / T(48))), F(T(0.125)));
+    return v * mad(v, series, F(T(-0.5)));
+}
+
+// The pair's loss moments per unit intensity: u / (2 Isat), u^2 / (6 Isat) and
+// u^3 / (24 Isat).
+template <class F>
+struct LossMoments {
+    F first, second, third;
 };
 
-// loss_factor for two components of intensities x Isat and losses u = 2 alpha
-// dz: each I decays as exp(-u tau), tau growing by s along the step, so P
-// solves P (1 + x1 q1 + x2 q2) = 1. One Newton pass, its slope's inverse to
-// first order in u, from a guess exact to u: P to u^3. Derived in "Solving the
-// coupled lossy step", docs/optimization-log.md.
 template <class F>
-inline PairLoss<F> pair_loss(F sat, F x1, F x2, F u1, F u2) {
+inline LossMoments<F> loss_moments(F inv_isat, F u) {
     using T = typename F::Scalar;
-    F lost = mad(x1, u1, x2 * u2);
-    F P = sat * mad(sat * sat, F(T(0.5)) * lost, F(T(1)));
-    F spent = mad(x1, mean_decay(P * u1), mad(x2, mean_decay(P * u2), F(T(1))));
-    P = nmad(mad(P, spent, F(T(-1))), sat * mad(sat * P, lost, F(T(1))), P);
-    return {P, mean_decay(P * u1), mean_decay(P * u2)};
+    F first = inv_isat * u * F(T(0.5));
+    F second = first * u * F(T(1) / T(3));
+    return {first, second, second * u * F(T(0.25))};
+}
+
+// loss_factor for two components of intensities sq1, sq2 and sat = 1 / (1 + x1 +
+// x2), x = sq / Isat: the mean saturation to u^3. Derived in "Solving the coupled
+// lossy step", docs/optimization-log.md.
+template <class F>
+inline F pair_loss(F sat, F sq1, F sq2, const LossMoments<F> &m1,
+                   const LossMoments<F> &m2) {
+    using T = typename F::Scalar;
+    F t = sat * sat;
+    F h1 = mad(sq1, m1.first, sq2 * m2.first);
+    F h2 = sat * mad(sq1, m1.second, sq2 * m2.second);
+    F h3 = mad(sq1, m1.third, sq2 * m2.third);
+    F a = t * h1;
+    F lead = mad(a, mad(a, F(T(5)), F(T(2))), nmad(t * h2, F(T(5)), F(T(1))));
+    return mad(sat * t, mad(h1, lead, mad(t, h3, -h2)), sat);
 }
 
 }  // namespace nlse::kernels::NLSE_ISA
