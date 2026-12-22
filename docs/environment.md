@@ -91,16 +91,17 @@ import's own under `NLSE_FORCE_TUNING=1`. A process that finds
 `cpu_kernels.lock` held runs on the kernels' default task sizes for its whole
 lifetime: it measures at import only, and does not try again.
 
-`cuda_tuning.json` and `cl_tuning.json` are `{"version": "5", "entries": {key:
-entry}}`, the key `<shape> <axes>D[ V][ pair| polariton][ fused] <device>`: the field's
-shape, the transformed axes, ` V` when the run has a potential, what a coupled
-run is, ` fused` where cuFFT's step takes the nonlinear step in a store callback,
-and the device: `<name> driver <version> CUDA <runtime> cuFFT <version> CuPy
+`cuda_tuning.json` and `cl_tuning.json` are `{"version": "6", "entries": {key:
+entry}}`, the key `<shape> <axes>D[ V][ pair| polariton][ fused][ non-local|
+RK4][ per axis] <device>`: the field's shape, the transformed axes, ` V` when the
+run has a potential, what a coupled run is, ` fused` where cuFFT's step takes the
+nonlinear step in a store callback, the scheme unless a local split step,
+` per axis` where passes of one axis each can take the step, and the device: `<name> driver <version> CUDA <runtime> cuFFT <version> CuPy
 <version>`, or `<platform> <name> driver <version> VkFFT <version> pyvkfft
-<version>` for OpenCL. An entry is `{"step": "passes" | "library", "line": shape
-| null, "column": shape | null, "timestamp": ISO 8601}`. `step` names the
-fastest: the fused-axis passes, or the backend's own step on cuFFT or VkFFT,
-whose shapes are null. A shape is `[length, points per thread, columns per
+<version>` for OpenCL. An entry is `{"step": "passes" | "axes" | "library", "line":
+shape | null, "column": shape | null, "timestamp": ISO 8601}`. `step` names the
+fastest: the fused-axis passes, the passes of one axis each, or the backend's own
+step on cuFFT or VkFFT, whose shapes are null. A shape is `[length, points per thread, columns per
 group, planes, pad shift]`: planes is 2 where the real and imaginary parts cross
 local memory at once, 1 in turn; the pad shift is s for one float of padding
 every 2^s, 0 for none. `column` is null for a batch of lines too. A shape past
