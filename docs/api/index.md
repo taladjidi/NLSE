@@ -120,8 +120,8 @@ CPU (`backends_by_speed`), with a warning; a name that is not a backend raises
 | Non-local interactions | Yes | Yes | Yes | Yes |
 | Broadcasting | Yes | Yes | Yes | Yes |
 
-A non-local response has a native step of its own only on MLX, and a chi(I)
-medium only on CUPY and MLX; elsewhere the solver drives each step from
-Python, on the same backend. For a `complex128` field on a backend without
+CUPY, OpenCL and MLX step non-local and chi(I) runs in passes of their own
+where the run qualifies ([Backends](../backends.md)); elsewhere the solver
+drives each step from Python, on the same backend. For a `complex128` field on a backend without
 double precision, see
 [Batches and double precision](../backends.md#batches-and-double-precision).

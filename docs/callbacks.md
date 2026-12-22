@@ -69,11 +69,10 @@ callback. A wrapper made with `functools.wraps` around `sample` or `norm` takes
 their `steps_ahead` too, so one that does work of its own at every step must
 drop it (`del wrapper.steps_ahead`).
 
-The run takes the fewest steps its callbacks ask for (and at most what is
-left to `L`, then to `z`, and about 0.1 s of them, so that Ctrl-C stops it
-between two) without calling back, as one launch on the device, then calls
-every callback, with the `z` and `i` of the step just taken, as a run of one
-step a call would have them. One callback without the attribute, a `None`, or a
+The run takes the smallest number its callbacks ask for as one launch on the
+device, then calls every callback with the `z` and `i` of the last step taken. A
+launch never passes `L` or `z`, and lasts at most about 0.1 s, so that Ctrl-C
+stops the run between two. One callback without the attribute, a `None`, or a
 solver with an excitation (`DDGPE`'s `laser_excitation`) keeps the run at one
 step a call; a value that is not a whole number of at least 1 raises
 `ValueError`. The run waits for the device only where the 0.1 s cap, not the
@@ -85,12 +84,10 @@ that time. It should only count, from `z`, `i`, its arguments and what
 `__call__` kept: changing the callback's state there would depend on whether it
 was asked.
 
-The field is the one a step a call gives, bit for bit, on CPU, on CL and for
-`NLSE_radial` on MLX. Elsewhere a launch's steps round as the backend's
-multi-step program does, within float32's precision: libnlse_metal (MLX)
-adds a linear step's result in the next step's nonlinear pass, measured within
-$1.3 \times 10^{-9}$ of the peak, and CuPy's fused-axis passes join the
-nonlinear halves of consecutive Strang and Yoshida steps.
+The field is the one a step a call gives, within the field's precision: the
+steps of one launch are joined where the backend can, and round once less. It is
+the same bit for bit for `NLSE_radial` on MLX, and on the CPU with
+`NLSE_CPU_BLOCKING=0`.
 
 `sample` and `norm` have it: the run takes the steps between two samples in one
 launch. `NonlocalChi`'s callback asks for the steps to its next slab's end;

@@ -103,9 +103,9 @@ error, by backend (the table is in the [changelog](changelog.md)).
 
 The factor $e^{-i\frac{\mathbf{k}^2}{2k_0}\delta z} - 1$ is built from factors
 per axis, computed on the host in `complex128` with `expm1`. The backend
-multiplies them out over the grid, within 5 `float32` eps of the two terms: in
-double precision, rounded once, on the CPU, CUDA and OpenCL devices with double
-precision, and in `float32` on MLX and on OpenCL devices without it (Apple's).
+multiplies them out over the grid, within 5 `float32` eps of the two terms. The
+CPU, CUDA and the OpenCL devices with double precision multiply in double and
+round once; MLX and the other OpenCL devices (Apple's) multiply in `float32`.
 Computed at the field's width, $e^{x} - 1$ would keep only the rounding of the 1 near
 $\mathbf{k} = 0$. So `simu.propagator`, and what `split_step` takes, hold
 $P - 1$ in `complex64`, not $P$: a propagator assigned or passed by hand there
@@ -165,10 +165,12 @@ of the time (CPU backend, M3 Max, at 3f8a5db8, 2026-12-08;
 
 Lie applies the nonlinear operator once per step. Strang puts a half
 nonlinear step either side of the linear one, for the same transform pair;
-consecutive steps also merge their touching half steps into one real-space
-pass, except with a callback, a non-local interaction, a complex potential, a
-Rabi coupling, or in `DDGPE`. Yoshida composes three Strang sub-steps, the
-middle one backwards. It is only worth it with a
+consecutive steps of one launch also merge their touching half steps into one
+real-space pass where the two compose exactly. They do not across a callback,
+with a complex potential, with a Rabi coupling, in `DDGPE`, or with a non-local
+response, unless CUPY's or OpenCL's own passes step it without loss. Yoshida
+composes three Strang sub-steps, the middle one backwards. It is only worth it
+with a
 `complex128` field: in `complex64`, round-off accumulating over steps sets the
 error long before the splitting does
 ([Round-off in `complex64`](#round-off-in-complex64)). It is valid with loss,
@@ -408,10 +410,11 @@ lowered that way.
 - The stability bound [above](#step-size), solved at the peak intensity:
   $\phi + 2\arctan\theta$ is held to `SPLIT_STEP_DISPERSION_PHASE_LIMIT` = 2.5
   rad. $\phi$ is the phase of the shortest wave on the grid plus that of the
-  Rabi coupling; the potential does not count. Under gain or a drive, which
-  raise the density after the step is settled, $\phi$ is also held to
-  `SPLIT_STEP_PUMPED_PHASE_LIMIT` = 1 rad. With a Rabi coupling and Strang
-  splitting the closed form is sufficient: growth may start later.
+  Rabi coupling; the potential does not count. Under gain, a drive, or loss
+  with a negative `delta_z`, which raise the density after the step is settled,
+  $\phi$ is also held to `SPLIT_STEP_PUMPED_PHASE_LIMIT` = 1 rad. With a Rabi
+  coupling and Strang splitting the closed form is sufficient: growth may start
+  later.
 - The loss ceiling above.
 - With a $\chi(I)$ table, the step over which $\chi$'s drift, as the
   absorption lowers the intensity, turns the phase by

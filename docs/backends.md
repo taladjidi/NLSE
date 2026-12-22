@@ -32,9 +32,9 @@ too.
 Every backend cuts a run into calls of about 0.1 s, so Ctrl-C stops it between
 two calls. With a callback a call is one step, unless every callback says how
 many it can skip ([`steps_ahead`](callbacks.md#skipping-steps-steps_ahead)).
-With an excitation the run calls itself, a call is one step: a custom one, or
-`DDGPE`'s `laser_excitation` beside another callback or with time profiles that
-are not 1D NumPy arrays.
+An excitation of your own makes every call one step. So does
+`DDGPE.laser_excitation` beside another callback, or with time profiles that are
+not 1D NumPy arrays.
 
 ## NLSE_radial's transform
 
@@ -117,8 +117,9 @@ transforms there are the library's own: they leave the frequencies out of order,
 which the propagator is put in too, so nothing is reordered
 ([optimization log](optimization-log.md#the-cpu-split-step-held-in-the-mixed-domain-2026-12-21)).
 Only its thread count is measured, against the unblocked step it must beat by
-10%. It takes uncoupled fields, one or a batch, in a Kerr medium of one value a
-field; the linear step of the other runs goes through its passes too. While it
+10%. It takes the split and RK4 steps of uncoupled fields, one or a batch, in a
+Kerr medium of one value a field. A coupled, non-local or chi(I) run takes its
+linear steps in the same passes. While it
 lasts, a run holds one more field in memory, four with RK4.
 
 On the other grids, a 2D split step can run in blocks sized to the processor's
@@ -183,7 +184,42 @@ complex64 increment's read included
 [optimization log](optimization-log.md#cuda-cupy)).
 :::
 
-A batch whose parameters differ between members, or that shares one potential, is launched one member at a time inside that graph; its transforms stay one batched plan. A local, undriven, one-component complex64 segment of 1D lines or 2D grids of 256 to 4096 points per axis, under Lie, Strang or Yoshida, with no potential or a real one that broadcasts to the field and alpha, n2 and Isat each shared by the batch or one per member, or all three on the grid, read from maps at each point, runs instead in CUPY's own fused-axis passes (`kernels/shared_source/fused_axis.h`, one source for CUDA and OpenCL, compiled by NVRTC like `kernels.cu`): the field stays in real space between steps, so a 2D step takes two passes, col_pass reading the field and writing the increment's buffer and line_pass reading both and writing the field, 40 B a point, and a 1D step one, against four sweeps through cuFFT. Where its propagator is a product of one factor per axis, as `NLSE`'s and `GPE`'s are, a 2D step of one field may share its passes with its neighbours: the linear step along each axis commutes with the other's, so a pass transforms one axis there and back and adds its increment in place, closing one step and opening the next, and n steps take n + 1 passes of 16 B a point. A non-local step then takes three passes, the intensity smoothed between two transforms of the field along one axis, and an RK4 step four, one a stage; both are for a Kerr medium on a grid, the non-local one split and with a response made of products of one factor per axis, the RK4 one local. The tuner says which of these a grid takes. A coupled pair (`CNLSE`) of the same precision, lengths and splittings takes the same two passes: col_pass takes both components in one launch, each by its own propagator's row factor, and pair_pass transforms a line of each component in one block, so that the two meet at every point for the coupled nonlinear step and the Rabi rotation; its potentials are real and its constants numbers, shared by the batch or one per pair. A `DDGPE` pair, whose exciton's propagator is one number and whose cavity's is no product of row and column factors, transforms the cavity alone: polariton_col takes its whole propagator down the columns of its line transform, and polariton_pass brings the lines back, steps both components and takes the cavity's lines forward again. The drive of `DDGPE.laser_excitation` is added in that pass, between two steps; a run beside another callback opens and closes at each step, at the cost of one more line pass. A pair with a constant on the grid or under RK4, and a reservoir, step through cuFFT. Elsewhere a run opens with a pass of its own only for Strang's and Yoshida's opening half nonlinear step, so a run of one step, as each step is beside a callback, costs a Lie step of a field or of a `CNLSE` pair no extra pass.
+A batch whose parameters differ between members, or that shares one potential,
+is launched one member at a time inside that graph; its transforms stay one
+batched plan.
+
+### Fused-axis passes
+
+CUPY and OpenCL step `complex64` lines and grids of 256 to 4096 points an axis
+in passes of their own (`kernels/shared_source/fused_axis.h`, one source for
+both), where the tuner finds them faster. The field stays in real space between
+steps: a pass transforms one axis there and back, multiplies by the
+propagator's factor in between, and the last pass of a step takes the nonlinear
+step too. Through cuFFT, a 2D step sweeps the field four times.
+
+| Run | Passes a linear sub-step | Conditions |
+|-----|--------------------------|------------|
+| One field on a line | 1 | |
+| One field on a grid | 2 | |
+| One field on a grid, axes in turn | 1, and one more a launch | a propagator that is a product of one factor per axis (`NLSE`, `GPE`) |
+| One field on a grid, non-local | 3 | as above, for the response too; Kerr medium |
+| One field on a grid, RK4 | 4 a step | as above; Kerr medium, local |
+| A `CNLSE` or `CNLSE_1d` pair | as one field, 1 or 2 | Kerr medium, constants shared by the batch or one per pair |
+| A `DDGPE` pair | 2 | the drive of `laser_excitation` included |
+
+All of them take a batch, a potential that is absent or real, and every
+splitting. One field's `alpha`, `n2` and `Isat` are shared, one per member, or
+maps over the grid; its medium may be a chi(I) table. Everything else steps
+through cuFFT or VkFFT: `complex128`, other lengths, volumes, a complex
+potential, a reservoir, a pair with a constant on the grid, RK4 or a non-local
+response on a line, on a pair or in a chi(I) medium.
+
+With the axes in turn, a step shares its passes with its neighbours: the linear
+steps along the two axes commute, so a pass closes one step and opens the next,
+and n steps take n + 1 passes of 16 B a point, against 40 B a point for the two
+passes of a step. A launch of one step, as beside a callback, has no neighbour
+to share with. A `DDGPE` pair transforms its cavity alone, since its exciton's
+propagator is one number.
 
 :::{figure} img/performance/cupy-fused-axis.svg
 :alt: Above, a step through cuFFT as four sweeps of the field, two per transform. Below, the fused-axis step: from the field in real space, col_pass transforms each column along y, multiplies by the propagator's row factor and transforms back; line_pass transforms each line along x, multiplies by the column factor, transforms back and applies the nonlinear step, leaving the field in real space for the next step.
@@ -203,7 +239,18 @@ col_pass gives a block 4, 2 or 1 columns, the fastest as measured. Drawn with N 
 E = 4.
 :::
 
-The points each thread holds, and the columns a col_pass block takes, are measured once per device name, grid shape, number of transformed axes, potential or none, one field, a `CNLSE` pair or a `DDGPE` pair, cuFFT's step, a split step, a non-local one or an RK4 one, whether passes of one axis each can take it, and versions of the driver, the CUDA runtime, cuFFT and CuPy. The fastest column and line passes, and the fastest passes of one axis each, are then raced against the step the run would take on cuFFT's path, its nonlinear step in a store callback or in a kernel of its own (a line's, a chi(I) or gridded medium's, a parameter sweep's, a potential shared by a batch's), and the winner is kept in `cuda_tuning.json` ([Cache files](environment.md#cache-files)) and for the rest of the process. Where cuFFT's step fails or finds no memory beside the passes, they serve for the rest of the process and nothing is cached. A process that finds another one measuring waits up to 60 s for it and takes what it cached; past that, it steps on cuFFT and does not wait again. The first run on a new length also waits while NVRTC compiles the passes ([how long](performance.md#one-time-costs)), once per CuPy kernel cache. A pass that fails to compile or launch leaves the run to cuFFT, after one warning a process.
+The points each thread holds and the columns a group takes are measured once
+per device, grid and kind of run ([Cache files](environment.md#cache-files)).
+The fastest two passes, and the fastest passes of one axis each, are then raced
+against the step the run would take on cuFFT, and the winner is kept in
+`cuda_tuning.json` and for the rest of the process. Where cuFFT's step fails or
+finds no memory beside the passes, they serve for the rest of the process and
+nothing is cached. A process that finds another one measuring waits up to 60 s
+for it and takes what it cached; past that, it steps on cuFFT and does not wait
+again. The first run on a new length also waits while NVRTC compiles the passes
+([how long](performance.md#one-time-costs)), once per CuPy kernel cache. A pass
+that fails to compile or launch leaves the run to cuFFT, after one warning a
+process.
 
 ### OpenCL
 
@@ -214,10 +261,8 @@ potential changed the result on POCL. DDGPE's noise
 (`NLSE/kernels/cl_source/noise.cl`) is a program of its own, built with no
 option and `FP_CONTRACT OFF`, so that it draws the bits of every other backend.
 
-On a GPU, the complex64 segments CUPY's fused-axis passes serve
-([CUPY](#cupy)) run in the same passes here, built from the same source
-(`kernels/shared_source/fused_axis.h`), a `CNLSE` or a `DDGPE` pair and its
-drive included: two passes a 2D step, one a 1D step, against VkFFT's separate transforms and the kernels between them. What a pass
+On a GPU, OpenCL steps the same runs in the same passes as CUPY ([the
+table](#fused-axis-passes)), built from the same source. What a pass
 is built with follows from what the device reports, its local memory and
 work-group size: the points a work-item holds, the columns a group takes,
 whether the real and imaginary parts cross local memory at once or in turn
@@ -226,10 +271,8 @@ tuner is CUPY's (`backends/pass_tuning.py`): it measures these once per device,
 driver and VkFFT version, races the fastest against VkFFT's step, and keeps the winner in
 `cl_tuning.json` ([Cache files](environment.md#cache-files)). A `CNLSE` pair takes two lines in one
 group, so its longest lines need twice the local memory of a field's: with the
-32 KiB of an M3 Max, a pair 4096 points wide keeps VkFFT's path. So does
-everything else: complex128, other lengths, volumes, OpenCL on a CPU (PoCL), and
-RK4 or a non-local response on a line, in a pair, in a chi(I) medium, together, or
-where the propagator or the response is no product of one factor per axis.
+32 KiB of an M3 Max, a pair 4096 points wide keeps VkFFT's path. OpenCL on a
+CPU (PoCL) always does.
 
 ### MLX
 
