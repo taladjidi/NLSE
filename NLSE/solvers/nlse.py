@@ -303,6 +303,14 @@ def per_member(value: Any, batch_ndim: int, inner_ndim: int) -> Any:
     return np.reshape(value, batch_shape)
 
 
+def _is_c_contiguous(array: Any) -> bool:
+    """Tell whether the kernels read an array flat in its logical order.
+
+    CuPy and pyopencl arrays say it in ``flags``; MLX arrays have no strides.
+    """
+    return getattr(getattr(array, "flags", None), "c_contiguous", True)
+
+
 class NLSE(Propagator, StepSize, ChiRun, RungeKutta4):
     """A class to solve NLSE."""
 
@@ -2084,10 +2092,10 @@ class NLSE(Propagator, StepSize, ChiRun, RungeKutta4):
         Spread on the host and sent back, as pyopencl arrays do not
         broadcast. A run does it once, at setup; a ``split_step`` called by
         hand with no run before it does it on every call, as it scales the
-        potential on every call. A potential
-        already on the device and spanning the grid is returned as it is, cast
-        where its width is not ``dtype``'s (``_at_width``); a host array of
-        that extent still goes to the backend, as a narrow one does.
+        potential on every call. A C-contiguous potential already on the device
+        and spanning the grid is returned as it is, cast where its width is not
+        ``dtype``'s (``_at_width``); a host array of that extent still goes to
+        the backend, as a narrow one does, and so does a transposed one.
 
         Args:
             potential (Any):
@@ -2102,8 +2110,8 @@ class NLSE(Propagator, StepSize, ChiRun, RungeKutta4):
         shape = tuple(np.shape(potential))
         lead = shape[: max(len(shape) - len(self._grid_shape), 0)]
         target = lead + self._grid_shape
-        if shape == target and not isinstance(potential, np.ndarray):
-            # already on the device, at the grid's extent
+        on_device = not isinstance(potential, np.ndarray)
+        if shape == target and on_device and _is_c_contiguous(potential):
             return self._at_width(potential, dtype)
         spread = np.broadcast_to(self._as_host_array(potential), target)
         return self._backend.from_numpy(np.ascontiguousarray(spread, dtype=dtype))
