@@ -371,8 +371,8 @@ class NLSE(Propagator, StepSize):
     # The potentials a run scales, each a grid of its own batch; the coupled
     # solvers add their second component's.
     _potential_attrs: tuple[str, ...] = ("V",)
-    # set_medium calls, couplings (CNLSE.omega) and propagators set during runs: a
-    # callback's makes the run reopen its segment, which holds them as it opened.
+    # set_medium calls, couplings (CNLSE.omega, nl_length) and propagators set during
+    # runs: a callback's makes the run reopen its segment, which holds them as it opened.
     _media_set = 0
     # Whether this solver's Lie step is exactly the inside of its Strang step.
     # DDGPE's is not: it drives and it adds noise. The coupled solvers opt out too.
@@ -589,6 +589,18 @@ class NLSE(Propagator, StepSize):
         """
         check_saturation(self._as_host_array(value), "Isat")
         self._I_sat = value
+
+    @property
+    def nl_length(self) -> float | np.floating:
+        """Return the non-local length in m, 0 for a local medium."""
+        return self._nl_length
+
+    @nl_length.setter
+    def nl_length(self, value: float | np.floating) -> None:
+        """Set the non-local length in m; a run's next step applies the new one."""
+        self._nl_length = value
+        if self._in_run():
+            self._media_set += 1
 
     @property
     def wl(self) -> float:
@@ -3147,7 +3159,6 @@ class NLSE(Propagator, StepSize):
         response = axes = None
         if self.nl_length > 0:
             dtype = self._field_dtype(A)
-            # kept for the segment's life: a callback may change nl_length after it
             response = cache(lambda: self._nonlocal_response_on_device(dtype)[0])
             axes = cache(self._nonlocal_axes_on_device)
         return Segment(

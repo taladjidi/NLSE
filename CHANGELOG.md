@@ -79,6 +79,8 @@
 
 ### Fixed
 
+- **`nl_length` set by a callback applies from the next step on every backend**:
+  MLX and the fused passes of CUPY and OpenCL kept the run's first one.
 - **The step limit counts the Rabi coupling.** With `omega` three times the
   grid's fastest dispersion rate `CNLSE` was unstable at its own default step.
   `DDGPE` counts it too: its default step goes from 0.176 to 0.070 ps at a

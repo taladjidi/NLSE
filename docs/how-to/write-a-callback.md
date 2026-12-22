@@ -44,6 +44,11 @@ NumPy first with `A.get()`. Scale a `complex64` field with a NumPy scalar,
 `A *= np.float32(0.5)`: PyOpenCL keeps the plain `A *= 0.5` in double precision,
 which raises an `AttributeError` on a device without it, such as Apple's.
 
+A callback may set `simu.nl_length` or a coupled solver's `omega`, or call
+`simu.set_medium(V)` ([potential](potential.md)): the next step applies it.
+`n2`, `alpha` and `I_sat` set on the solver during a run are read by the next
+run only.
+
 ## Performance considerations
 
 Callbacks run inside the main solver loop at every step, so they should be lightweight. Use a modulo check (`if i % N == 0`) to run expensive operations only periodically.

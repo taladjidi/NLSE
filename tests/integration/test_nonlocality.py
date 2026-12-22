@@ -34,6 +34,14 @@ SHORT_LENGTH = RESPONSE_WINDOW / RESPONSE_N
 LONG_LENGTH = 5 * RESPONSE_WINDOW / RESPONSE_N
 # One backend run twice at one length: measured 0 apart.
 RESPONSE_ATOL_FRACTION = 1e-6
+# A run whose callback changes nl_length after step CHANGE_AFTER (from 0), of STEPS
+# steps of L / STEPS.
+STEPS = 6
+CHANGE_AFTER = 2
+# It is the two runs at one length each to RESPONSE_ATOL_FRACTION of the peak: 2.1e-7
+# measured at most (CPU), 0 on CL and MLX. Against the run that keeps its length it
+# is at least 0.205 of the peak apart (CPU, CL, MLX): the floor is half of that.
+CHANGE_APART_FLOOR = 0.1
 
 # NLSE_1d and GPE through out_field with a response five cells long. The GPE:
 # rubidium 87, 1e5 atoms in a Gaussian a sixth of the window wide, 2 rad of
@@ -233,3 +241,70 @@ def test_a_new_length_is_a_new_response(backend):
     np.testing.assert_allclose(
         got, expected, rtol=0, atol=RESPONSE_ATOL_FRACTION * np.abs(expected).max()
     )
+
+
+def set_length(simu, A, z, i, nl_length):
+    """Set ``nl_length`` after step CHANGE_AFTER, as a callback."""
+    if i == CHANGE_AFTER:
+        simu.nl_length = nl_length
+
+
+def stepped_run(backend, nl_length, field, n_steps, method, **options):
+    """Return the host field a run of n_steps steps of L / STEPS gives.
+
+    Args:
+        backend (str): Backend name.
+        nl_length (float): Response length the solver is built with, in m.
+        field (np.ndarray or None): Input field, None for the Gaussian of
+            RESPONSE_WAIST.
+        n_steps (int): Steps taken.
+        method (Method): ``method`` for ``out_field``.
+        **options: Further arguments of ``out_field``.
+
+    Returns:
+        np.ndarray: The output field.
+    """
+    simu = NLSE(backend=backend, nl_length=nl_length, **RESPONSE_PARAMS)
+    if field is None:
+        field = np.exp(-(simu.XX**2 + simu.YY**2) / RESPONSE_WAIST**2)
+    dz = simu.L / STEPS
+    out = simu.out_field(
+        field.astype(PRECISION_COMPLEX),
+        n_steps * dz,
+        delta_z=dz,
+        method=method,
+        verbose=False,
+        plot=False,
+        **options,
+    )
+    return np.asarray(simu._backend.to_numpy(out))
+
+
+@pytest.mark.parametrize("method", [Method.SPLIT_STEP, Method.RK4])
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [(SHORT_LENGTH, LONG_LENGTH), (LONG_LENGTH, 0.0), (0.0, LONG_LENGTH)],
+    ids=["longer", "to local", "from local"],
+)
+def test_a_callback_s_new_length_is_the_next_step_s(backend, method, first, second):
+    """A run changed mid-way is one at each length, one after the other."""
+    changed = stepped_run(
+        backend,
+        first,
+        None,
+        STEPS,
+        method,
+        callback=set_length,
+        callback_args=(second,),
+    )
+    before = CHANGE_AFTER + 1
+    half = stepped_run(backend, first, None, before, method)
+    expected = stepped_run(
+        backend, second, half, STEPS - before, method, normalize=False
+    )
+    peak = np.abs(expected).max()
+    np.testing.assert_allclose(
+        changed, expected, rtol=0, atol=RESPONSE_ATOL_FRACTION * peak
+    )
+    kept = stepped_run(backend, first, None, STEPS, method)
+    assert np.max(np.abs(changed - kept)) / peak > CHANGE_APART_FLOOR
