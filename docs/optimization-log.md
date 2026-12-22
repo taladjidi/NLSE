@@ -6954,7 +6954,8 @@ warmed 10 steps, then 20 (nsys) or 4 (ncu) in an NVTX range `timed`.
 `backends/pass_tuning.py` replaces `cuda_tuning.py` and `cl_tuning.py`. CUDA
 gains OpenCL's last race: the fastest passes against the step the run would
 take on cuFFT, for grids and coupled pairs too, where it raced lines only.
-Kept only under 0.95 of the library's time. Both files are at version 5.
+Kept only under 0.95 of the library's time. Both files went to version 5
+here, and to 7 with the passes of one axis below.
 
 Each tree tuned each case 3 times from an empty cache, then every shape either
 chose was raced again, 7 rounds of 0.1 s or more, medians. No potential, no
