@@ -243,7 +243,9 @@ $$P\left[1 + \frac{y_{1,0}}{I_1}\,q(P u_1) + \frac{y_{2,0}}{I_2}\,q(P u_2)\right
 
 Each component then loses the share $P u_c\,q(P u_c)$ of its intensity, and
 $\int y_c s\,dz = y_{c,0}\,q(P u_c)\,P\,\delta z$ is what the interaction reads.
-The CPU kernels take its series in $u$, to third order.
+The kernels take its series in $u$, to third order. The amplitude's change over
+the step, $d = \sqrt{1 - z} - 1$ with $z = P u$, is the polynomial of the root
+up to $z^5$, off by $21 z^6/1024$.
 
 A step may take out only a few percent of the intensity: $2\alpha\,\delta z$
 stays under `LOSS_PER_STEP_LIMIT` = 0.05. A coarser step is lowered, like
