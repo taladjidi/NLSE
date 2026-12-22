@@ -557,7 +557,7 @@ class CNLSE(NLSE):
         rank = len(self._last_axes)
         # All but the two losses, in the order pair_peak takes them.
         constants = [
-            self._as_host_array(self._per_component(self._constant(name)))
+            self._as_host_array(self._constant(name))
             for name in self._MEDIUM_CONSTANTS[-pair_peak.TERMS :]
         ]
         couplings = [np.abs(g) for g in constants[: pair_peak.COUPLINGS]]
