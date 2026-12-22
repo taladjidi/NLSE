@@ -30,7 +30,6 @@ SWEEP_RUNS = 2 * DISPERSION_CACHE_SIZE
 CACHE_SIZES = {
     "_dispersion_cache": DISPERSION_CACHE_SIZE,
     "_propagator_cache": PROPAGATOR_CACHE_SIZE,
-    "_separable_cache": PROPAGATOR_CACHE_SIZE,
 }
 # The alternating run: every width and batch, both methods, a step chosen per run.
 WIDTHS = (np.complex64, np.complex128)

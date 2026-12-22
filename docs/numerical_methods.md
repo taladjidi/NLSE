@@ -448,6 +448,11 @@ operators, nonlocal responses and step-size grids they are built from up to
 propagator is rebuilt to match before the next step, and a step still in the
 cache costs nothing.
 
+An entry holds one factor per axis, and the matrix itself only once a kernel or
+`simu.propagator` reads it: the GPUs' fused passes over a 2D field never do. An
+array assigned to `simu.propagator` in a callback is what the steps after it take,
+until a callback returns a new step.
+
 ## Propagation distance
 
 The loop takes whole steps of $\delta z$ and then covers whatever is left at

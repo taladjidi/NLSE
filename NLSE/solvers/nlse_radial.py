@@ -182,10 +182,9 @@ class NLSE_radial(NLSE_1d):
         """
         return []
 
-    def _update_propagator_fft(self) -> None:
-        """Keep no twin carrying 1/N: the Hankel transform has none to skip."""
-        self._propagator_fft = None
-        self._propagator_fft_origin = None
+    def _unnormalized_points(self, shape: tuple) -> int | None:
+        """Return None: the Hankel transform has no 1/N to leave out."""
+        return None
 
     def _hankel_on_device(self, dtype: np.dtype) -> tuple[Any, Any]:
         """Return T and the scale s at the field's real width, on the backend.
@@ -274,8 +273,9 @@ class NLSE_radial(NLSE_1d):
         Returns:
             Any: The propagated field.
         """
+        prop, _ = self._fused_propagator(propagator)
         return self._radial_multiply(
-            A, propagator, self._steps_by_increment(self._field_dtype(A))
+            A, prop, self._steps_by_increment(self._field_dtype(A))
         )
 
     def _apply_dispersion(self, A: Any, operator: Any, plans: list) -> Any:
@@ -289,7 +289,7 @@ class NLSE_radial(NLSE_1d):
         Returns:
             Any: The result.
         """
-        return self._radial_multiply(A, operator, False)
+        return self._radial_multiply(A, self._fused_propagator(operator)[0], False)
 
     def _multiply_in_fourier_space(
         self, A: Any, multiplier: Any, plans: list, unnorm: bool

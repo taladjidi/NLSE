@@ -6,6 +6,7 @@ override the rates, the cache keys or a whole build, and everything else is shar
 
 import contextlib
 import functools
+import math
 from collections import OrderedDict
 from collections.abc import Callable, Generator
 from typing import TYPE_CHECKING, Any
@@ -65,6 +66,60 @@ def _increment_factors(first: np.ndarray, rest: np.ndarray, n_fft: int) -> tuple
     return np.expm1(first) / n_fft, np.exp(rest), -np.expm1(-rest) / n_fft
 
 
+class StepPropagator:
+    """One linear step's propagator, each form of it built when first read, then kept.
+
+    The fused passes read its factors alone, and then no grid of it is ever built.
+
+    Args:
+        build (Callable): Returns the propagator's grid. It holds what it needs, not
+            the solver, whose ``k`` may change before the grid is read.
+        shape (tuple): The grid's shape, known without building it.
+        points (int or None): N where the kernels' inverse transform leaves out its
+            1/N (``Propagator._unnormalized_points``), None where it divides.
+        built_for (tuple or None): ``(dtype, delta_z, cache key)`` of the solver's
+            own build, the key None for a subclass's; None for an array assigned.
+    """
+
+    def __init__(
+        self,
+        build: Callable[[], Any],
+        shape: tuple,
+        points: int | None = None,
+        built_for: tuple | None = None,
+    ) -> None:
+        self._build = build
+        self.shape = tuple(shape)
+        self._points = points
+        self.built_for = built_for
+        # The factors per axis, by the rows they span, bounded through _cached.
+        self.factors: OrderedDict[tuple, Any] = OrderedDict()
+
+    @functools.cached_property
+    def grid(self) -> Any:
+        """The propagator as ``NLSE.propagator`` gives it."""
+        return self._build()
+
+    @functools.cached_property
+    def multiplier(self) -> Any:
+        """What a kernel multiplies the spectrum by: the grid, over N if unnorm."""
+        if self._points is None:
+            return self.grid
+        # Read off a grid built already; one built for this alone is not kept.
+        grid = self.grid if "grid" in vars(self) else self._build()
+        real = np.float32 if grid.dtype == np.complex64 else np.float64
+        return grid * real(1.0 / self._points)
+
+    @property
+    def unnorm(self) -> bool:
+        """Whether ``multiplier`` carries the 1/N the inverse transform leaves out."""
+        return self._points is not None
+
+    def holds(self, array: Any) -> bool:
+        """Whether array is the grid itself, built already."""
+        return vars(self).get("grid") is array
+
+
 class Propagator:
     """The linear half of a solver, mixed into NLSE and never instantiated alone."""
 
@@ -77,14 +132,9 @@ class Propagator:
     Kx: np.ndarray
     Kxx: np.ndarray
     Kyy: np.ndarray
-    propagator: Any
     _eigenvalues: tuple[tuple, np.ndarray] | None
-    _propagator_fft: Any
-    _propagator_fft_origin: tuple | None
-    _kept_twin: tuple | None
-    _propagator_cache: OrderedDict[tuple, tuple]
+    _propagator_cache: OrderedDict[tuple, StepPropagator]
     _dispersion_cache: OrderedDict[tuple, Any]
-    _separable_cache: OrderedDict[tuple, Any]
 
     if TYPE_CHECKING:
 
@@ -302,43 +352,87 @@ class Propagator:
             np.ndarray: The propagator matrix: ``P - 1`` where the field steps
                 by increment, else P.
         """
-        cache_key = self._propagator_cache_key(dtype, delta_z)
-        entry = self._cached(
-            self._propagator_cache, cache_key, self._propagator_entry, dtype, delta_z
-        )
-        return entry[0]
+        return self._built_step(dtype, delta_z).grid
 
-    def _propagator_entry(self, dtype: np.dtype, delta_z: float) -> tuple:
-        """Return a new propagator with what it was built for.
-
-        So that ``_built_step`` can name the step of an array from its identity
-        alone.
+    def _built_step(self, dtype: np.dtype, delta_z: float) -> StepPropagator:
+        """Return NLSE's own propagator over delta_z, from the cache.
 
         Args:
             dtype (np.dtype): Complex dtype of the field the propagator will multiply.
             delta_z (float): Step the propagator advances by.
+        """
+        key = self._propagator_cache_key(dtype, delta_z)
+        return self._cached(
+            self._propagator_cache, key, self._new_step, np.dtype(dtype), delta_z, key
+        )
+
+    def _new_step(
+        self, dtype: np.dtype, delta_z: float, cache_key: tuple
+    ) -> StepPropagator:
+        """Return ``_built_step``'s propagator, its grid not built yet.
+
+        Except the increment of a dispersion with no split, or past its bound: it
+        is computed here, from the solver as it is now.
+        """
+        built_for = (dtype, delta_z, cache_key)
+        if not self._steps_by_increment(dtype):
+            operator, exp = self._dispersion_on_device(dtype), self._backend.exp
+            points = self._unnormalized_points(operator.shape)
+            return StepPropagator(
+                lambda: exp(operator * dtype.type(delta_z)),
+                operator.shape,
+                points,
+                built_for,
+            )
+        split = self._increment_planes(delta_z)
+        if split is None:
+            # On the host in complex128, rounded once: exp(z) - 1 at the field's
+            # width would keep only the rounding of the 1 near K = 0.
+            exponent = np.multiply(
+                self._operator_on_grid(), delta_z, dtype=np.complex128, order="C"
+            )
+            increment = np.expm1(exponent, out=exponent).astype(dtype)
+            return self._wrapped(self._backend.from_numpy(increment), built_for)
+        else:
+            shape = split[0] + self._grid_shape
+            build = functools.partial(self._backend.increment_grid, *split, dtype)
+            points = self._unnormalized_points(shape)
+            return StepPropagator(build, shape, points, built_for)
+
+    def _step_for(self, dtype: np.dtype, delta_z: float) -> StepPropagator:
+        """Return the propagator a run steps delta_z with.
+
+        ``_built_step``'s, or around the array of a subclass's ``_build_propagator``,
+        read again at every call: its buffer may have been refilled.
+
+        Args:
+            dtype (np.dtype): Complex dtype of the field.
+            delta_z (float): Step the propagator advances by.
+        """
+        if self._is_own("_build_propagator"):
+            return self._built_step(dtype, delta_z)
+        else:
+            grid = self._build_propagator(dtype, delta_z)
+            return self._wrapped(grid, (np.dtype(dtype), delta_z, None))
+
+    def _wrapped(self, grid: Any, built_for: tuple | None = None) -> StepPropagator:
+        """Return a run's step around a grid ``_built_step`` did not build."""
+        points = self._unnormalized_points(grid.shape)
+        return StepPropagator(lambda: grid, grid.shape, points, built_for)
+
+    def _unnormalized_points(self, shape: tuple) -> int | None:
+        """Return N where the kernels' inverse transform leaves out its 1/N.
+
+        Args:
+            shape (tuple): The propagator's.
 
         Returns:
-            tuple: ``(propagator, dtype, delta_z)``: ``P - 1`` where the field
-                steps by increment (``_steps_by_increment``), else P.
+            int or None: The points transformed, None where the transform divides.
         """
-        if self._steps_by_increment(dtype):
-            split = self._increment_planes(delta_z)
-            if split is None:
-                # On the host in complex128, rounded once: exp(z) - 1 at the field's
-                # width would keep only the rounding of the 1 near K = 0.
-                exponent = np.multiply(
-                    self._operator_on_grid(), delta_z, dtype=np.complex128, order="C"
-                )
-                increment = np.expm1(exponent, out=exponent).astype(dtype)
-                propagator = self._backend.from_numpy(increment)
-            else:
-                propagator = self._backend.increment_grid(*split, dtype)
-            return propagator, np.dtype(dtype), delta_z
+        if self._backend.supports_unnormalized_ifft:
+            return math.prod(shape[ax] for ax in self._last_axes)
         else:
-            operator = self._dispersion_on_device(dtype)
-            propagator = self._backend.exp(operator * np.dtype(dtype).type(delta_z))
-            return propagator, np.dtype(dtype), delta_z
+            return None
 
     def _increment_planes(self, delta_z: float) -> tuple | None:
         """Return the factors of ``P - 1`` over delta_z, grid by grid.
@@ -383,25 +477,6 @@ class Propagator:
             bool: True at complex64.
         """
         return dtype == np.complex64
-
-    def _built_step(self, propagator: Any) -> tuple | None:
-        """Return what ``_build_propagator`` built this very array for.
-
-        By identity against the arrays it still holds, so an array assigned
-        by hand, or one a subclass's override made of its own, has none.
-
-        Args:
-            propagator (Any): The array to look up.
-
-        Returns:
-            tuple or None:
-                ``(dtype, delta_z, cache_key)``, the key being the solver's state
-                at the build; None for an array it did not build.
-        """
-        for cache_key, (built, dtype, delta_z) in self._propagator_cache.items():
-            if built is propagator:
-                return dtype, delta_z, cache_key
-        return None
 
     def _dispersion_planes(self) -> tuple | None:
         """Split each grid of the dispersion operator into one term per axis.
@@ -511,50 +586,15 @@ class Propagator:
         np.add(parts[..., 0::2], parts[..., 1::2], out=parts[..., 0::2])
         return float(np.sqrt(parts[..., 0::2].max()))
 
-    def _separable_propagator(
-        self, dtype: np.dtype, delta_z: float, rows: int, unnorm_ifft: bool
-    ) -> tuple | None:
-        """Return the propagator as one factor per axis, on the device.
-
-        The product of the two is the propagator, divided by the transform
-        size where it stands for ``_propagator_fft``. Where the field steps by
-        increment, three: ``(rows + offsets[x]) columns[x]`` is ``P - 1``, so
-        divided. Each is computed in complex128 and rounded once, to the field's
-        width.
-
-        Args:
-            dtype (np.dtype): Complex dtype of the field.
-            delta_z (float): Step the propagator advances by.
-            rows (int): Length of the row factor: the field's rows over the whole of a
-                batch for a kernel indexing them flat, one grid's for one that
-                broadcasts them.
-            unnorm_ifft (bool): Whether the rows carry the inverse transform's 1/N.
-
-        Returns:
-            tuple or None:
-                ``(rows, columns)`` factors, ``(rows, columns, offsets)`` where
-                the field steps by increment, or None where the dispersion has a
-                cross term or a factor past its bound (``_separable_factors``).
-        """
-        axes = self._dispersion_axes()
-        if axes is None:
-            return None
-        cache_key = (*self._propagator_cache_key(dtype, delta_z), rows, unnorm_ifft)
-        return self._cached(
-            self._separable_cache,
-            cache_key,
-            self._separable_factors,
-            axes,
-            dtype,
-            delta_z,
-            rows,
-            unnorm_ifft,
-        )
-
     def _separable_factors(
         self, axes: tuple, dtype: np.dtype, delta_z: float, rows: int, unnorm_ifft: bool
     ) -> tuple | None:
-        """Return ``_separable_propagator``'s factors, built from the axes' terms.
+        """Return the propagator as one factor per axis, on the device.
+
+        The product of the two is the propagator, divided by the transform size
+        with ``unnorm_ifft``. Where the field steps by increment, three:
+        ``(rows + offsets[x]) columns[x]`` is ``P - 1``, so divided. Each is
+        computed in complex128 and rounded once, to the field's width.
 
         None where a factor is not finite at the field's width, or is past
         INCREMENT_FACTOR_BOUND where the field steps by increment, though their
@@ -566,7 +606,9 @@ class Propagator:
             axes (tuple): ``_dispersion_axes``, not None.
             dtype (np.dtype): Complex dtype of the field.
             delta_z (float): Step the propagator advances by.
-            rows (int): Length of the row factor.
+            rows (int): Length of the row factor: the field's rows over the whole of a
+                batch for a kernel indexing them flat, one grid's for one that
+                broadcasts them.
             unnorm_ifft (bool): Whether the rows carry the inverse transform's 1/N.
 
         Returns:
@@ -626,101 +668,69 @@ class Propagator:
             self._operator_on_grid().astype(dtype, order="C")
         )
 
-    def _fused_propagator(self, propagator: Any) -> tuple:
-        """Return the propagator a kernel should use, and whether it carries 1/N.
-
-        The two answers have to agree. ``_update_propagator_fft`` builds a
-        pre-normalized twin where the backend can skip the inverse
-        transform's 1/N, and a kernel handed that twin must be told to skip
-        it: a mismatch divides the field by N twice or not at all, and shows
-        only as a field of the wrong amplitude.
+    def _as_step(self, propagator: Any) -> StepPropagator:
+        """Return the step of what a step method is handed.
 
         Args:
-            propagator (Any):
-                The plain propagator, used when there is no pre-normalized twin.
+            propagator (Any): A run's `StepPropagator`, or the array a step taken by
+                hand is given: applied as it is, through a transform that divides by
+                N. The factors of a cached one only where the run's would too.
+        """
+        if isinstance(propagator, StepPropagator):
+            return propagator
+        for step in self._propagator_cache.values():
+            if step.holds(propagator) and not step.unnorm:
+                return step
+        return StepPropagator(lambda: propagator, propagator.shape)
+
+    def _fused_propagator(self, propagator: Any) -> tuple:
+        """Return the array a kernel multiplies by, and whether it carries 1/N.
+
+        The two answers have to agree: a mismatch divides the field by N twice
+        or not at all, and shows only as a field of the wrong amplitude.
+
+        Args:
+            propagator (Any): As ``_as_step`` takes it.
 
         Returns:
             tuple: ``(propagator, unnorm_ifft)`` -- what to pass, and what to pass
                 it as.
         """
-        prop_fft = self._propagator_fft
-        if prop_fft is None:
-            return propagator, False
-        return prop_fft, True
+        step = self._as_step(propagator)
+        return step.multiplier, step.unnorm
 
-    def _update_propagator_fft(self) -> None:
-        """Derive the pre-normalized propagator used by fused linear steps.
+    def _built_now(self, step: StepPropagator) -> tuple | None:
+        """Return ``(dtype, delta_z)`` of a step the solver would build the same now.
 
-        Absorbs the 1/N of the inverse FFT into the propagator so that
-        ``linear_step`` can skip a separate normalization multiply. Every
-        backend with ``supports_unnormalized_ifft`` (CPU, CUPY, CL) exposes an
-        unnormalized IFFT.
-
-        Must be called whenever ``self.propagator`` changes, otherwise the
-        fused kernels keep using a propagator derived from the previous one.
-        Records the twin's origin where ``_build_propagator`` built the
-        propagator, which is what ``_propagator_factors`` offers from.
-        A propagator with an origin is replaced, never edited in place.
+        None for one it did not build, and once a k or a grid changed: the factors,
+        computed from the solver as it is, would be those of another propagator.
         """
-        if self._backend.supports_unnormalized_ifft and self.propagator is not None:
-            kept = self._kept_twin
-            # No origin: not from the cache, so the buffer may have been refilled.
-            if kept is None or kept[0] is not self.propagator or kept[2] is None:
-                kept = self._kept_twin = self._normalized_twin(self.propagator)
-            _, self._propagator_fft, self._propagator_fft_origin = kept
-        else:
-            self._propagator_fft = None
-            self._propagator_fft_origin = None
+        if step.built_for is None:
+            return None
+        *built, cache_key = step.built_for
+        return tuple(built) if self._propagator_cache_key(*built) == cache_key else None
 
-    def _normalized_twin(self, propagator: Any) -> tuple:
-        """Return propagator with its pre-normalized twin and the twin's origin.
-
-        Args:
-            propagator (Any): The propagator on the backend.
-
-        Returns:
-            tuple: ``(propagator, twin, origin)``, origin None where
-                ``_build_propagator`` did not build the propagator.
-        """
-        N_fft = 1
-        for ax in self._last_axes:
-            N_fft *= propagator.shape[ax]
-        inv_N = (
-            np.float32(1.0 / N_fft)
-            if propagator.dtype == np.complex64
-            else np.float64(1.0 / N_fft)
-        )
-        twin = propagator * inv_N
-        built = self._built_step(propagator)
-        return propagator, twin, None if built is None else (twin, *built)
-
-    def _propagator_factors(
-        self, propagator: Any, unnorm_ifft: bool, rows: int
-    ) -> tuple | None:
+    def _propagator_factors(self, step: StepPropagator, rows: int) -> tuple | None:
         """Return the propagator a kernel is handed as one factor per axis, if known.
 
-        The twin only while it is the one ``_update_propagator_fft`` recorded
-        an origin for, the plain propagator only while it is an array
-        ``_build_propagator`` built, and either only while the solver's cache
-        key for it is unchanged. Anything else gets None and the kernel reads
-        the full array.
-
         Args:
-            propagator (Any): The propagator the kernel is handed.
-            unnorm_ifft (bool):
-                Whether it is the twin carrying 1/N, as ``_fused_propagator`` says.
-            rows (int): Length of the row factor, as ``_separable_propagator`` takes it.
+            step (StepPropagator): The propagator the kernel is handed.
+            rows (int): Length of the row factor, as ``_separable_factors`` takes it.
 
         Returns:
-            tuple or None: The factors ``_separable_propagator`` returns, or None.
+            tuple or None: ``_separable_factors``'s, or None, and the kernel reads the
+                grid: a dispersion with a cross term, a factor past its bound, an
+                array the solver did not build, or built for another state.
         """
-        built = self._factored_step(propagator, unnorm_ifft)
-        if built is None:
+        built = self._built_now(step)
+        axes = None if built is None else self._dispersion_axes()
+        if built is None or axes is None:
             return None
         else:
-            return self._separable_propagator(*built, rows, unnorm_ifft)
+            args = (axes, *built, rows, step.unnorm)
+            return self._cached(step.factors, (rows,), self._separable_factors, *args)
 
-    def _plane_factors(self, propagator: Any, unnorm_ifft: bool) -> tuple | None:
+    def _plane_factors(self, step: StepPropagator) -> tuple | None:
         """Return each plane of the propagator as one factor per axis, if known.
 
         ``_propagator_factors`` plane by plane, over the propagator's axes before
@@ -728,17 +738,15 @@ class Propagator:
         members. Known as ``_propagator_factors`` knows them.
 
         Args:
-            propagator (Any): The propagator the kernel is handed.
-            unnorm_ifft (bool):
-                Whether it is the twin carrying 1/N, as ``_fused_propagator`` says.
+            step (StepPropagator): The propagator the kernel is handed.
 
         Returns:
             tuple or None: Per plane, in the order of
                 ``propagator.reshape(-1, NY, NX)``, the factors
-                ``_separable_propagator`` returns for one grid; None where any
+                ``_separable_factors`` returns for one grid; None where any
                 plane has none.
         """
-        built = self._factored_step(propagator, unnorm_ifft)
+        built = self._built_now(step)
         split = None if built is None else self._dispersion_planes()
         if (
             built is None
@@ -747,16 +755,8 @@ class Propagator:
         ):
             return None
         else:
-            _, planes = split
-            cache_key = (*self._propagator_cache_key(*built), "planes", unnorm_ifft)
-            return self._cached(
-                self._separable_cache,
-                cache_key,
-                self._planes_factors,
-                planes,
-                *built,
-                unnorm_ifft,
-            )
+            args = (split[1], *built, step.unnorm)
+            return self._cached(step.factors, ("planes",), self._planes_factors, *args)
 
     def _planes_factors(
         self, planes: tuple, dtype: np.dtype, delta_z: float, unnorm_ifft: bool
@@ -778,87 +778,14 @@ class Propagator:
         )
         return None if any(plane is None for plane in factors) else factors
 
-    def _factored_step(self, propagator: Any, unnorm_ifft: bool) -> tuple | None:
-        """Return the step a propagator was built for, while the solver still has it.
-
-        The twin only while it is the one ``_update_propagator_fft`` recorded
-        an origin for, the plain propagator only while it is an array
-        ``_build_propagator`` built, and either only while the solver's cache
-        key for it is unchanged.
-
-        Args:
-            propagator (Any): The propagator the kernel is handed.
-            unnorm_ifft (bool):
-                Whether it is the twin carrying 1/N, as ``_fused_propagator`` says.
-
-        Returns:
-            tuple or None: ``(dtype, delta_z)``; None for an array the solver did
-                not build, or built for another state.
-        """
-        origin = self._propagator_fft_origin
-        if not unnorm_ifft:
-            built = self._built_step(propagator)
-        elif origin is not None and origin[0] is propagator:
-            built = origin[1:]
-        else:
-            built = None
-        if built is None:
-            return None
-        dtype, delta_z, cache_key = built
-        # The factors are computed from the solver as it is now: a k or a grid
-        # changed since the build would give those of another propagator.
-        if self._propagator_cache_key(dtype, delta_z) != cache_key:
-            return None
-        else:
-            return dtype, delta_z
-
-    def _linear_state(self) -> tuple:
-        """Return what the linear step reads off the solver, to restore later.
-
-        A step on a propagator of its own swaps all three and puts them back
-        as one, so the twin's origin cannot describe another twin.
-
-        Returns:
-            tuple: ``(propagator, _propagator_fft, _propagator_fft_origin)``.
-        """
-        return (self.propagator, self._propagator_fft, self._propagator_fft_origin)
-
-    def _restore_linear_state(self, state: tuple) -> None:
-        """Put back what ``_linear_state`` returned.
-
-        Args:
-            state (tuple): ``(propagator, _propagator_fft, _propagator_fft_origin)``.
-        """
-        self.propagator, self._propagator_fft, self._propagator_fft_origin = state
-
-    @contextlib.contextmanager
-    def _linear_state_kept(self) -> Generator[None, None, None]:
-        """Put the linear state back on leaving the block, however it exits.
-
-        For a step on a propagator of its own, swapped in inside the block:
-        the solver goes on describing the run, not the step.
-
-        Yields:
-            None: The block runs with whatever linear state it sets.
-        """
-        saved = self._linear_state()
-        # The run's twin too: a swapped-in step's would evict it from the next run.
-        kept_twin = self._kept_twin
-        try:
-            yield
-        finally:
-            self._restore_linear_state(saved)
-            self._kept_twin = kept_twin
-
     @contextlib.contextmanager
     def _trial_state_kept(self) -> Generator[None, None, None]:
         """Keep the run's state from a trial step taken inside the block.
 
-        The linear state, as `_linear_state_kept`; a subclass whose step
-        changes more of the solver keeps that too.
+        Nothing here, where a step takes its propagator as an argument; a
+        subclass whose step changes the solver puts that back.
 
         Yields:
             None: The block runs its trial steps.
         """
-        with self._linear_state_kept():
-            yield
+        yield

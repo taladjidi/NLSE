@@ -2069,19 +2069,17 @@ def test_a_second_step_size_steps_blocked_to_its_unblocked_result(
         )
 
 
-def test_a_twin_built_for_another_state_has_no_plane_factors():
-    """A twin the solver changed since building has no factors per plane.
+def test_a_step_built_for_another_state_has_no_plane_factors():
+    """A propagator the solver changed since building has no factors per plane.
 
-    Catches ``_factored_step`` building the factors of the solver as it is
-    now, here of another k2, for a twin of the solver as it was.
+    Catches ``_plane_factors`` building the factors of the solver as it is
+    now, here of another k2, for a step of the solver as it was.
     """
     simu = coupled_solver()
-    simu.propagator = simu._build_propagator(np.dtype(np.complex64), SOLVERS["NLSE"][2])
-    simu._update_propagator_fft()
-    twin = simu._propagator_fft
-    assert simu._plane_factors(twin, True) is not None, "no factors to go stale"
+    step = simu._step_for(np.dtype(np.complex64), SOLVERS["NLSE"][2])
+    assert simu._plane_factors(step) is not None, "no factors to go stale"
     simu.k2 = STALE_K2_RATIO * simu.k
-    assert simu._plane_factors(twin, True) is None
+    assert simu._plane_factors(step) is None
 
 
 def ddgpe_run():

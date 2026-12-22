@@ -13,6 +13,7 @@ from NLSE.kernels.templating import (
     SEPARABLE_CALLBACK,
     STORE_CALLBACKS,
 )
+from NLSE.solvers.propagator import StepPropagator
 
 cp = pytest.importorskip("cupy")
 
@@ -46,8 +47,8 @@ COMPLEX_V = (REAL_V * ABSORBING).astype(np.complex64)
 K_HALF = 1e6
 
 
-def no_separable_propagator(dtype, delta_z, rows, unnorm_ifft):
-    """Stand-in for ``NLSE._separable_propagator`` that offers no factors."""
+def no_factors(step, rows):
+    """Stand-in for ``NLSE._propagator_factors`` that offers none."""
     return None
 
 
@@ -102,7 +103,7 @@ def propagate(
                 patch.setattr(_CuFFTPlan, "_callback_plan", refuse_every_callback)
             simu = make(cls, "CUPY", n=N, **dict(physics))
             if not separable:
-                simu._separable_propagator = no_separable_propagator
+                simu._propagator_factors = no_factors
             out = simu.out_field(
                 gaussian(shape, dtype=dtype),
                 STEPS * DELTA_Z,
@@ -330,6 +331,7 @@ def test_the_nonlinear_callback_is_the_kernel(dtype, kind):
     host = (rng.normal(size=(N, N)) + 1j * rng.normal(size=(N, N))).astype(dtype)
     phase = rng.uniform(0, 2 * np.pi, size=(N, N))
     propagator = cp.asarray((np.exp(1j * phase) / (N * N)).astype(dtype))
+    step = StepPropagator(partial(cp.asarray, propagator), propagator.shape)
     V = potential(kind, dtype)
     V = None if V is None else cp.asarray(V)
     plan = _CuFFTPlan(cp.asarray(host), axes=(-2, -1))
@@ -344,9 +346,7 @@ def test_the_nonlinear_callback_is_the_kernel(dtype, kind):
         else:
             kernels.square_mod_nl_prop_v(expected, V, dz, alpha, G, ISAT)
         got = cp.asarray(host)
-        if not kernels.linear_nonlinear_step(
-            got, propagator, plan, V, dz, alpha, G, ISAT
-        ):
+        if not kernels.linear_nonlinear_step(got, step, plan, V, dz, alpha, G, ISAT):
             symbol = plan._nonlinear_symbol(V)
             if symbol in plan._refused:
                 pytest.skip(f"this cuFFT will not link {symbol} into a transform")
@@ -414,7 +414,7 @@ def separable_arguments(cp, shape, dtype):
 
     Returns:
         tuple: ``(a, rows, columns)`` on the device; ``rows`` carries 1/N and
-            repeats over the batch, as ``NLSE._separable_propagator``'s does.
+            repeats over the batch, as ``NLSE._separable_factors``'s does.
     """
     rng = np.random.default_rng(0)
     host = rng.normal(size=shape) + 1j * rng.normal(size=shape)

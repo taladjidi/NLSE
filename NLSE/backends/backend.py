@@ -127,14 +127,21 @@ class LinearStep:
     """One linear sub-step of a segment's steps, as the solver's kernels take it."""
 
     delta_z: float
-    # What the kernel multiplies the spectrum by: the twin carrying 1/N where
-    # unnorm_ifft, as the solver's _fused_propagator says.
-    propagator: Any
+    # The array, or a StepPropagator (solvers/propagator.py) that builds it when read.
+    linear: Any
     unnorm_ifft: bool
     # (rows, columns) of it from _propagator_factors, (rows, columns, offsets)
     # where the field steps by increment, or None where the dispersion has a
     # cross term or the propagator is not one the solver built.
     factors: tuple | None
+
+    @property
+    def propagator(self) -> Any:
+        """What the kernel multiplies the spectrum by: over N where unnorm_ifft.
+
+        Read it only without factors: reading builds it.
+        """
+        return getattr(self.linear, "multiplier", self.linear)
 
 
 @dataclass(frozen=True)
@@ -292,12 +299,14 @@ class Backend(ABC):
     # kernels.linear_nonlinear_step(A, propagator, plan, V_scaled, dz, alpha, g,
     #     Isat, factors=None) -> bool: both steps in fewer passes (cuFFT store
     # callback on CUPY, blocked passes on CPU). False, A untouched, where it cannot;
-    # factors() returns the propagator as (rows, columns) or None.
+    # propagator is a StepPropagator, whose multiplier is built when read, and
+    # factors() returns it as (rows, columns) or None.
     has_linear_nonlinear_step = False
 
     # kernels.blocked_linear_step(A, propagator, plan, factors) -> bool: the
     # linear step alone, plane by plane of a 2D transform, in fewer passes;
-    # False, A untouched, where it cannot. factors() returns each plane's
+    # False, A untouched, where it cannot. propagator is a StepPropagator, of
+    # which it reads the shape; factors() returns each plane's
     # (rows, columns), plus offsets where the field steps by increment, or None.
     has_blocked_linear_step = False
 

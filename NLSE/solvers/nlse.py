@@ -31,7 +31,7 @@ from ..kernels.templating import Rk4StageMode
 from ..utils import __BACKEND__
 from .chi_medium import ChiTable
 from .parameter import GridAttribute, Parameter
-from .propagator import FUSED_TRANSFORM_AXES, Propagator
+from .propagator import FUSED_TRANSFORM_AXES, Propagator, StepPropagator
 from .run import HostStepper, Propagation, StepFactory
 from .step_size import (
     DEFAULT_MIN_STEPS as DEFAULT_MIN_STEPS,
@@ -371,8 +371,8 @@ class NLSE(Propagator, StepSize):
     # The potentials a run scales, each a grid of its own batch; the coupled
     # solvers add their second component's.
     _potential_attrs: tuple[str, ...] = ("V",)
-    # set_medium calls made during runs: a callback's makes the run reopen its
-    # segment, since a stepper holds the potential it opened on.
+    # set_medium calls and propagators assigned during runs: a callback's makes the
+    # run reopen its segment, since a stepper holds what it opened on.
     _media_set = 0
     # Whether this solver's Lie step is exactly the inside of its Strang step.
     # DDGPE's is not: it drives and it adds noise. The coupled solvers opt out too.
@@ -390,19 +390,12 @@ class NLSE(Propagator, StepSize):
     # kernel raises: set only in a chi run.
     _chi_step: tuple | None = None
     _chi_peak: Any = None
-    _propagator_fft: Any = None
-    # (twin, dtype, delta_z, cache_key): a twin _update_propagator_fft made
-    # from a propagator _build_propagator built, what for and under which
-    # state. Factors only while the twin and the state are both still these.
-    _propagator_fft_origin: tuple | None = None
     # Run state besides the step constants; _forget_run_state clears it.
     _run_state_attrs: tuple[str, ...] = (
         "_V_scaled",
         "_medium",
         "_chi_step",
         "_chi_peak",
-        "_propagator_fft",
-        "_propagator_fft_origin",
     )
     # The medium as its susceptibility chi(I), in place of n2, alpha and Isat,
     # or None for the saturable Kerr medium. Set after construction.
@@ -968,7 +961,7 @@ class NLSE(Propagator, StepSize):
     def _build_run_propagator(
         self, field_dtype: np.dtype, delta_z: float, method: Method
     ) -> None:
-        """Build the run's propagator, cache-backed, and its transform twin.
+        """Put the run's propagator in force, cache-backed.
 
         Args:
             field_dtype (np.dtype): Complex dtype of the field.
@@ -977,12 +970,11 @@ class NLSE(Propagator, StepSize):
                 operator rather than multiplying by an exponential.
         """
         if method is Method.RK4:
-            self.propagator = self._dispersion_on_device(field_dtype)
+            self._linear = self._wrapped(self._dispersion_on_device(field_dtype))
         else:
             # Yoshida builds its own three alongside this one, which is still
             # what a partial step and the solver's own reporting read.
-            self.propagator = self._build_propagator(field_dtype, delta_z)
-        self._update_propagator_fft()
+            self._linear = self._step_for(field_dtype, delta_z)
 
     def split_step(
         self,
@@ -1030,7 +1022,7 @@ class NLSE(Propagator, StepSize):
         A: np.ndarray,
         A_sq: np.ndarray,
         V: np.ndarray | None,
-        propagator: np.ndarray,
+        propagator: Any,
         plans: list,
         delta_z: float,
         splitting: Splitting,
@@ -1052,16 +1044,16 @@ class NLSE(Propagator, StepSize):
             kernels = self._backend.kernels
             alpha_half, g, Isat_conv = self._nl_constants()
             dz = delta_z / 2 if splitting is Splitting.STRANG else delta_z
-            prop, unnorm = self._fused_propagator(propagator)
+            step = self._as_step(propagator)
             # One grid's rows: the graph broadcasts them over a batch.
             factors = (
-                partial(self._propagator_factors, prop, unnorm, A.shape[-2])
+                partial(self._propagator_factors, step, A.shape[-2])
                 if len(self._last_axes) == FUSED_TRANSFORM_AXES
                 else None
             )
             return kernels.split_step_fused(
                 A,
-                prop,
+                step.multiplier,
                 V_scaled,
                 dz,
                 alpha_half,
@@ -1069,7 +1061,7 @@ class NLSE(Propagator, StepSize):
                 Isat_conv,
                 splitting,
                 plans[0],
-                unnorm_ifft=unnorm,
+                unnorm_ifft=step.unnorm,
                 factors=factors,
             )
 
@@ -1510,20 +1502,18 @@ class NLSE(Propagator, StepSize):
         """
         if not self._fuses_nonlinear_into_transform():
             return False
-        prop, unnorm = self._fused_propagator(propagator)
+        step = self._as_step(propagator)
         # The callback's inverse transform does not normalize, so it needs
-        # the propagator that carries 1/N. The factors are built when the
+        # the propagator that carries 1/N. Its grid and factors are built when the
         # kernel asks: a step it declines costs no pass over the dispersion.
-        return unnorm and self._backend.kernels.linear_nonlinear_step(
+        return step.unnorm and self._backend.kernels.linear_nonlinear_step(
             A,
-            prop,
+            step,
             plans[0],
             V_scaled,
             dz,
             *self._nl_constants(),
-            factors=partial(
-                self._propagator_factors, prop, unnorm, A.size // A.shape[-1]
-            ),
+            factors=partial(self._propagator_factors, step, A.size // A.shape[-1]),
         )
 
     def _require_backend(self, supports: Callable, what: str) -> None:
@@ -1612,29 +1602,18 @@ class NLSE(Propagator, StepSize):
         )
 
     def _yoshida_propagators(self, dtype: np.dtype, delta_z: float) -> list:
-        """Build and place the propagator each Yoshida sub-step needs.
+        """Return the propagator of each Yoshida sub-step, cache-backed.
 
-        Three sub-steps of different length need three propagators, and they
-        are built once per step size rather than per step. Each is kept with
-        its pre-normalized twin because ``_fused_propagator`` reads that twin
-        off the solver rather than off its argument, so swapping one without
-        the other would hand a kernel a propagator built for another distance.
-        The twin's origin goes with it, or the sub-step is offered no factors.
+        Built once per step size rather than per step.
 
         Args:
             dtype (np.dtype): Complex dtype of the field.
             delta_z (float): The whole Yoshida step.
 
         Returns:
-            list: ``_linear_state()`` for each sub-step, in order.
+            list: One `StepPropagator` per sub-step, in order.
         """
-        states = []
-        with self._linear_state_kept():
-            for weight in YOSHIDA_WEIGHTS:
-                self.propagator = self._build_propagator(dtype, weight * delta_z)
-                self._update_propagator_fft()
-                states.append(self._linear_state())
-        return states
+        return [self._step_for(dtype, weight * delta_z) for weight in YOSHIDA_WEIGHTS]
 
     def split_step_yoshida(
         self,
@@ -1656,29 +1635,17 @@ class NLSE(Propagator, StepSize):
             A (np.ndarray): Field, modified in place on the array backends.
             A_sq (np.ndarray): Scratch for the intensity, used by the non-local path.
             V (np.ndarray or None): Potential.
-            propagators (list):
-                ``_linear_state()`` per sub-step, from ``_yoshida_propagators``.
+            propagators (list): One per sub-step, from ``_yoshida_propagators``.
             plans (list): FFT plans.
             delta_z (float): The whole step. Each sub-step takes its own fraction of it.
 
         Returns:
             np.ndarray: The field.
         """
-        saved = self._linear_state()
-        try:
-            for state, weight in zip(propagators, YOSHIDA_WEIGHTS):
-                self._restore_linear_state(state)
-                A = self._split_step(
-                    A,
-                    A_sq,
-                    V,
-                    self.propagator,
-                    plans,
-                    weight * delta_z,
-                    Splitting.STRANG,
-                )
-        finally:
-            self._restore_linear_state(saved)
+        for step, weight in zip(propagators, YOSHIDA_WEIGHTS, strict=True):
+            A = self._split_step(
+                A, A_sq, V, step, plans, weight * delta_z, Splitting.STRANG
+            )
         return A
 
     def split_step_RK4(
@@ -1721,7 +1688,7 @@ class NLSE(Propagator, StepSize):
         ):
             return kernels.split_step_rk4_fused(
                 A,
-                propagator,
+                self._fused_propagator(propagator)[0],
                 self._scaled_potential(V, A),
                 delta_z,
                 *self._nl_constants(),
@@ -2451,7 +2418,6 @@ class NLSE(Propagator, StepSize):
         )
         self._scale_run_potentials(V, field_dtype)
         self._forget_potential_grids()
-        self._update_propagator_fft()
 
     def _per_component(self, value: Any) -> Any:
         """Return a step constant as the kernels take it: one field has no components.
@@ -2575,19 +2541,24 @@ class NLSE(Propagator, StepSize):
     #
     # Arrays are always transferred; params only if they are np.ndarray, i.e.
     # batched. Subclasses extend these tuples with their own attributes.
-    _gpu_array_attrs = ("V", "propagator")
+    _gpu_array_attrs = ("V",)
     _gpu_param_attrs = ("power", "n2", "alpha", "I_sat")
 
-    # The propagator a run left on the device, until something reads it.
-    _propagator: Any = None
-    _propagator_on_device: bool = False
+    # The StepPropagator in force, or the last run's: None before one.
+    _linear: Any = None
 
     @property
     def propagator(self) -> Any:
         """The propagator of the current or the last run.
 
-        A run builds it on the device and leaves it there. Read after the
-        run, it comes back to the host, once: most callers never read it.
+        Built when read, if the run's kernels took it as factors. A run leaves it on
+        the device; read after the run, it comes back to the host, once.
+
+        Assigned in a callback, an array of the same shape is what every step takes
+        from the next on, until a callback returns a new step, which builds that
+        step's own. Edited in place it may not be read: assign it. A cut step that
+        ends a segment, and Yoshida's three sub-steps, keep the ones built for their
+        own lengths. Assigned between runs, the next run drops it.
 
         Not always P: where the field steps by increment (complex64,
         ``_steps_by_increment``) it holds ``P - 1``, and one assigned there is
@@ -2598,15 +2569,49 @@ class NLSE(Propagator, StepSize):
             Any: The propagator, on the host once a run has finished: ``P - 1``
                 where the field steps by increment, else P.
         """
-        if self._propagator_on_device:
-            self._propagator = self._backend.to_numpy(self._propagator)
-            self._propagator_on_device = False
-        return self._propagator
+        return None if self._linear is None else self._linear.grid
 
     @propagator.setter
     def propagator(self, value: Any) -> None:
-        self._propagator = value
-        self._propagator_on_device = False
+        if value is None:
+            self._linear = None
+            return
+        # An array edited in place is no longer what the cache built.
+        for key, step in list(self._propagator_cache.items()):
+            if step.holds(value):
+                del self._propagator_cache[key]
+        if self._in_run():
+            value = self._run_propagator(value)
+            self._media_set += 1
+            if self._scheme_in_force == (Method.SPLIT_STEP, Splitting.YOSHIDA):
+                warnings.warn(
+                    "a Yoshida run steps with one propagator per sub-step: the one "
+                    "assigned is not used",
+                    stacklevel=2,
+                )
+        self._linear = self._wrapped(value)
+
+    def _run_propagator(self, value: Any) -> Any:
+        """Return an array assigned in a run as its kernels read it.
+
+        Args:
+            value (Any): The array: a host one is sent at the field's width, a device
+                one is taken as it is.
+
+        Raises:
+            ValueError: If it has another shape than the run's: a kernel would read
+                past its end.
+        """
+        if self._linear is not None and tuple(value.shape) != self._linear.shape:
+            raise ValueError(
+                f"the propagator assigned has shape {tuple(value.shape)}, "
+                f"not the run's {self._linear.shape}"
+            )
+        elif isinstance(value, np.ndarray):
+            dtype = np.result_type(self._k_half, np.complex64)
+            return self._backend.from_numpy(np.ascontiguousarray(value, dtype))
+        else:
+            return value
 
     def _as_host_array(self, value: Any) -> Any:
         """Return a parameter as a host numpy array, or None if unset.
@@ -2639,16 +2644,10 @@ class NLSE(Propagator, StepSize):
         """
         self.propagator = None
         self.plans = None
-        # (propagator, twin, origin): the last run's pre-normalized propagator, so
-        # the next skips the multiply. Held between runs: 128 MiB at 4096^2 c64.
-        self._kept_twin: tuple | None = None
         # Each bounded, least-recently-used, through _cached. The dispersion
         # cache holds the operators and the grids a run sends with them.
-        self._propagator_cache: OrderedDict[tuple, tuple] = OrderedDict()
+        self._propagator_cache: OrderedDict[tuple, StepPropagator] = OrderedDict()
         self._dispersion_cache: OrderedDict[tuple, Any] = OrderedDict()
-        # The propagator as one factor per axis, keyed as the propagators are
-        # and by the rows and 1/N the kernel takes, bounded the same way.
-        self._separable_cache: OrderedDict[tuple, Any] = OrderedDict()
         # Host array and device copy of each attribute a run sent, by name.
         self._sent_arrays: dict[str, tuple[Any, Any]] = {}
         # The RK4 steppers reallocate every buffer when _rk4_k is missing.
@@ -2660,10 +2659,9 @@ class NLSE(Propagator, StepSize):
     def _forget_run_state(self) -> None:
         """Clear what a run set up for its own steps.
 
-        The step constants, the scaled potential and the pre-normalized
-        propagator describe one run. Left set, a later ``split_step`` would use
-        them instead of the ``V`` and propagator it is given, and after a
-        run past ``L`` keep a zero coupling.
+        The step constants and the scaled potential describe one run. Left set, a
+        later ``split_step`` would use them instead of the ``V`` it is given, and
+        after a run past ``L`` keep a zero coupling.
         """
         for name in (*self._step_constants(), *self._run_state_attrs):
             setattr(self, name, None)
@@ -2672,7 +2670,7 @@ class NLSE(Propagator, StepSize):
     def _arrays_on_device(self, field_dtype: np.dtype) -> Iterator[None]:
         """Hold the solver's arrays on the device for the duration of a run.
 
-        V, the propagator and any batched parameter are moved onto
+        V and any batched parameter are moved onto
         the device and put back afterwards, on the way out of a failed run as
         well as a finished one. Left there, they break the next run rather than
         the one that failed: from_numpy is handed a device array. The run's
@@ -2705,8 +2703,8 @@ class NLSE(Propagator, StepSize):
         for attr in self._gpu_array_attrs:
             val = getattr(self, attr, None)
             if val is None or not isinstance(val, np.ndarray):
-                # Already where it belongs. The propagator is built there now,
-                # and from_numpy handed a device array does not complain about
+                # Already where it belongs: from_numpy handed a device array
+                # does not complain about
                 # the type: it tries to enqueue a write *from* it.
                 continue
             sent = val
@@ -2742,11 +2740,11 @@ class NLSE(Propagator, StepSize):
         """Retrieve arrays from device using backend."""
         if not self._backend.is_device_backend:
             return
+        if self._linear is not None:
+            # Left where it is; it comes back when read.
+            step, to_host = self._linear, self._backend.to_numpy
+            self._linear = StepPropagator(lambda: to_host(step.grid), step.shape)
         for attr in self._gpu_array_attrs:
-            if attr == "propagator":
-                # Left on the device; the property brings it back when read.
-                self._propagator_on_device = self._propagator is not None
-                continue
             val = getattr(self, attr, None)
             if val is None:
                 continue
@@ -2795,31 +2793,30 @@ class NLSE(Propagator, StepSize):
         Returns:
             np.ndarray: The propagated field.
         """
-        prop, unnorm = self._fused_propagator(propagator)
-        if self._blocked_linear_step(A, prop, unnorm, plans[0]):
+        step = self._as_step(propagator)
+        if self._blocked_linear_step(A, step, plans[0]):
             return A
-        elif self._steps_by_increment(self._field_dtype(A)):
+        prop, unnorm = self._fused_propagator(step)
+        if self._steps_by_increment(self._field_dtype(A)):
             return self._backend.kernels.linear_increment_step(
                 A, prop, plans[0], unnorm_ifft=unnorm
             )
         else:
             return self._multiply_in_fourier_space(A, prop, plans, unnorm)
 
-    def _blocked_linear_step(self, A: Any, prop: Any, unnorm: bool, plan: Any) -> bool:
+    def _blocked_linear_step(self, A: Any, step: StepPropagator, plan: Any) -> bool:
         """Take the linear step plane by plane in the backend's blocked passes, if taken.
 
         Each plane of A over the 2D transform takes its own plane of the
         propagator as one factor per axis (``_plane_factors``), built when the
         kernel asks: a step it declines costs no pass over the dispersion. The
-        plan declines any transform but a 2D one; ``unnorm`` is the solver's to
-        check: the passes' inverse transform leaves out the 1/N that only the
-        twin's factors carry.
+        plan declines any transform but a 2D one; ``step.unnorm`` is the solver's
+        to check: the passes' inverse transform leaves out the 1/N.
 
         Args:
             A (Any): Field, stepped in place if the step is taken.
-            prop (Any): The propagator ``_fused_propagator`` returned.
-            unnorm (bool): Whether it carries 1/N, which the passes' inverse
-                transform leaves out.
+            step (StepPropagator): The propagator, of which the kernel reads the
+                shape and the factors.
             plan (Any): The FFT plan the backend built for A.
 
         Returns:
@@ -2828,9 +2825,9 @@ class NLSE(Propagator, StepSize):
         """
         return (
             self._backend.has_blocked_linear_step
-            and unnorm
+            and step.unnorm
             and self._backend.kernels.blocked_linear_step(
-                A, prop, plan, partial(self._plane_factors, prop, unnorm)
+                A, step, plan, partial(self._plane_factors, step)
             )
         )
 
@@ -2960,16 +2957,14 @@ class NLSE(Propagator, StepSize):
         """
         # Swapped rather than rebuilt afterwards: the solver should describe
         # the run it just did, not the sliver at the end of it.
-        in_force = self._current_delta_z
-        with self._linear_state_kept():
-            if method is not Method.RK4:
-                self.propagator = self._build_propagator(dtype, remainder)
-                self._update_propagator_fft()
-            self._current_delta_z = remainder
-            try:
-                step_factory(remainder)()
-            finally:
-                self._current_delta_z = in_force
+        in_force = self._current_delta_z, self._linear
+        if method is not Method.RK4:
+            self._linear = self._step_for(dtype, remainder)
+        self._current_delta_z = remainder
+        try:
+            step_factory(remainder)()
+        finally:
+            self._current_delta_z, self._linear = in_force
 
     def _merges_strang_halves(self, splitting: Splitting) -> bool:
         """Whether consecutive Strang steps may share their half steps.
@@ -3175,7 +3170,7 @@ class NLSE(Propagator, StepSize):
         Returns:
             tuple of LinearStep: One, the propagator ``split_step_RK4`` reads.
         """
-        return (LinearStep(delta_z, *self._fused_propagator(self.propagator), None),)
+        return (LinearStep(delta_z, self._linear, self._linear.unnorm, None),)
 
     def _linear_steps(self, splitting: Splitting, delta_z: float, A: Any) -> tuple:
         """Return the linear sub-steps of one step, as ``Segment.linear`` gives them.
@@ -3193,20 +3188,19 @@ class NLSE(Propagator, StepSize):
         # the first transformed axis: a volume's row factor; a line has no factors
         rows = A.shape[-len(self._last_axes)]
         if splitting is not Splitting.YOSHIDA:
-            return (self._linear_step(delta_z, rows),)
-        with self._linear_state_kept():
-            states = self._yoshida_propagators(self._field_dtype(A), delta_z)
-            steps = []
-            for state, weight in zip(states, YOSHIDA_WEIGHTS, strict=True):
-                self._restore_linear_state(state)
-                steps.append(self._linear_step(weight * delta_z, rows))
-            return tuple(steps)
+            return (self._linear_step(self._linear, delta_z, rows),)
+        steps = self._yoshida_propagators(self._field_dtype(A), delta_z)
+        return tuple(
+            self._linear_step(step, weight * delta_z, rows)
+            for step, weight in zip(steps, YOSHIDA_WEIGHTS, strict=True)
+        )
 
-    def _linear_step(self, delta_z: float, rows: int) -> LinearStep:
-        """Return the linear sub-step of ``delta_z`` the solver's propagator takes now."""
-        prop, unnorm = self._fused_propagator(self.propagator)
-        factors = self._propagator_factors(prop, unnorm, rows)
-        return LinearStep(delta_z, prop, unnorm, factors)
+    def _linear_step(
+        self, step: StepPropagator, delta_z: float, rows: int
+    ) -> LinearStep:
+        """Return the linear sub-step of ``delta_z`` that ``step`` takes."""
+        factors = self._propagator_factors(step, rows)
+        return LinearStep(delta_z, step, step.unnorm, factors)
 
     def _adopt_step(self, requested, method, dtype):
         """Make the step a callback asked for the one in force.
@@ -3231,8 +3225,10 @@ class NLSE(Propagator, StepSize):
         self._step_in_force = requested
         # RK4's propagator does not depend on the step.
         if method is not Method.RK4:
-            self.propagator = self._build_propagator(dtype, requested)
-            self._update_propagator_fft()
+            if self._linear.built_for is None:
+                # Assigned: the stepper would keep it for this step size.
+                self._media_set += 1
+            self._linear = self._step_for(dtype, requested)
         return requested
 
     def _max_dz_in_force(

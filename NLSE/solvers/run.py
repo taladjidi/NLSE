@@ -144,7 +144,7 @@ class StepFactory:
         """Take one RK4 step of dz."""
         solver = self.solver
         self.state[0] = solver.split_step_RK4(
-            self.state[0], self.V, solver.propagator, solver.plans, dz
+            self.state[0], self.V, solver._linear, solver.plans, dz
         )
 
     def _yoshida_step(self, dz: float, sub: Any) -> None:
@@ -158,7 +158,7 @@ class StepFactory:
         """Take one split step of dz, as body splits it."""
         solver = self.solver
         self.state[0] = solver._split_step(
-            self.state[0], self.A_sq, self.V, solver.propagator, solver.plans, dz, body
+            self.state[0], self.A_sq, self.V, solver._linear, solver.plans, dz, body
         )
 
 
@@ -299,7 +299,7 @@ class Propagation:
         # STEP_ROUNDOFF within 1e4 steps and the run then takes a sliver more.
         self._z_sum = self._z_lost = 0.0
         self._calls = 0  # the steps called back: the next callback's i
-        self._media_set = steps.solver._media_set  # set_medium calls seen
+        self._media_set = steps.solver._media_set  # media and propagators set
         self._delta_z = 0.0  # the step in force
 
     def propagate(self, z: float, delta_z: float) -> None:
