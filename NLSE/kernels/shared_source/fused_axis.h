@@ -15,8 +15,10 @@
 // SPAD_ (floats of a padded plane), PLANES_ (2: re and im exchanged at once, 1: in
 // turn through one plane), MIN_GROUPS_ (CUDA's launch bound), and for
 // line_pass and pair_pass PART_ (1: a grid's lines), for line_pass MEDIUM_ and
-// KERR_CONSTANTS_, for the pairs' PAIR_CONSTANTS_ (floats a pair's row holds), and
-// for polariton_pass OPENS_ (1: the one that opens a run). AXIS_ picks a pass of one
+// KERR_CONSTANTS_, for every pass with a medium, pairs too, HAS_V_ (1: its launch has
+// a potential, 0: none, and V's pointers are null), for the pairs' PAIR_CONSTANTS_
+// (floats a pair's row holds), and for polariton_pass OPENS_ (1: the one that opens a
+// run). AXIS_ picks a pass of one
 // axis (templating.AxisPass), _col where COLUMN_, else _line, of a MEDIUM_: AXIS_STEP is
 // axis_pass; a non-local step is AXIS_INTENSITY, AXIS_SMOOTH on the other axis, then
 // AXIS_NONLOCAL. Their parts are in or out by IN_, NL_, OUT_ and AGAIN_.
@@ -218,21 +220,22 @@ INLINE struct Pair pair_at(
     const INDEX v1_lines, const INDEX v2_lines, GLOBAL const float *RESTRICT constants) {
   GLOBAL const float *own = constants + PAIR_CONSTANTS_ * member;
   struct Pair pair = {V1, V2, own[0], own[1], own[2], own[3], own[4], own[5], own[6], own[7]};
-  if (V1 != 0) {
-    pair.V1 = V1 + (l % v1_lines) * N_;
-    pair.V2 = V2 + (l % v2_lines) * N_;
-  }
+#if HAS_V_
+  pair.V1 = V1 + (l % v1_lines) * N_;
+  pair.V2 = V2 + (l % v2_lines) * N_;
+#endif
   return pair;
 }
 
 // N(h) of the pair at the line's point p.
 INLINE void pair_medium(const struct Pair *pair, float2 *a1, float2 *a2, const float h, const int p) {
-  if (pair->V1 == 0)
-    nlse_coupled_element(a1, a2, p, h, pair->alpha1, pair->alpha2, pair->g11, pair->g12,
-                         pair->g21, pair->g22, pair->Isat1, pair->Isat2);
-  else
-    nlse_coupled_element_v(a1, a2, pair->V1, pair->V2, p, h, pair->alpha1, pair->alpha2, pair->g11,
-                           pair->g12, pair->g21, pair->g22, pair->Isat1, pair->Isat2);
+#if HAS_V_
+  nlse_coupled_element_v(a1, a2, pair->V1, pair->V2, p, h, pair->alpha1, pair->alpha2, pair->g11,
+                         pair->g12, pair->g21, pair->g22, pair->Isat1, pair->Isat2);
+#else
+  nlse_coupled_element(a1, a2, p, h, pair->alpha1, pair->alpha2, pair->g11, pair->g12,
+                       pair->g21, pair->g22, pair->Isat1, pair->Isat2);
+#endif
 }
 
 // A member's Rabi rotation, its cos - 1 and sin (rabi_rotate); zeros where rotation is
@@ -428,12 +431,17 @@ PASS(T_) polariton_pass(
 
 // The real-space step of one point, idx its potential's, by medium: Kerr
 // (nonlinear_step.cuh; alpha, g and Isat arguments, a sweep's rows of
-// KERR_CONSTANTS_, or maps on the grid) or a chi(I) table (chi_medium.h). V is null
-// for no potential, or a real one. MEDIUM_PARAMS are a pass's arguments for it, of
+// KERR_CONSTANTS_, or maps on the grid) or a chi(I) table (chi_medium.h). V is real,
+// read where HAS_V_; the launch passes null otherwise. MEDIUM_PARAMS are its arguments, of
 // which medium_at makes the medium along a transform: transform `lane` of unit `unit`,
 // a unit a line of `size` = N_ points (lane 0), or a grid. v0 is V's index at its first
 // point. Unit u takes the sweep's row u / units_per_member, each map's unit u % its
 // units, or table u / units_per_table of points nodes (kernels/chi.py).
+#if HAS_V_
+#define V_AT(idx) medium->V[idx]
+#else
+#define V_AT(idx) 0.f
+#endif
 #if MEDIUM_ == MEDIUM_CHI
 #define MEDIUM_PARAMS \
     GLOBAL const float2 *RESTRICT table, GLOBAL const float2 *RESTRICT below, const float offset, \
@@ -457,7 +465,7 @@ INLINE struct Medium medium_at(GLOBAL const float *V, const UINDEX v0, const siz
 INLINE float2 medium_step(struct Medium *medium, float2 a, float dz, UINDEX idx) {
   const float sq = a.x * a.x + a.y * a.y;
   medium->largest = max(medium->largest, PEAK_BITS(sq));
-  const float2 v = make_float2(medium->V == 0 ? 0.f : medium->V[idx], 0.f);
+  const float2 v = make_float2(V_AT(idx), 0.f);
   return chi_step(a, sq, medium->row, medium->below, medium->points, medium->offset, medium->step, dz, v);
 }
 #else
@@ -500,9 +508,11 @@ INLINE struct Medium medium_at(GLOBAL const float *V, const UINDEX v0, const siz
 }
 // The step of a, its index and its saturation read at a_sq.
 INLINE float2 medium_step_at(struct Medium *medium, float2 a, const float a_sq, float dz, UINDEX idx) {
-  return medium->V == 0
-      ? nlse_nonlinear_element(a, a_sq, idx, dz, KERR(alpha), KERR(g), KERR(Isat))
-      : nlse_nonlinear_element_v(a, a_sq, medium->V, idx, dz, KERR(alpha), KERR(g), KERR(Isat));
+#if HAS_V_
+  return nlse_nonlinear_element_v(a, a_sq, medium->V, idx, dz, KERR(alpha), KERR(g), KERR(Isat));
+#else
+  return nlse_nonlinear_element(a, a_sq, idx, dz, KERR(alpha), KERR(g), KERR(Isat));
+#endif
 }
 INLINE float2 medium_step(struct Medium *medium, float2 a, float dz, UINDEX idx) {
   return medium_step_at(medium, a, a.x * a.x + a.y * a.y, dz, idx);
@@ -511,7 +521,7 @@ INLINE float2 medium_step(struct Medium *medium, float2 a, float dz, UINDEX idx)
 // dA/dz of the medium's step, as the backends' square_mod_rk4_stage.
 INLINE float2 medium_slope(struct Medium *medium, float2 a, UINDEX idx) {
   const float sq = a.x * a.x + a.y * a.y, sat = 1.f / (1.f + sq / KERR(Isat));
-  const float r = -(KERR(alpha) * sat), i = KERR(g) * sq * sat + (medium->V == 0 ? 0.f : medium->V[idx]);
+  const float r = -(KERR(alpha) * sat), i = KERR(g) * sq * sat + V_AT(idx);
   return make_float2(r * a.x - i * a.y, r * a.y + i * a.x);
 }
 #endif

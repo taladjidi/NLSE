@@ -95,9 +95,9 @@ class PassShape(NamedTuple):
 
         Args:
             **others (int): ``COLUMN_``, ``PART_``, ``MEDIUM_``, ``PAIR_``,
-                ``POLARITON_``, ``OPENS_`` or ``AXIS_`` and its ``IN_``, ``NL_``,
-                ``OUT_``, ``AGAIN_``, ``STAGE_`` and ``LAST_``, where not a
-                line_pass's of a uniform Kerr medium.
+                ``POLARITON_``, ``OPENS_``, ``HAS_V_`` or ``AXIS_`` and its ``IN_``,
+                ``NL_``, ``OUT_``, ``AGAIN_``, ``STAGE_`` and ``LAST_``, where not a
+                line_pass's of a uniform Kerr medium without potential.
         """
         stages, combined = [], 1
         for radix in radices(self.n, self.slots):
@@ -123,6 +123,7 @@ class PassShape(NamedTuple):
             "PAIR_": 0,
             "POLARITON_": 0,
             "OPENS_": 0,
+            "HAS_V_": 0,
             "AXIS_": int(AxisPass.NONE),
             "IN_": 0,
             "NL_": 0,
@@ -567,7 +568,12 @@ class FusedAxisPasses(abc.ABC):
         grid = int(linear[1] is not None)
         self._launch(
             "line_pass",
-            self._kernel("line_pass", PART_=grid, MEDIUM_=int(medium)),
+            self._kernel(
+                "line_pass",
+                PART_=grid,
+                MEDIUM_=int(medium),
+                HAS_V_=int(V is not None),
+            ),
             (lines, 1),
             (src, dst, self.tw, *linear, V, self._lines_of(V), *joins, *medium_args),
         )
@@ -613,6 +619,7 @@ class FusedAxisPasses(abc.ABC):
                 IN_=int(before is not None),
                 NL_=int(dz != 0.0),
                 OUT_=int(after is not None),
+                HAS_V_=int(V is not None),
             ),
             span.groups,
             (
@@ -750,6 +757,7 @@ class FusedAxisPasses(abc.ABC):
                 MEDIUM_=int(medium),
                 OUT_=int(after is not None),
                 AGAIN_=int(again),
+                HAS_V_=int(V is not None),
             ),
             span.groups,
             (
@@ -807,6 +815,7 @@ class FusedAxisPasses(abc.ABC):
                 MEDIUM_=int(medium),
                 STAGE_=stage,
                 LAST_=int(last),
+                HAS_V_=int(V is not None),
             ),
             span.groups,
             (
@@ -869,7 +878,12 @@ class FusedAxisPasses(abc.ABC):
         pairs = src.size // (COMPONENTS * self.n)
         self._launch(
             "pair_pass",
-            self._kernel("pair_pass", PART_=int(linear[1] is not None), PAIR_=1),
+            self._kernel(
+                "pair_pass",
+                PART_=int(linear[1] is not None),
+                PAIR_=1,
+                HAS_V_=int(medium.V is not None),
+            ),
             (pairs, 1),
             (
                 src,
@@ -916,7 +930,12 @@ class FusedAxisPasses(abc.ABC):
         lines = part.size // self.n
         self._launch(
             "polariton_pass",
-            self._kernel("polariton_pass", POLARITON_=1, OPENS_=int(opens)),
+            self._kernel(
+                "polariton_pass",
+                POLARITON_=1,
+                OPENS_=int(opens),
+                HAS_V_=int(medium.V is not None),
+            ),
             (lines, 1),
             (
                 src,
