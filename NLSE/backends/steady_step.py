@@ -259,6 +259,15 @@ class FusedPasses:
         """Return an increment's factor of an axis of length n, per component."""
         return self._steady.zeros((n * self._steady.kind.stepped.lines,))
 
+    def _line_run(self, n: int) -> fa.LineRun:
+        """Return the step on lines of length n: its joins, then the closing one's."""
+        if self._steady.kind.stepped is fa.Stepped.PAIR:
+            joins = [(TUNE_DZ, 0.0)] * 2
+        else:
+            joins = [TUNE_DZ] * 2
+        table = self._steady.device.upload(np.array(joins, np.float32))
+        return fa.LineRun(self._factors(n), 1, table)
+
     def line(self, line: Any) -> Callable[[], None]:
         """Return the launch of the line pass.
 
@@ -266,6 +275,9 @@ class FusedPasses:
             line (fa.FusedAxisPasses): The last axis's passes.
         """
         field, part, medium = self._steady.field, self._part, self._steady.medium
+        if part is None:
+            run = self._line_run(line.n)
+            return functools.partial(line.line_steps, field, field, run, medium, 1)
         join = fa.PairJoin(TUNE_DZ, None, 0.0)
         match self._steady.kind.stepped:
             case fa.Stepped.FIELD:
@@ -277,7 +289,7 @@ class FusedPasses:
                     P,
                     medium,
                     part=part,
-                    W=None if part is None else P,
+                    W=P,
                     fwd_first=True,
                     inv=True,
                     dz=TUNE_DZ,
@@ -292,7 +304,7 @@ class FusedPasses:
                     medium,
                     join,
                     part=part,
-                    W=None if part is None else P,
+                    W=P,
                 )
             case fa.Stepped.POLARITON:
                 return functools.partial(

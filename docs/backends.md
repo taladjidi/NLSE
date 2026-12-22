@@ -199,7 +199,7 @@ step too. Through cuFFT, a 2D step sweeps the field four times.
 
 | Run | Passes a linear sub-step | Conditions |
 |-----|--------------------------|------------|
-| One field on a line | 1 | |
+| One field on a line | 1, many a launch | |
 | One field on a grid | 2 | |
 | One field on a grid, axes in turn | 1, and one more a launch | a propagator that is a product of one factor per axis (`NLSE`, `GPE`) |
 | One field on a grid, non-local | 3 | as above, for the response too; Kerr medium |
@@ -218,8 +218,15 @@ With the axes in turn, a step shares its passes with its neighbours: the linear
 steps along the two axes commute, so a pass closes one step and opens the next,
 and n steps take n + 1 passes of 16 B a point, against 40 B a point for the two
 passes of a step. A launch of one step, as beside a callback, has no neighbour
-to share with. A `DDGPE` pair transforms its cavity alone, since its exciton's
-propagator is one number.
+to share with. With two passes a step, the half nonlinear step that opens a
+Strang or Yoshida run takes one more. A `DDGPE` pair transforms its cavity
+alone, since its exciton's propagator is one number.
+
+On lines, one launch takes many steps: a line, or a pair's two, goes back to
+local memory after its nonlinear step instead of being written out. A launch
+holds up to 64 linear sub-steps (`STEPS_A_LAUNCH`; a Yoshida step has three) or
+14 ms of an RTX 3050 (`LAUNCH_POINT_STEPS`), the shorter, and ends where a
+callback looks. The field has the bits of one step a launch.
 
 :::{figure} img/performance/cupy-fused-axis.svg
 :alt: Above, a step through cuFFT as four sweeps of the field, two per transform. Below, the fused-axis step: from the field in real space, col_pass transforms each column along y, multiplies by the propagator's row factor and transforms back; line_pass transforms each line along x, multiplies by the column factor, transforms back and applies the nonlinear step, leaving the field in real space for the next step.
