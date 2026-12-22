@@ -256,6 +256,16 @@ def test_a_component_round_trips_through_the_device(shape, grid_rank, component)
         ((3, 2, 8, 4), (8, 4)),
         ((3, 2, 8, 4), (3, 8, 4)),
         ((2, 3, 2, 8, 4), (8, 4)),
+        ((2, 8, 4), (4,)),
+        ((2, 8, 4), (8, 1)),
+        ((2, 8, 4), (1, 1)),
+        ((3, 2, 8, 4), (1, 4)),
+        ((3, 2, 8, 4), (3, 1, 4)),
+        ((3, 2, 8, 4), (3, 8, 1)),
+        ((2, 3, 2, 8, 4), (3, 8, 4)),
+        ((2, 3, 2, 8, 4), (2, 1, 1, 4)),
+        # As many points as one grid, its members' rows.
+        ((8, 2, 8, 4), (8, 1, 4)),
     ],
 )
 @pytest.mark.parametrize("per_member", [False, True], ids=["one_scale", "per_member"])
@@ -282,6 +292,15 @@ def test_add_to_component_adds_what_numpy_adds(
     expected = host.copy()
     expected[..., component, :, :] += scales[..., None, None] * profile
     np.testing.assert_allclose(field.get(), expected, rtol=ADD_RTOL)
+
+
+def test_add_to_component_refuses_a_profile_that_does_not_broadcast():
+    """Two grids for three members raise."""
+    backend = OpenCLBackend()
+    field = backend.from_numpy(np.zeros((3, 2, 8, 4), np.complex64))
+    profile = backend.from_numpy(np.ones((2, 8, 4), np.complex64))
+    with pytest.raises(ValueError, match="does not broadcast"):
+        backend.add_to_component(field, 1, 2, profile, np.asarray(1j, np.complex64))
 
 
 def test_add_to_component_uploads_nothing_for_one_scale(monkeypatch):

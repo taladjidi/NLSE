@@ -1,6 +1,7 @@
 """Abstract base class for NLSE backends."""
 
 import contextlib
+import math
 import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator
@@ -181,6 +182,31 @@ class Coupling:
 HALF_KICK = 0.5
 
 
+def profile_extent(shape: tuple, batch: tuple, grid: tuple) -> tuple:
+    """Return what a drive's profile spreads to: one grid, or one grid per member.
+
+    Args:
+        shape (tuple): The profile's.
+        batch (tuple): The field's batch axes.
+        grid (tuple): The grid's shape.
+
+    Returns:
+        tuple: ``grid`` where the profile's leading axes hold one value, else
+            ``(*batch, *grid)``; ``p.reshape(p.shape[-len(extent):])``
+            broadcasts to it.
+
+    Raises:
+        ValueError: If the profile does not broadcast to the extent.
+    """
+    extent = grid if math.prod(shape[: -len(grid)]) == 1 else (*batch, *grid)
+    lead = max(len(shape) - len(extent), 0)
+    own = shape[lead:] if math.prod(shape[:lead]) == 1 else shape
+    # np.broadcast_shapes raises its own ValueError where no shape holds both.
+    if np.broadcast_shapes(own, extent) != extent:
+        raise ValueError(f"profile of shape {shape} does not broadcast to {extent}")
+    return extent
+
+
 @dataclass(frozen=True)
 class Drive:
     """A driven segment's additive drive, a half kick on each side of every step.
@@ -191,7 +217,8 @@ class Drive:
     ``sum_t row[t] * profiles[t]`` to the cavity.
     """
 
-    profiles: tuple  # spatial, one per term, each () or the grid's shape
+    # spatial, one per term, as the user gave it: see profile_extent
+    profiles: tuple
     opening: np.ndarray  # (n_steps, terms) complex: -i (dt / 2) sample
     kicks: np.ndarray  # (n_steps, terms) complex, as the class says
     # Adds one kick row to a field on the host path, and returns it.
@@ -786,7 +813,8 @@ class Backend(ABC):
             A (Any): Coupled field, of shape ``(..., 2, *grid)``.
             component (int): Component to add to, 0 or 1.
             grid_rank (int): Number of grid axes.
-            profile (Any): One grid, or one per member, on this backend.
+            profile (Any): Of any shape that broadcasts to ``(*batch, *grid)``,
+                on the device.
             scales (np.ndarray): On the host, at A's dtype: 0-d for one value,
                 else one per member, of shape ``A.shape[:-1 - grid_rank]``.
         """

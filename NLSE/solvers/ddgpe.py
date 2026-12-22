@@ -1,5 +1,6 @@
 import contextlib
 import math
+import numbers
 import operator
 import secrets
 from collections import OrderedDict
@@ -12,7 +13,14 @@ import numpy as np
 # in a second thread deadlock.
 from scipy.linalg import expm
 
-from ..backends.backend import HALF_KICK, Drive, LinearStep, Method, Splitting
+from ..backends.backend import (
+    HALF_KICK,
+    Drive,
+    LinearStep,
+    Method,
+    Splitting,
+    profile_extent,
+)
 from ..kernels.metal_step import DRIVE_TERMS
 from ..utils import __BACKEND__
 from .cnlse import CNLSE
@@ -51,6 +59,9 @@ AMPLITUDE_PER_DENSITY = 0.5
 
 # What makes the exciton's propagator flat over the grid; a subclass's own may not.
 FLAT_EXCITON = ("_branches", "_branches_at", "_compute_propagator_rk4")
+# The profile of a drive given as one number, which scales its rate.
+UNIT_PROFILE = np.ones((1, 1))
+UNIT_PROFILE.flags.writeable = False
 
 
 def checked_seed(seed: int) -> int:
@@ -528,7 +539,9 @@ class DDGPE(CNLSE):
             t (float): The time the half step ends at.
             i (int): The current solver step.
             F_pump_r (np.ndarray):
-                The spatial profile of the pump field. `out_field` sends it to
+                The spatial profile of the pump field, of any shape that
+                broadcasts to the grid or to one grid per member, or a number.
+                `out_field` sends it to
                 the device once and holds it read-only until the run ends: a
                 drive that changes in space during a run is a
                 `laser_excitation` of your own.
@@ -573,40 +586,46 @@ class DDGPE(CNLSE):
         dtype = self._field_dtype(A)
         grid_rank = len(self._last_axes)
         batch = tuple(A.shape[: A.ndim - 1 - grid_rank])
+        grid = tuple(A.shape[-grid_rank:])
         for profile, rate in terms:
+            if isinstance(profile, numbers.Number):  # numpy's scalars too
+                profile, rate = UNIT_PROFILE, rate * profile
             if not np.any(rate):
                 continue
+            extent = profile_extent(profile.shape, batch, grid)
             if isinstance(profile, np.ndarray):
-                profile = self._device_profile(profile, dtype)
+                profile = self._device_profile(profile, dtype, extent)
+            else:
+                profile = profile.reshape(profile.shape[-len(extent) :])
             scales = _member_scales(rate, batch, grid_rank, dtype)
             self._backend.add_to_component(A, 1, grid_rank, profile, scales)
         return A
 
-    def _device_profile(self, profile: np.ndarray, dtype: Any) -> Any:
+    def _device_profile(self, profile: np.ndarray, dtype: Any, extent: tuple) -> Any:
         """Return a spatial profile on the backend, from its copy where one is kept.
 
         Args:
             profile (np.ndarray): The profile, on the host.
             dtype (Any): The field's complex dtype.
+            extent (tuple): From ``profile_extent``, whose rank a copy takes.
 
         Returns:
             Any: The profile as dtype, on the backend.
         """
         kept = self._drive_profiles
-        if kept is None or (id(profile) not in kept and len(kept) == DRIVE_TERMS):
+        if kept is not None and id(profile) in kept:
+            return kept[id(profile)][1]
+        own = profile.reshape(profile.shape[-len(extent) :])
+        device = self._backend.from_numpy(own.astype(dtype, order="C"))
+        if kept is None or len(kept) == DRIVE_TERMS:
             # No run keeps it, or it is not the run's pump or probe (a callback's
             # own array): converted as it comes, so the copies stay bounded.
-            return self._backend.from_numpy(profile.astype(dtype))
-        if id(profile) not in kept:
-            # The profile is kept so that its id is not reused within the run,
-            # and read-only so that a callback's change raises: it would not be read.
-            kept[id(profile)] = (
-                profile,
-                self._backend.from_numpy(profile.astype(dtype)),
-                profile.flags.writeable,
-            )
-            profile.flags.writeable = False
-        return kept[id(profile)][1]
+            return device
+        # The profile is kept so that its id is not reused within the run,
+        # and read-only so that a callback's change raises: it would not be read.
+        kept[id(profile)] = (profile, device, profile.flags.writeable)
+        profile.flags.writeable = False
+        return device
 
     def _release_drive_profiles(self) -> None:
         """Drop a run's device copies and give the profiles back as they came."""

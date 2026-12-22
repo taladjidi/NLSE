@@ -26,6 +26,7 @@ from .backend import (
     Drive,
     Method,
     Segment,
+    profile_extent,
 )
 from .steady_step import Scheme, StepKind
 
@@ -775,13 +776,25 @@ def _flat_profile(profile: Any, shape: tuple, device: FusedAxisDevice) -> Any:
 
     Returns:
         array: Flat complex64: the grid's, or every member's.
+
+    Raises:
+        ValueError: If the profile does not broadcast, or is a device array
+            its backend cannot spread.
     """
-    if device.holds(profile):
-        spread = device.spread(profile, shape, fa.GRID_AXES)
+    held = device.holds(profile)
+    own = profile if held else np.asarray(profile, np.complex64)
+    batch, grid = shape[: -fa.GRID_AXES], shape[-fa.GRID_AXES :]
+    extent = profile_extent(own.shape, batch, grid)
+    own = own.reshape(own.shape[-len(extent) :])
+    if held:
+        spread = device.spread(own, extent, fa.GRID_AXES)
+        if spread is None:
+            raise ValueError(
+                f"profile of shape {profile.shape} is neither one grid nor one "
+                f"per member of a field of shape {shape}"
+            )
         return device.flat(spread, np.complex64)
-    own = np.asarray(profile, np.complex64)
-    grid = shape[-fa.GRID_AXES :]
-    spread = np.broadcast_to(own, grid if own.ndim <= fa.GRID_AXES else shape)
+    spread = np.broadcast_to(own, extent)
     return device.upload(np.ascontiguousarray(spread).reshape(-1))
 
 

@@ -20,6 +20,7 @@ from .backend import (
     Drive,
     Method,
     Segment,
+    profile_extent,
 )
 
 if not __MLX_AVAILABLE__:
@@ -607,7 +608,7 @@ def _native_params(segment: Segment) -> tuple | None:
         return None
     values, medium = named
     grid = tuple(A.shape[-axes:])
-    if not _native_drive_ok(segment.drive, coupled, (*batch_shape, *grid), rk4):
+    if not _native_drive_ok(segment.drive, coupled, grid, batch_shape, rk4):
         return None
     potential = _potential_kind(V, grid)
     if potential is None or (
@@ -1034,23 +1035,23 @@ def _drive_map(profiles: tuple, grid: tuple, batch_shape: tuple) -> mx.array:
             hold one value, else ``(*batch_shape, terms, *grid)``.
     """
     arrays = [np.asarray(p) for p in profiles]
-    shape = (*batch_shape, *grid)
-    if all(math.prod(p.shape[: -len(grid)]) == 1 for p in arrays):
-        shape, arrays = grid, [p.reshape(p.shape[-len(grid) :]) for p in arrays]
-    stacked = [np.broadcast_to(p, shape) for p in arrays]
+    shape = max((profile_extent(p.shape, batch_shape, grid) for p in arrays), key=len)
+    stacked = [
+        np.broadcast_to(p.reshape(p.shape[-len(shape) :]), shape) for p in arrays
+    ]
     return mx.array(np.stack(stacked, axis=len(shape) - len(grid), dtype=np.complex64))
 
 
 def _native_drive_ok(
-    drive: Drive | None, coupling: Any, shape: tuple, rk4: bool
+    drive: Drive | None, coupling: Any, grid: tuple, batch_shape: tuple, rk4: bool
 ) -> bool:
     """Return whether the native step can add this segment's drive, or there is none.
 
     Args:
         drive (Drive or None): The segment's drive.
         coupling (Any): The segment's coupling, None for a single field.
-        shape (tuple): ``(*batch_shape, *grid)``, a pair a member: what each
-            profile must broadcast to.
+        grid (tuple): The grid's shape.
+        batch_shape (tuple): From ``_native_params``, a pair a member.
         rk4 (bool): Whether the segment is an RK4 run.
 
     Returns:
@@ -1063,11 +1064,11 @@ def _native_drive_ok(
     if coupling is None or rk4 or len(drive.profiles) != metal_step.DRIVE_TERMS:
         return False
     try:
-        return all(
-            np.broadcast_shapes(np.shape(p), shape) == shape for p in drive.profiles
-        )
+        for profile in drive.profiles:
+            profile_extent(np.shape(profile), batch_shape, grid)
     except ValueError:  # a profile that does not broadcast to the batch
         return False
+    return True
 
 
 def _fill_response(step: Any, response: Any, coupled: bool = False) -> None:
