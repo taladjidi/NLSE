@@ -85,6 +85,9 @@ INCREMENT_DTYPE = np.dtype(np.complex64)
 # dropped first: a run steps one shape, and a second solver sharing the backend
 # from another thread steps without allocating (256 MiB a buffer at 2048² x8).
 INCREMENT_BUFFERS = 2
+# Held by every launch, which sets arguments and then enqueues, and across the
+# launches that share a held scratch buffer: all threads share the kernels.
+LAUNCH_LOCK = threading.RLock()
 
 
 def _check_double_support(context):
@@ -231,27 +234,25 @@ def _compile_shared(context, dtype, render):
 
 
 class LockedKernel:
-    """A ``cl.Kernel`` whose launch holds the backend's lock.
+    """A ``cl.Kernel`` whose launch holds ``LAUNCH_LOCK``.
 
     A launch sets the kernel's arguments, then enqueues it, and clSetKernelArg
     is not thread-safe on one cl_kernel object.
     """
 
-    __slots__ = ("_kernel", "_lock")
+    __slots__ = ("_kernel",)
 
-    def __init__(self, kernel, lock):
+    def __init__(self, kernel):
         """Wrap a kernel.
 
         Args:
             kernel (cl.Kernel): The kernel, its argument types set.
-            lock (threading.RLock): The lock its launches hold.
         """
         self._kernel = kernel
-        self._lock = lock
 
     def __call__(self, *args, **kwargs):
         """Launch as ``cl.Kernel.__call__`` does, and return its event."""
-        with self._lock:
+        with LAUNCH_LOCK:
             return self._kernel(*args, **kwargs)
 
     def get_work_group_info(self, what, device):
@@ -259,7 +260,18 @@ class LockedKernel:
         return self._kernel.get_work_group_info(what, device)
 
 
-def _typed_kernel(program, name, dtypes, lock):
+def _launch_array_kernel(kernel, queue, global_size, local_size, *args, wait_for=None):
+    """Launch one of PyOpenCL's array kernels as it would, one thread at a time."""
+    with LAUNCH_LOCK:
+        return kernel(queue, global_size, local_size, *args, wait_for=wait_for)
+
+
+# PyOpenCL caches its array kernels per context. A hook already set is its owner's.
+if cla.ARRAY_KERNEL_EXEC_HOOK is None:
+    cla.ARRAY_KERNEL_EXEC_HOOK = _launch_array_kernel
+
+
+def _typed_kernel(program, name, dtypes):
     """Return a kernel that takes its scalar arguments with these types.
 
     Untyped, pyopencl spends 130-150 us a launch on each scalar argument on
@@ -270,7 +282,6 @@ def _typed_kernel(program, name, dtypes, lock):
         name (str): Kernel name.
         dtypes (list): One entry per argument: None for a buffer, the numpy scalar type
             otherwise, from ``templating.kernel_arg_dtypes``.
-        lock (threading.RLock): The lock its launches hold.
 
     Returns:
         LockedKernel: The kernel, its argument types set.
@@ -282,7 +293,7 @@ def _typed_kernel(program, name, dtypes, lock):
             f"parses to {len(dtypes)}"
         )
     kernel.set_scalar_arg_dtypes(dtypes)
-    return LockedKernel(kernel, lock)
+    return LockedKernel(kernel)
 
 
 class OpenCLKernels:
@@ -292,19 +303,15 @@ class OpenCLKernels:
     Kernels are compiled once and cached for reuse.
     """
 
-    def __init__(self, context, queue, lock=None):
+    def __init__(self, context, queue):
         """Initialize kernel wrapper (compilation happens lazily).
 
         Args:
             context (OpenCL context): OpenCL context
             queue (OpenCL command queue): OpenCL command queue
-            lock (threading.RLock, optional): The lock every launch holds, and
-                each run of launches that shares a scratch buffer: the
-                backend's, shared with its FFT plans. A new one by default.
         """
         self.context = context
         self.queue = queue
-        self._lock = threading.RLock() if lock is None else lock
 
         # Check and cache double precision support
         self._double_supported = _check_double_support(context)
@@ -352,7 +359,7 @@ class OpenCLKernels:
         """
         dtype = np.dtype(dtype)
         if dtype not in self._kernels:
-            with self._lock:
+            with LAUNCH_LOCK:
                 if dtype not in self._kernels:
                     self._require_width(dtype)
                     program = _compile_kernels(self.context, dtype)
@@ -365,7 +372,7 @@ class OpenCLKernels:
                         _get_kernel_source(dtype), KERNEL_DECL
                     )
                     self._kernels[dtype] = {
-                        name: _typed_kernel(program, name, types, self._lock)
+                        name: _typed_kernel(program, name, types)
                         for name, types in dtypes.items()
                     }
 
@@ -601,7 +608,7 @@ class OpenCLKernels:
                 f"{A.dtype} and {increment.dtype}"
             )
         else:
-            with self._lock:
+            with LAUNCH_LOCK:
                 stepped = self._increment_of(A, increment, plan, unnorm_ifft)
                 self.rk4_accumulate(A, INCREMENT_WEIGHT, stepped)
             return A
@@ -610,7 +617,7 @@ class OpenCLKernels:
         """Return the buffer of A's shape and dtype, kept while recently used.
 
         One buffer per shape and dtype among the ``INCREMENT_BUFFERS`` most
-        recently asked for; hold ``_lock`` until the launch that
+        recently asked for; hold ``LAUNCH_LOCK`` until the launch that
         reads it is queued. A dropped buffer is freed once the launches queued
         on it are done (clReleaseMemObject).
 
@@ -993,7 +1000,7 @@ class OpenCLKernels:
         size = moments.member_size(A, members)
         real = np.dtype(A.dtype).type(0).real.dtype
         inverse_host = (1 / moments.member_isat(isat, members)).astype(real)
-        with self._lock:
+        with LAUNCH_LOCK:
             inverse, partials = self._moment_scratch(members, real)
             cl.enqueue_copy(self.queue, inverse, inverse_host)
             kernel(
@@ -1026,20 +1033,19 @@ class OpenCLKernels:
         """
         dtype = np.dtype(dtype)
         if dtype not in self._moment_kernels:
-            with self._lock:
+            with LAUNCH_LOCK:
                 if dtype not in self._moment_kernels:
                     self._require_width(dtype)
                     program = _compile_shared(
                         self.context, dtype, templating.moments_source
                     )
                     kernel = _typed_kernel(
-                        program, "intensity_moments", MOMENTS_ARG_DTYPES, self._lock
+                        program, "intensity_moments", MOMENTS_ARG_DTYPES
                     )
                     limit = kernel.get_work_group_info(
                         cl.kernel_work_group_info.WORK_GROUP_SIZE, self.queue.device
                     )
                     self._moment_kernels[dtype] = (kernel, moments.group_size(limit))
-
         return self._moment_kernels[dtype]
 
     def _moment_scratch(self, members, real):
@@ -1076,21 +1082,18 @@ class OpenCLKernels:
         """
         dtype = np.dtype(dtype)
         if dtype not in self._radial_kernels:
-            with self._lock:
+            with LAUNCH_LOCK:
                 if dtype not in self._radial_kernels:
                     self._require_width(dtype)
                     program = _compile_shared(
                         self.context, dtype, templating.radial_source
                     )
-                    kernel = _typed_kernel(
-                        program, "radial_product", RADIAL_ARG_DTYPES, self._lock
-                    )
+                    kernel = _typed_kernel(program, "radial_product", RADIAL_ARG_DTYPES)
                     limit = kernel.get_work_group_info(
                         cl.kernel_work_group_info.WORK_GROUP_SIZE, self.queue.device
                     )
                     group = min(templating.RADIAL_GROUP, moments.group_size(limit))
                     self._radial_kernels[dtype] = (kernel, group)
-
         return self._radial_kernels[dtype]
 
     def radial_multiply(self, A, multiplier, matrix, scale, increment):
@@ -1113,7 +1116,7 @@ class OpenCLKernels:
         nodes = A.shape[-1]
         rows = A.size // nodes
         back = templating.RADIAL_BACK_ADD if increment else templating.RADIAL_BACK
-        with self._lock:
+        with LAUNCH_LOCK:
             spectrum = self._field_scratch(A)
             for out, field, stage in (
                 (spectrum, A, templating.RADIAL_FORWARD),
@@ -1198,7 +1201,7 @@ class OpenCLKernels:
         """
         dtype = np.dtype(dtype)
         if dtype not in self._chi_kernels:
-            with self._lock:
+            with LAUNCH_LOCK:
                 if dtype not in self._chi_kernels:
                     self._require_width(dtype)
                     program = _compile_shared(
@@ -1208,13 +1211,12 @@ class OpenCLKernels:
                     kernels = {}
                     for kernel_name, args in CHI_KERNEL_ARGS.items():
                         types = [real if arg == "real" else arg for arg in args]
-                        kernel = _typed_kernel(program, kernel_name, types, self._lock)
+                        kernel = _typed_kernel(program, kernel_name, types)
                         limit = kernel.get_work_group_info(
                             cl.kernel_work_group_info.WORK_GROUP_SIZE, self.queue.device
                         )
                         kernels[kernel_name] = (kernel, moments.group_size(limit))
                     self._chi_kernels[dtype] = kernels
-
         return self._chi_kernels[dtype][name]
 
     def chi_noise_scales(self, A, table, below, offset, step, scales):
@@ -1558,8 +1560,8 @@ class OpenCLKernels:
                 f"profile of shape {profile.shape} is neither one grid nor one "
                 f"per member of a field of shape {A.shape}"
             )
-        # The held scales are refilled in place: no thread between them and the launch
-        with self._lock:
+        # Held scales are refilled in place: nothing may come before their launch
+        with LAUNCH_LOCK:
             if np.ndim(scales) == 0:
                 # One value: launch arguments, and the profile stands in, unread.
                 one, members = complex(scales), profile
@@ -1612,8 +1614,8 @@ class OpenCLKernels:
         else:
             # Not A.real.dtype: a cla.Array's real part is a kernel and a new array.
             width = np.finfo(A.dtype).dtype
-            # The held scales are refilled in place: no thread between them and the launch
-            with self._lock:
+            # Held scales are refilled in place: nothing may come before their launch
+            with LAUNCH_LOCK:
                 if isinstance(scales, cla.Array):
                     check_device_map(
                         scales.shape,
@@ -1637,7 +1639,7 @@ class OpenCLKernels:
                     self._require_width(dtype)
                     program = _compile_noise(self.context, dtype)
                     self._noise_kernels[dtype] = _typed_kernel(
-                        program, "add_noise", NOISE_ARG_DTYPES, self._lock
+                        program, "add_noise", NOISE_ARG_DTYPES
                     )
                 pairs = noise_pairs(A.size)
                 self._noise_kernels[dtype](
@@ -2108,7 +2110,7 @@ class OpenCLKernels:
 
         # complex64: propagator is P - 1, and the nonlinear step adds its increment.
         if A.dtype == INCREMENT_DTYPE:
-            with self._lock:
+            with LAUNCH_LOCK:
                 stepped = self._increment_of(A, propagator, plan, unnorm_ifft)
                 self.increment_nl_prop(A, stepped, V_scaled, dz, alpha, g, Isat)
             return A
@@ -2387,7 +2389,7 @@ class OpenCLKernels:
 
         # complex64: propagator is P - 1, and the nonlinear step adds its increment.
         if A.dtype == INCREMENT_DTYPE:
-            with self._lock:
+            with LAUNCH_LOCK:
                 stepped = self._increment_of(A, propagator, plan, unnorm_ifft)
                 self._coupled_nonlinear(
                     A,

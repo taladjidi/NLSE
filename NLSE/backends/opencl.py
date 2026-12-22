@@ -1,7 +1,6 @@
 """OpenCL backend implementation."""
 
 import math
-import threading
 from typing import Any
 
 import numpy as np
@@ -19,6 +18,7 @@ import pyopencl.clmath as clmath
 from pyopencl import array as cla
 from pyvkfft.opencl import VkFFTApp
 
+from ..kernels.cl import LAUNCH_LOCK
 from ..kernels.cl_fused_axis import OpenCLPasses
 from ..kernels.fused_axis import PassShape
 
@@ -35,9 +35,9 @@ class _VkFFTPlan:
     1/N is folded into the propagator, the out-of-place one only for RK4.
     """
 
-    __slots__ = ("_app", "_app_oop", "_app_unnorm", "_lock", "_spec")
+    __slots__ = ("_app", "_app_oop", "_app_unnorm", "_spec")
 
-    def __init__(self, shape, dtype, queue, axes, ndim, lock):
+    def __init__(self, shape, dtype, queue, axes, ndim):
         self._spec = {
             "shape": shape,
             "dtype": dtype,
@@ -48,8 +48,6 @@ class _VkFFTPlan:
         self._app = None
         self._app_unnorm = None
         self._app_oop = None
-        # A VkFFT app keeps its launch's parameters and sets its kernels' args.
-        self._lock = lock
 
     def _make(self, **extra):
         """Build a VkFFTApp for this plan's transform."""
@@ -69,24 +67,25 @@ class _VkFFTPlan:
 
     def fft(self, a, out):
         """Forward FFT (in-place when a is out)."""
-        with self._lock:
+        # A VkFFT app keeps its launch's parameters and sets its kernels' args.
+        with LAUNCH_LOCK:
             return self.app.fft(a, out)
 
     def fft_oop(self, src, dest):
         """Out-of-place forward FFT (src is not modified)."""
-        with self._lock:
+        with LAUNCH_LOCK:
             if self._app_oop is None:
                 self._app_oop = self._make(inplace=False)
             return self._app_oop.fft(src, dest)
 
     def ifft(self, a, out):
         """Inverse FFT (normalized by 1/N)."""
-        with self._lock:
+        with LAUNCH_LOCK:
             return self.app.ifft(a, out)
 
     def ifft_unnorm(self, a, out):
         """Inverse FFT without 1/N normalization."""
-        with self._lock:
+        with LAUNCH_LOCK:
             if self._app_unnorm is None:
                 self._app_unnorm = self._make(norm=0)
             return self._app_unnorm.ifft(a, out)
@@ -186,8 +185,6 @@ class OpenCLBackend(Backend):
         self._context = cl.create_some_context(interactive=False)
         self._queue = cl.CommandQueue(self._context)
         self._kernels = None
-        # Held by every launch: solvers in different threads share this backend.
-        self._lock = threading.RLock()
         # A GPU's alone: PoCL 6.0 can lose a thread's registers across the
         # passes' barriers (docs/optimization-log.md, OpenCL).
         on_gpu = self._context.devices[0].type & cl.device_type.GPU
@@ -424,7 +421,6 @@ class OpenCLBackend(Backend):
             queue=self._queue,
             axes=axes,
             ndim=len(axes),
-            lock=self._lock,
         )
         return [plan]
 
@@ -454,7 +450,9 @@ class OpenCLBackend(Backend):
         """
         try:
             flat = array.reshape(-1)
-            return float(np.sqrt(cla.vdot(flat, flat).get().real))
+            # A reduction's launches do not go through PyOpenCL's array hook.
+            with LAUNCH_LOCK:
+                return float(np.sqrt(cla.vdot(flat, flat).get().real))
         except ModuleNotFoundError:
             return super().norm(array)
 
@@ -482,7 +480,7 @@ class OpenCLBackend(Backend):
         if self._kernels is None:
             from ..kernels.cl import OpenCLKernels
 
-            self._kernels = OpenCLKernels(self._context, self._queue, self._lock)
+            self._kernels = OpenCLKernels(self._context, self._queue)
         return self._kernels
 
     def supports_double_precision(self) -> bool:
