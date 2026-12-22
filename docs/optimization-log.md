@@ -4636,7 +4636,7 @@ step under a nonlinearity, always the same way, where the unblocked step loses u
 rounded twiddle has `|w|² = 1 + e`, so the transform and its inverse multiply a
 frequency by `1 + e(k)`: the norm moves by `e(k) (1 - cos φ)` a step, φ the step's
 nonlinear phase, and the phase by an error that grows as the square of the steps.
-Two constants did it, and the step's arithmetic is unchanged by the fix:
+Two constants did it:
 
 - **The twiddles.** Each was rounded to nearest. Now the three of a radix-4
   butterfly (or those of one lane of the level across lanes) are rounded together,
@@ -4646,7 +4646,8 @@ Two constants did it, and the step's arithmetic is unchanged by the fix:
 - **1/√2**, in the radix-8 level of the lengths that are no power of 4 (128, 512,
   2048; with AVX2, of every length). The nearest float32's square is 3.4e-8 low. It is
   now applied as two terms, 181/256 and the rest, which needs no fused
-  multiply-add. That costs 8 operations in an 8-point butterfly.
+  multiply-add. That costs 8 operations in an 8-point butterfly at `complex64`;
+  `complex128` keeps the one product.
 
 A plane wave in a Kerr medium turning it by 1 rad a step, neon, change of its modulus
 a step, for the waves (1, 0), (0, 1), (3, 5) and (7, 2) of the grid:

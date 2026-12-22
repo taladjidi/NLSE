@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cstddef>
+#include <type_traits>
 
 #include "kernels_group.h"
 #include "kernels_math.h"
@@ -156,12 +157,16 @@ void inverse4(const T *in, std::size_t in_step, T *out, std::size_t out_step,
     }
 }
 
-// x / sqrt(2). In two terms: the nearest float is 1.7e-8 low, always the same way,
-// which every transform with a radix-8 level would take off the norm.
+// x / sqrt(2), in two terms at float32: the nearest one is 1.7e-8 low, always the
+// same way, which every transform with a radix-8 level would take off the norm.
 template <class F>
 F over_sqrt2(F x) {
     using T = typename F::Scalar;
-    return mad(F(T(SQRT_HALF_HIGH)), x, F(T(SQRT_HALF - SQRT_HALF_HIGH)) * x);
+    if constexpr (std::is_same_v<T, float>) {
+        return mad(F(T(SQRT_HALF_HIGH)), x, F(T(SQRT_HALF - SQRT_HALF_HIGH)) * x);
+    } else {
+        return F(T(SQRT_HALF)) * x;
+    }
 }
 
 // The transforms of 8, 4, 2 and 1 points, natural order in and out.
