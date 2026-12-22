@@ -531,6 +531,8 @@ def test_the_cpu_path_is_blocked_when_the_tuner_gives_a_step(monkeypatch):
 )
 def test_the_path_is_the_opened_steppers(backend, opened, ny, path):
     """Catches a native step charged the passes of the one it took the place of."""
+    if opened == "MetalStepper":
+        pytest.importorskip("mlx.core")
     simu = types.SimpleNamespace(
         _backend=types.SimpleNamespace(name=backend),
         _stepper=types.SimpleNamespace(last=opened),

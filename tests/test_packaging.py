@@ -529,7 +529,7 @@ def test_the_untraced_mark_is_read_from_code_not_from_a_mention(text, marked):
     assert bool(UNTRACED_MARK.search(text)) is marked
 
 
-def test_import_loads_scipy_linalg_alone_of_the_slow_modules():
+def test_import_loads_scipy_linalg_alone_of_the_slow_modules(tmp_path):
     """Load scipy.linalg alone of pyplot and SciPy's slow submodules at import.
 
     scipy.linalg is the exception: its first load in one thread and another SciPy
@@ -545,6 +545,7 @@ def test_import_loads_scipy_linalg_alone_of_the_slow_modules():
     )
     result = subprocess.run(
         [sys.executable, "-c", script],
+        cwd=tmp_path,
         capture_output=True,
         text=True,
         env=os.environ | {"NLSE_BACKEND": "CPU", "NLSE_QUIET": "1"},
