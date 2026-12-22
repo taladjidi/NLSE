@@ -11,7 +11,7 @@ import types
 
 import numpy as np
 import pytest
-from helpers import LINE_SOLVERS, WINDOW, make
+from helpers import LINE_SOLVERS, WINDOW, make, note_launches
 from NLSE import NLSE, Method, NLSE_1d, NLSE_3d
 from NLSE.backends import (
     get_backend,
@@ -300,13 +300,14 @@ def test_the_passes_of_a_volume_raced_run_a_field_of_zeros(batch, device):
 @pytest.mark.parametrize(
     "kind", [BATCH_OF_LINES, StepKind((2, N), 1, stepped=Stepped.PAIR)], ids=str
 )
-def test_a_line_s_launch_takes_a_run_s_steps(kind, device):
-    """As many as ``LineRun`` gives a launch, on a field of zeros left so."""
+def test_a_line_s_launch_takes_a_run_s_steps(kind, device, monkeypatch):
+    """The steps its time is divided by are those launched, on zeros left so."""
+    launched = note_launches(monkeypatch)
     steady = SteadyStep(device, kind)
     line = device.built(PassShape(N, 8, kind.stepped.lines, pad_shift=0))
     body = FusedPasses(steady).body(line)
-    assert body.steps == fa.STEPS_A_LAUNCH
     body.launch()
+    assert launched == [body.steps] == [fa.STEPS_A_LAUNCH]
     assert not np.any(device.backend.to_numpy(steady.field))
 
 

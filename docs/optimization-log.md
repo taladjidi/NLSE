@@ -7305,11 +7305,15 @@ measured, alone, 1 to 64 steps a launch: 11.99 to 1.71 us a step for one line of
   The half step that opens a Strang or Yoshida run on a grid uses the looping
   build (`PART_` 0) once a run: its PTX is not the base's, and it is not timed.
 
-**Open:** `out_field` is not timed on OpenCL (RTX 3050, M3 Max), nor coupled
-pairs on any device. A line's shape is still raced at one step a launch, and so
-is the passes' race against the library's step. The probe's best shapes at 64
-steps were others: 512 lines of 4096 took 217 us a step on CUPY at the best one,
-against 262 at the one kept.
+- **The tuner** times a line's shape, and the passes against the library's step, at
+  the steps a run launches at once (64), each for 5 ms at least. At one step a launch
+  one line of 4096 on the M3 Max's OpenCL kept a shape of 31.5 to 32.0 us a step in
+  4 rounds of 6 and one of 12.8 in the others; now 12.7 to 12.9 in all 6. One line of
+  1024 takes 2.7 to 2.8 us, one pair of 4096 37 to 40, 128 pairs 155 to 163.
+
+**Open:** a run with a callback at every step takes one step a launch, where the
+passes can be about 10% slower than the library's step the tuner measured them
+against at 64.
 
 ### Volumes in passes of one axis (2026-12-22)
 

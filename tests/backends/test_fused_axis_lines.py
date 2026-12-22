@@ -3,10 +3,9 @@
 One launch a step's field to the bit, a pair's closed form, and the launch's length.
 """
 
-import functools
-
 import numpy as np
 import pytest
+from helpers import note_launches
 from NLSE import NLSE_1d, Splitting
 from NLSE.kernels import fused_axis as fa
 from NLSE.solvers.chi_medium import ChiTable
@@ -56,7 +55,6 @@ CUT_RTOL = LONG_RTOL
 # g of that pair: a few rad over the run, or the waves' own modulation instability
 # grows the round-off by exp(g I z).
 LONG_KERR = KERR / 100
-LINE_STEPS = fa.FusedAxisPasses.line_steps  # before any test notes its launches
 
 
 def line_solver(backend, *, well=False, n2=N2, alpha=ALPHA, chi=False):
@@ -111,22 +109,6 @@ def line_run(case, backend):
     narrow = 1 + np.arange(np.prod(batch, dtype=int)).reshape(*batch, 1) / 4
     beam = np.exp(-((narrow * simu.X / WAIST) ** 2) + TILT * 1j * (narrow - 1) * simu.X)
     return simu, beam.astype(np.complex64).reshape(*batch, N)
-
-
-def noted(passes, src, dst, run, medium, steps, *, launched, **ends):
-    """Launch as line_steps does, noting the launch's steps."""
-    launched.append(steps)
-    LINE_STEPS(passes, src, dst, run, medium, steps, **ends)
-
-
-def note_launches(monkeypatch, **limits):
-    """Return the list each launch of lines adds its steps to, under these limits."""
-    launched = []
-    for name, value in limits.items():
-        monkeypatch.setattr(fa, name, value)
-    spy = functools.partialmethod(noted, launched=launched)
-    monkeypatch.setattr(fa.FusedAxisPasses, "line_steps", spy)
-    return launched
 
 
 @pytest.mark.filterwarnings("ignore:splitting=Splitting.YOSHIDA on a complex64")
