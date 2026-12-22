@@ -3,8 +3,8 @@
 ## Unreleased
 
 Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11
-(10 in 6.0.1), `cuda_tuning.json` version 7 (3), `metal_tuning.json` version 6
-(5), `cl_tuning.json` version 7, new; `libnlse_cpu` ABI 26 (19) and
+(10 in 6.0.1), `cuda_tuning.json` version 8 (3), `metal_tuning.json` version 6
+(5), `cl_tuning.json` version 8, new; `libnlse_cpu` ABI 26 (19) and
 `libnlse_metal` ABI 24 (20). Each grid is measured once more, at its first run.
 
 ### Added
