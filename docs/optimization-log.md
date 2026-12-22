@@ -6493,16 +6493,21 @@ At 4096² the split step's 2 columns cost RK4 25%, and one later race kept the
 full operator there.
 
 **Numbers**, `complex64`, a lossy saturable medium, M3 Max, ms a step: medians of
-8 whole runs (100, 30, 8 and 30 steps), interleaved in one process:
+8 whole runs (100, 30, 8 and 30 steps), interleaved in one process (bold: what the
+tuner picked; the ratio is its pick's to the full operator):
 
-| grid | full operator | passes of one axis | ratio | tuner's own timing |
-|---|---|---|---|---|
-| 1024² | 1.008 | 1.032 | 1.02 | 0.5 s |
-| 2048² | 5.744 | 4.325 | 0.75 | 2.0 s |
-| 4096² | 31.15 | 27.54 | 0.88 | 10.5 s |
-| 4 of 1024² | 5.056 | 3.865 | 0.76 | 0.5 s |
+| grid | full operator | on the split step's columns | on its own | ratio | the race, once |
+|---|---|---|---|---|---|
+| 1024² | **0.984** | 1.026 (4) | | 1 | 0.8 s |
+| 2048² | 5.769 | 4.343 (4) | **4.240** (2) | 0.73 | 2.3 s |
+| 4096² | 31.13 | 26.48 (2) | **20.97** (1) | 0.67 | 8.0 s |
+| 4 of 1024² | 5.136 | **3.878** (8) | the same | 0.76 | 0.8 s |
 
-Three races a grid picked the same operator each time.
+`roofline.py`'s 1024² row read 0.95 ms here against 0.84 on the tree before, on the
+full operator both: with VkFFT's `coalescedMemory` set alike the two trees take the
+same time (8 B: 0.92 and 0.93 ms; 32 B: 0.90 and 0.90, medians of 4 processes). The
+split step's race, which sets it, is within 7% between 8 and 32 B at 1024², and RK4
+orders the sizes as Lie does at 2048² and 4096²: no race of its own.
 
 ### MLX: two solved half steps are not compiled together (2026-12-22)
 

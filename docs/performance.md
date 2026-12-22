@@ -73,11 +73,13 @@ median of 5 runs of `roofline.py` after a discarded first, load average 7 to 16;
 | CPU | 2048² | mixed | 32 | 2.134 ms | 2.051–2.223 | 2.135 ms | 32% | 32% | 27% | 0% |
 | CPU | 4096² | mixed | 32 | 9.404 ms | 9.155–9.831 | 9.417 ms | 29% | 31% | 24% | 0% |
 
-Classic RK4 in the same runs:
+Classic RK4 in the same runs, but MLX's: measured the same way later that day at
+commit [21ee243c](https://github.com/taladjidi/NLSE/commit/21ee243c), its 1024²
+step from 0.85 to 0.99 ms between runs:
 
 | backend | path | B/pt | 1024² | 2048² | 4096² | memory |
 |---|---|---|---|---|---|---|
-| MLX | separate | 624 | 0.876 ms | 5.543 ms | 29.218 ms | 212%, 134%, 102% |
+| MLX | separate, then one-axis | 624, 176, 176 | 0.954 ms | 4.138 ms | 19.986 ms | 193%, 51%, 43% |
 | CL | one-axis | 176 | 0.597 ms | 3.276 ms | 16.657 ms | 88%, 64%, 50% |
 | CPU | mixed | 232 | 2.509 ms | 11.918 ms | 53.747 ms | 50%, 42%, 37% |
 
@@ -118,14 +120,14 @@ its path, complex64, the increment's read included (`step_cost` in
 | accumulated | CUPY's cuFFT step without callbacks | 128 | 1.72–2.03 |
 | callbacks | CUPY's cuFFT step with store callbacks | 72 | 3.06–3.61 |
 | fused | CUPY's and CL's fused-axis passes, two a step | 40 | 5.50–6.50 |
-| one-axis | their passes of one axis each, n + 1 for n steps between callbacks | 16 | 13.75–16.25 |
+| one-axis | their passes of one axis each, n + 1 for n steps between callbacks; the Metal step's RK4 from 2048² | 16 | 13.75–16.25 |
 | in place | the Metal step's two passes, planes of powers of two | 32 | 6.88–8.13 |
 | blocked | the CPU's three-pass blocked step | 56 | 3.93–4.64 |
 | mixed | the CPU's step in the mixed domain, powers of two from 64 | 32 | 6.88–8.13 |
 
 Classic RK4 is charged its separate passes, 624 B and 872 to 1032 flops a
-point; in the CPU's mixed domain it moves 232 B, in CUPY's and CL's passes of one
-axis each 176 B.
+point; in the CPU's mixed domain it moves 232 B, in passes of one axis each, on
+CUPY, CL and the Metal step, 176 B.
 
 ## Why
 
@@ -137,8 +139,8 @@ first. On the RTX 3050 a Lie step is at 51%, 49% and 35% of it on CUPY and 55%,
 passes would take two to three times less. On the M3 Max, MLX is at 85%, 99% and
 71%, and CL, which moves half the bytes in about the same time, at 48%, 48% and
 34%: MLX's share is its path's and no floor, and what holds CL has not been
-found. MLX's RK4 reads above 100% at every size: it is charged the 624 B of
-separate passes, more than its kernels can have moved. A 64² step took 25.7 us
+found. MLX's RK4 reads above 100% at 1024²: it is charged the 624 B of separate
+passes, more than its kernels can have moved. A 64² step took 25.7 us
 (MLX) and 37.2 us (CL) on the M3 Max on 2026-12-03 ([optimization
 log](optimization-log.md#what-the-machine-allows)): a floor the host pays while
 the GPU works, not a cost inside the larger steps.
