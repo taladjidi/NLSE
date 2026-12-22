@@ -579,7 +579,7 @@ class IntensityRecorder(Recorder):
         return super().__call__(medium, fluid, defect, **options)
 
 
-def record_media(set_medium, media, V, V2):
+def record_media(set_medium, media, V, V2=None):
     """Append V and V2 to media and set them: a CNLSE's set_medium, recorded."""
     media.append((V, V2))
     set_medium(V, V2)

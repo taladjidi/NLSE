@@ -404,9 +404,9 @@ class NonlocalChi:
     populations on every f-th point and reads chi out on the solver's grid
     (alkalichi's ``chi_maps(..., undersampling=f)``). ``restriction`` says what
     the coarse solve takes of the intensities, their value at those points or
-    their average about them. It runs from the host:
-    under a device solver the intensities come down and both chi go up once a
-    slab.
+    their average about them. Under a device
+    solver the intensities come down and both chi go up once a slab; under
+    CUPY the rest of the slab's work, V and V2 included, stays on the device.
 
     Args:
         medium (NonlocalMedium or TwoBeamMedium): alkalichi's medium, built on
@@ -953,8 +953,9 @@ class NonlocalChi:
                 self._states[n],
             )
             for line_index, line in enumerate(self._lines):
+                # numpy waits for JAX's work: a CUDA jaxlib's array looks on device
                 np.subtract(
-                    self._turned(self._where_set(simu, maps[line])),
+                    self._turned(self._where_set(simu, np.asarray(maps[line]))),
                     self.medium.chi_zero[line].real,
                     out=chi[line_index, n],
                 )

@@ -97,7 +97,8 @@ Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11
   `complex64`, 16.5 to 3.3 ms on MLX, 25.2 to 7.7 on OpenCL, 22 to 8.6 on the
   CPU (M3 Max). The field is normalized on the backend in one pass, so a
   `complex64` result may differ from 6.0.1's by 1.5e-7 of its peak.
-- **Two beams' chi is set on the device under CUPY** (`NonlocalChi`): TODO-timing.
+- **Two beams' chi is set on the device under CUPY** (`NonlocalChi`): TODO-timing. A callback then reads `simu.V` and `simu.V2` as
+  CuPy arrays, as with one beam.
 - **`NonlocalChi` does a fifth to a third of the host work around a two-beam
   solve**: 125 to 21-36 ms a slab at 2048² (MLX, M3 Max).
 - **`import NLSE` takes 0.20 s instead of 0.46** (M3 Max): pyplot loads at the
