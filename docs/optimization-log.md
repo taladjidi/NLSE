@@ -1671,12 +1671,19 @@ peak of `|loss| - loss`, zero but where the loss is negative; a NaN counts as
 gain. `NLSE_radial` still reduces its potential on the host: its grid is one
 line.
 
-**Numbers**, fixed cost of a call, `complex64`, RTX 3050, ms (medians of 3
-interleaved runs):
+**Numbers**, fixed cost of a call, `complex64`, RTX 3050, ms (lowest of 3
+interleaved runs, the host being loaded in some):
 
 | run | grid | before | after |
 |---|---|---|---|
-| TODO-timing | | | |
+| CUPY, complex potential | 1024² | 16.5 | 7.4 |
+| CUPY, complex potential | 2048² | 78.9 | 31.1 |
+| CUPY, a pair, complex potentials | 2048² | 154.0 | 47.1 |
+| CUPY, RK4, real potential | 2048² | 32.9 | 23.2 |
+| OpenCL, complex potential | 2048² | 82.8 | 36.3 |
+| OpenCL, RK4, real potential | 2048² | 44.5 | 30.2 |
+
+The steps take the same time.
 
 ### The step in force builds its grid when read (2026-12-22)
 

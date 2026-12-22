@@ -63,9 +63,9 @@ Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11
   complex, for one or several fields or pairs, under a split step or RK4
   (`NLSE_radial` still does). The fixed cost of a call at 2048² with a real
   potential goes from 39 to 22 ms on CUPY and from 38 to 23 on OpenCL; for a
-  pair, from 91 to 38 and from 86 to 42; with a complex one, TODO-timing (RTX
-  3050, `complex64`) ([A real potential stays on the
-  device](docs/optimization-log.md#a-real-potential-stays-on-the-device-2026-12-22),
+  pair, from 91 to 38 and from 86 to 42; for one field with a complex potential,
+  from 79 to 31 and from 83 to 36 (RTX 3050, `complex64`) ([A real potential stays
+  on the device](docs/optimization-log.md#a-real-potential-stays-on-the-device-2026-12-22),
   [so do a complex one and RK4's
   limit](docs/optimization-log.md#a-complex-potential-and-rk4s-limit-stay-on-the-device-2026-12-22)).
 - **A new step size costs a fraction of what it did.** The propagator is
