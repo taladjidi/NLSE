@@ -1,7 +1,8 @@
 """Measure, once per device and grid, the Metal step's fastest settings.
 
 A grid is ``(ny, nx)`` for a plane, ``(1, nx)`` for a line, ``(ny, nx, nz)``
-for a volume: the context's, measured at batch 1.
+for a volume: the context's, measured at batch 1, and again at
+``BATCHED_PLANES`` for a batch of planes the fused passes may step.
 
 VkFFT's ``coalescedMemory`` decides how its Metal kernels read memory, and the
 fastest differs by grid: 32 B at 1024x1024, 16 B at 2048x2048 and 8 B at
@@ -41,12 +42,11 @@ import mlx.core as mx
 
 from .. import _native
 from ..kernels.metal_step import (
-    AXIS_MAX_POINTS,
-    AXIS_MIN_POINTS,
     PROPAGATOR_GRID,
     PROPAGATOR_SEPARABLE,
     MetalStep,
     device_name,
+    most_fused_columns,
     new_serial,
     raise_failed_runs,
     run_params,
@@ -80,6 +80,9 @@ LABEL = "Metal"
 # every other one in reverse order so a drifting load favours none.
 WARMUP_STEPS = 2
 TUNE_STEPS = 20
+# Planes a batch is measured on: VkFFT steps several by separate transforms and
+# a lone one by a convolution, so the fused passes gain more on a batch.
+BATCHED_PLANES = 2
 # Beside a process stepping 2048² on the GPU, 2 passes picked a coalescedMemory 12 to
 # 50% slower 8 times of 20 at 1024² and at 2048², 8 passes 0 and 2 times (M3 Max).
 TUNE_PASSES = 8
@@ -92,7 +95,8 @@ PRODUCT_STEPS = 100
 # from the median of ten at 1536 to 4096 nodes (one of 70, 17%; M3 Max, MLX
 # 0.32, docs/optimization-log.md "Which product steps a radial line"): a closer
 # call may flip at the next measurement, and the flip is kept CACHE_LIFETIME.
-NATIVE_MARGIN = 0.05  # a fraction of MLX's time
+# The fused passes replace VkFFT's step at the same margin.
+NATIVE_MARGIN = 0.05  # a fraction of the replaced step's time
 # Share of the device's recommendedMaxWorkingSetSize the contexts not in use
 # may hold, a memory policy: a dropped one costs a rebuild, 3 to 9 ms at 1024²
 # to 4096², and the rest is left to the arrays of the solver, MLX and the user.
@@ -152,7 +156,7 @@ def tuned_step(grid: tuple, batch: int = 1, *, hankel: bool = False) -> MetalSte
         if step is None and hankel:
             step = MetalStep(grid, batch=batch, hankel=True)
         elif step is None:
-            step = MetalStep(grid, *setting(grid), batch=batch)
+            step = MetalStep(grid, *setting(grid, batch), batch=batch)
         _contexts[key] = step
         _drop_over_budget()
     return step
@@ -192,18 +196,21 @@ def _drop_over_budget() -> None:
         _contexts.popitem(last=False)
 
 
-def setting(grid: tuple) -> Setting:
+def setting(grid: tuple, batch: int = 1) -> Setting:
     """Return the grid's fastest setting, cached or measured.
 
     Args:
         grid (tuple): ``(ny, nx)``, ``(1, nx)`` or ``(ny, nx, nz)``.
+        batch (int, optional): Fields a run propagates together.
 
     Returns:
         Setting: ``UNTUNED`` while another process measures it, or where every
             candidate failed, which is not cached.
     """
-    measure = functools.partial(_measured, grid)
-    chosen = _chosen(_cache_key(grid), measure, functools.partial(_usable, grid))
+    planes = min(batch, BATCHED_PLANES) if _fused_columns(grid) else 1
+    measure = functools.partial(_measured, grid, planes)
+    key = _cache_key(grid, planes)
+    chosen = _chosen(key, measure, functools.partial(_usable, grid))
     return UNTUNED if chosen is None else chosen
 
 
@@ -280,9 +287,12 @@ def _chosen(
     return chosen
 
 
-def _cache_key(grid: tuple) -> str:
-    """Return what an entry is a statement about: device, grid and VkFFT."""
-    return f"{device_name()} {_name(grid)} VkFFT {vkfft_version()}"
+def _cache_key(grid: tuple, planes: int) -> str:
+    """Return what an entry is a statement about: device, shape, VkFFT and libnlse_metal."""
+    return (
+        f"{device_name()} {_name(grid)} x{planes} VkFFT {vkfft_version()}"
+        f" libnlse_metal ABI {_native.ABI_VERSIONS['metal']}"
+    )
 
 
 def _usable_product(entry: object) -> Product | None:
@@ -368,17 +378,18 @@ def _measure_and_store(
     return best
 
 
-def _measured(grid: tuple) -> Setting | None:
+def _measured(grid: tuple, planes: int) -> Setting | None:
     """Measure a grid, saying so before and after; None if every candidate failed."""
-    say(f"Tuning the Metal step for {_name(grid)}, once for this device...")
-    best = _measure(grid)
+    shape = f"a batch of {_name(grid)}" if planes > 1 else _name(grid)
+    say(f"Tuning the Metal step for {shape}, once for this device...")
+    best = _measure(grid, planes)
     if best is None:
-        say(f"Metal step on {_name(grid)}: every candidate failed, the defaults kept.")
+        say(f"Metal step on {shape}: every candidate failed, the defaults kept.")
     else:
         fused = best.fused_columns
         passes = f"fused passes, {fused} columns a group" if fused else "VkFFT's step"
         say(
-            f"Metal step on {_name(grid)}: VkFFT coalescedMemory"
+            f"Metal step on {shape}: VkFFT coalescedMemory"
             f" {best.coalesced_bytes} B, {passes}."
         )
     return best
@@ -386,31 +397,39 @@ def _measured(grid: tuple) -> Setting | None:
 
 def _fused_columns(grid: tuple) -> list[int]:
     """Return the ``FUSED_COLUMNS`` the grid's context takes; [] where none."""
-    fused = len(grid) == 2 and all(
-        n.bit_count() == 1 and AXIS_MIN_POINTS <= n <= AXIS_MAX_POINTS for n in grid
-    )
-    return [c for c in FUSED_COLUMNS if c * grid[0] <= AXIS_MAX_POINTS] if fused else []
+    return [c for c in FUSED_COLUMNS if c <= most_fused_columns(grid)]
 
 
-def _measure(grid: tuple) -> Setting | None:
-    """Return the fastest of ``COALESCED_BYTES``, then of it and the fused steps.
+def _measure(grid: tuple, planes: int) -> Setting | None:
+    """Return the fastest of ``COALESCED_BYTES``, then the fastest fused step beside it.
 
-    Best of ``TUNE_PASSES`` each. The fused step does not read ``coalescedMemory``,
-    which the grid's other runs (a coupled pair's, RK4's) do.
+    Best of ``TUNE_PASSES`` each, the fused step where it takes ``NATIVE_MARGIN``
+    less time. The fused step does not read ``coalescedMemory``,
+    which the grid's other runs (RK4's, those on a full propagator) do.
 
     Args:
         grid (tuple): ``(ny, nx)``, ``(1, nx)`` or ``(ny, nx, nz)``.
+        planes (int): Fields a step takes.
 
     Returns:
         Setting or None:
-            The smaller value on a tie; None if every ``coalescedMemory`` failed.
+            The smaller bytes on a tie; None if every ``coalescedMemory`` failed.
     """
-    time_candidate = functools.partial(_time_candidate, grid)
+    time_candidate = functools.partial(_time_candidate, grid, planes)
     best = _fastest([Setting(c) for c in COALESCED_BYTES], time_candidate)
     if best is None:
         return None
     fused = [best._replace(fused_columns=c) for c in _fused_columns(grid)]
-    return _fastest([best, *fused], time_candidate) if fused else best
+    if not fused:
+        return best
+    seconds = _best_times([best, *fused], time_candidate)
+    fastest = min(fused, key=seconds.__getitem__)
+    return fastest if _clearly_faster(seconds[fastest], seconds[best]) else best
+
+
+def _clearly_faster(new: float, replaced: float) -> bool:
+    """Return whether ``new`` seconds, inf for a failure, are ``NATIVE_MARGIN`` under ``replaced``."""
+    return math.isfinite(new) and new <= (1 - NATIVE_MARGIN) * replaced
 
 
 def _measured_product(nodes: int, rows: int, non_local: bool) -> Product | None:
@@ -439,7 +458,7 @@ def _faster_product(seconds: dict[Product, float]) -> Product | None:
     native, mlx = seconds[Product.NATIVE], seconds[Product.MLX]
     if math.isinf(native) and math.isinf(mlx):
         return None
-    return Product.NATIVE if native <= (1 - NATIVE_MARGIN) * mlx else Product.MLX
+    return Product.NATIVE if _clearly_faster(native, mlx) else Product.MLX
 
 
 def _fastest(
@@ -484,8 +503,8 @@ def _best_times(
     return best
 
 
-def _time_candidate(grid: tuple, candidate: Setting) -> float:
-    """Return the seconds ``TUNE_STEPS`` steps take, or inf where they fail.
+def _time_candidate(grid: tuple, planes: int, candidate: Setting) -> float:
+    """Return the seconds ``TUNE_STEPS`` steps of one plane take, or inf where they fail.
 
     A Lie step without nonlinearity or potential, whose cost does not depend
     on the setting, on a zeroed MLX field, run as a segment's: one primitive of
@@ -495,13 +514,14 @@ def _time_candidate(grid: tuple, candidate: Setting) -> float:
 
     Args:
         grid (tuple): ``(ny, nx)``, ``(1, nx)`` or ``(ny, nx, nz)``.
+        planes (int): Fields a step takes; the steps are divided by it.
         candidate (Setting): What the context is made with.
 
     Returns:
         float: Seconds, after ``WARMUP_STEPS``.
     """
     try:
-        step = MetalStep(grid, *candidate)
+        step = MetalStep(grid, *candidate, batch=planes)
     except RuntimeError as e:
         say(f"Metal step on {_name(grid)}: {candidate} fails ({e}).")
         return math.inf
@@ -509,8 +529,8 @@ def _time_candidate(grid: tuple, candidate: Setting) -> float:
         step.rows()[...] = 1
         step.columns()[...] = 1
         step.offsets()[...] = 0
-        field = mx.zeros((1, *grid), mx.complex64)
-        return _time_native(step, field, {}, TUNE_STEPS)
+        field = mx.zeros((planes, *grid), mx.complex64)
+        return _time_native(step, field, {}, TUNE_STEPS // planes)
     except RuntimeError as e:
         say(f"Metal step on {_name(grid)}: {candidate} fails ({e}).")
         return math.inf

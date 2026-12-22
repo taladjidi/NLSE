@@ -37,6 +37,10 @@ constant bool COMPLEX_V = POTENTIAL == 2;
 constant bool NONLOCAL [[function_constant(1)]];
 // The interaction reads its medium terms from maps where MediumParams.bound says so.
 constant bool GRID_MEDIUM [[function_constant(2)]];
+// Every member's alpha is 0 and no map holds one: set for a line_pass alone, whose loss branch, never
+// taken, costs 9% of the pass at 1024x1024 (M3 Max).
+constant bool LOSSLESS_SET [[function_constant(LOSSLESS_CONSTANT)]];
+constant bool LOSSLESS = is_function_constant_defined(LOSSLESS_SET) ? LOSSLESS_SET : false;
 
 struct NlParams {
     float dz[NLSE_MAX_APPLICATIONS];  // lengths, applied in order
@@ -135,7 +139,7 @@ inline float2 apply(float2 a, float2 pending, float intensity, float dz, float v
     float P = sat;
     float decay = 1.0f;
     float d = 0.0f;
-    if (alpha != 0.0f) {  // a lossless member, or point, skips the loss model
+    if (!LOSSLESS && alpha != 0.0f) {  // a lossless member, or point, skips the loss model
         float u = 2.0f * alpha * dz;
         const bool solved = u <= (float)NLSE_LOSS_SOLVED_LIMIT && u >= -(float)NLSE_LOSS_SOLVED_LIMIT;
         P = solved ? nlse_loss_factor(sat, u) : sat;
@@ -151,17 +155,6 @@ inline float2 apply(float2 a, float2 pending, float intensity, float dz, float v
     const float2 now = a + pending;
     const float2 turned = nlse_change(now, phase);
     return decay * (a + (pending + (turned + d * (now + turned))));
-}
-
-// a + pending through p's applications in order, each reading the |A|^2 of the field it is given;
-// medium is (alpha, g, inv_isat).
-inline float2 interact(float2 a, float2 pending, constant NlParams& p, float v_re, float v_im, packed_float3 medium) {
-    for (uint k = 0; k < p.count; ++k) {
-        const float2 now = a + pending;
-        a = apply(a, pending, now.x * now.x + now.y * now.y, p.dz[k], v_re, v_im, medium.x, medium.y, medium.z);
-        pending = float2(0.0f);
-    }
-    return p.count > 0u ? a : a + pending;
 }
 
 // gid.y is the member: its parameters, its potential row (v_stride 0 where shared) and its field.
@@ -204,8 +197,9 @@ kernel void nl_step(device float2* field [[buffer(0)]],
     field[i] = a;
 }
 
+// The fma written out: left to the compiler, the products cost a fused column pass 16% more.
 inline float2 cmul(float2 u, float2 v) {
-    return float2(u.x * v.x - u.y * v.y, u.x * v.y + u.y * v.x);
+    return float2(fma(u.x, v.x, -(u.y * v.y)), fma(u.x, v.y, u.y * v.x));
 }
 
 // S[y, x] <- S[y, x] * (rows[y] + offsets[x]) * columns[x]: the separable P - 1 on the

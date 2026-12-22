@@ -325,7 +325,9 @@ def runs(monkeypatch):
     Pinned, so a fresh cache's measurement runs are not counted: every run
     recorded is a segment's. A segment is one run (``whole_segment``).
     """
-    monkeypatch.setattr(metal_tuning, "setting", lambda grid: metal_tuning.UNTUNED)
+    monkeypatch.setattr(
+        metal_tuning, "setting", lambda grid, batch: metal_tuning.UNTUNED
+    )
     monkeypatch.setattr(metal_tuning, "hankel_product", native_product)
     monkeypatch.setattr(progress.Pacer, "next", whole_segment)
     metal_tuning.forget_contexts()
@@ -358,7 +360,7 @@ def recorded_run(self, run, calls, *args):
     return run(self, *args)
 
 
-def untuned(grid):
+def untuned(grid, batch):
     """``metal_tuning.setting`` pinned to VkFFT's own, for any grid."""
     return metal_tuning.UNTUNED
 
@@ -962,7 +964,7 @@ def test_a_native_run_is_as_close_to_cpu_as_mlx(
 def test_a_tuned_setting_is_as_close_to_cpu_as_mlx(runs, monkeypatch):
     """A context made with a measured setting, not the defaults."""
     tuned = metal_tuning.Setting(*TUNED)
-    monkeypatch.setattr(metal_tuning, "setting", lambda grid: tuned)
+    monkeypatch.setattr(metal_tuning, "setting", lambda grid, batch: tuned)
     native, mlx = errors(monkeypatch, Splitting.STRANG)
     assert len(runs) == 1
     step = metal_tuning.tuned_step((N, N))
@@ -1075,7 +1077,7 @@ def test_yoshida_is_fourth_order_natively(runs):
     assert np.log2(coarse / fine) > YOSHIDA_ORDER
 
 
-def raise_runtime_error(*args):
+def raise_runtime_error(*args, **options):
     """Fail as the library does."""
     raise RuntimeError("libnlse_metal: injected")
 

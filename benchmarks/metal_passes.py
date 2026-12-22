@@ -10,7 +10,7 @@ segment's is: the fused passes, or VkFFT's, where a lone plane, and planes of
 1024^2 or more, convolve. ``MetalStep.profile`` runs each pass in its
 own command buffer and reads its GPU start and end; the first step, which fills
 the convolution's kernel, is dropped. ``encoded`` is the same run as segments
-encode it, all passes in one encoder each step on MLX's command buffer, timed on
+encode it, all passes in one encoder on MLX's command buffer, timed on
 the host as the slope between ``steps`` and ``2 steps``: the per-pass sum less
 ``encoded`` is what the profiler adds (one command buffer per pass).
 
@@ -106,7 +106,7 @@ def measure(n, batch, steps, coalesced=None, fused=0):
     ``coalesced`` and ``fused`` pin the setting; ``None`` takes the tuned one.
     """
     if coalesced is None:
-        setting = metal_tuning.setting((n, n))
+        setting = metal_tuning.setting((n, n), batch)
     else:
         setting = metal_tuning.Setting(coalesced, fused)
     step = metal_step.MetalStep((n, n), *setting, batch=batch)
@@ -164,14 +164,15 @@ def main(argv=None):
     parser.add_argument(
         "--fused",
         type=int,
-        default=0,
         help="with --coalesced, pin the fused passes' columns a group, 0 VkFFT's step",
     )
     parser.add_argument("--json", action="store_true", help="one JSON line each")
     args = parser.parse_args(argv)
+    if args.fused is not None and args.coalesced is None:
+        parser.error("--fused pins the setting with --coalesced, which is missing")
     for n in args.sizes:
         for batch in args.batches:
-            result = measure(n, batch, args.steps, args.coalesced, args.fused)
+            result = measure(n, batch, args.steps, args.coalesced, args.fused or 0)
             if args.json:
                 print(json.dumps(result))
             else:

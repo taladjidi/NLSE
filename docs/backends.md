@@ -220,20 +220,23 @@ member, and the potential shared or broadcast over the batch.
 Classic RK4 (`method=Method.RK4`) runs there too, on the full dispersion
 operator, for the same lines, planes, volumes, potentials, losses, responses
 and batches. `CNLSE` and `CNLSE_1d` run there as well, split or RK4, each pair
-of components as two members, on full propagators, the potential shared by
-every pair or one per pair.
+of components as two members, the potential shared by every pair or one per
+pair: a `CNLSE` split step on each component's separable propagator, the rest on
+full ones.
 
 A plane of powers of two from 32 to 4096 a side, on the separable propagator,
 runs each linear sub-step as two passes in place, the columns then the lines,
-each a transform, its product, the inverse and the add; the second takes the
-Kerr interaction too (its saturation, loss and potential), which a `chi` table or
-a non-local response keeps in a pass of its own. The tuner measures them against
-VkFFT's passes once per grid, and the faster runs.
+each a transform, its product, the inverse and the add. The second takes the
+Kerr interaction too (its saturation, loss and potential); a `chi` table, a
+non-local response and a pair of components keep it in a pass of its own. The
+tuner times them against VkFFT's step without interaction, once per grid for a
+lone plane and once for a batch, and takes them where they are 5% faster
+(`metal_tuning.NATIVE_MARGIN`).
 
-Elsewhere, or where VkFFT's are the faster, a lone plane on the separable
-propagator runs each linear sub-step as one VkFFT convolution, the transforms and the product fused, on a full propagator
-grid per sub-step (128 MiB at 4096 x 4096, counted in the context's size)
-filled once per step size: by a run of several steps, or by the second of a
+Elsewhere a lone plane on the separable propagator runs each linear sub-step as
+one VkFFT convolution, the transforms and the product fused, on a full propagator
+grid per sub-step (128 MiB at 4096 x 4096, counted in the context's size) filled
+once per step size: by a run of several steps, or by the second of a
 callback's one-step runs on that step, a callback that changes the step at
 every run keeping the separable step. A grid whose y length is not a power of
 two keeps it too, or whose x length has a prime factor above 13, as does one

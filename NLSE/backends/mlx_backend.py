@@ -588,7 +588,7 @@ def _native_params(segment: Segment) -> tuple | None:
     if not metal_step.available():
         return None
     linear = segment.linear()
-    propagator = _propagator_kind(linear, (PAIR,) * pair + grid)
+    propagator = _propagator_kind(linear, pair, grid)
     # the Hankel pair T T = 1 carries no 1/N
     grid_scale = 1.0 if hankel or linear[0].unnorm_ifft else 1 / math.prod(grid)
     nonlocal_response = int(response is not None)
@@ -872,17 +872,23 @@ def _potential_kind(V: Any, shape: tuple) -> int | None:
     return None
 
 
-def _propagator_kind(linear: tuple, shape: tuple) -> int | None:
+def _propagator_kind(linear: tuple, pair: int, grid: tuple) -> int | None:
     """Return how the native step reads a segment's propagators, or None.
 
-    Factors where every sub-step has them, else the full propagators, each
-    ``P - 1``, where each is a complex64 array of ``shape`` carrying 1/N as the
-    first does (one ``grid_scale`` serves them all): a coupled pair's is ``(2, *grid)``.
+    Factors where every sub-step has them, for a coupled pair one plane's for each
+    component (a batch's members may each have their own, which the kernels do not
+    read), else the full propagators, each ``P - 1``, where each is a complex64
+    array of ``grid``, a pair's of ``(2, *grid)``, carrying 1/N as the first does
+    (one ``grid_scale`` serves them all).
     """
     from ..kernels import metal_step
 
-    if all(sub.factors is not None for sub in linear):
+    if all(
+        sub.factors is not None and not (pair and len(sub.factors) != PAIR)
+        for sub in linear
+    ):
         return metal_step.PROPAGATOR_SEPARABLE
+    shape = (PAIR,) * pair + grid
     grids = all(
         isinstance(sub.propagator, mx.array)
         and sub.propagator.shape == shape

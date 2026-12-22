@@ -25,9 +25,7 @@ constexpr int VKFFT_INVERSE = 1;
 constexpr size_t COMPLEX64_BYTES = 8;
 constexpr int POTENTIAL_KINDS = 3;    // NLSE_METAL_POTENTIAL_NONE to _COMPLEX
 constexpr size_t MEMBER_VALUES = 3;  // alpha, g, inv_isat: kernels.metal's packed_float3
-// Nonlinear applications per pass; kernels.metal reads it as the macro below.
-constexpr uint32_t MAX_APPLICATIONS = 2;
-constexpr const char* MAX_APPLICATIONS_MACRO = "NLSE_MAX_APPLICATIONS";
+constexpr uint32_t MAX_APPLICATIONS = 2;  // nonlinear applications per pass
 constexpr NS::UInteger POTENTIAL_CONSTANT = 0;  // kernels.metal's function_constant(0)
 constexpr NS::UInteger NONLOCAL_CONSTANT = 1;   // kernels.metal's function_constant(1)
 constexpr NS::UInteger GRID_MEDIUM_CONSTANT = 2;  // kernels.metal's function_constant(2)
@@ -94,16 +92,40 @@ constexpr NS::UInteger COMPLEX_V2_SLOT = 13;
 constexpr NS::UInteger MEDIUM_FIRST_SLOT = 14;
 constexpr NS::UInteger MEDIUM_SLOT = 22;
 // A plane's fused passes, column_pass and line_pass (fused_axis.metal): their function constants,
-// buffers, and the lengths they transform. A thread holds AXIS_RADIX points of a line.
-constexpr NS::UInteger AXIS_POINTS_CONSTANT = 6;
-constexpr NS::UInteger AXIS_COLUMNS_CONSTANT = 7;
-constexpr NS::UInteger AXIS_TWIDDLE_SLOT = 6;
-constexpr NS::UInteger AXIS_FACTOR_SLOT = 7;
-constexpr NS::UInteger AXIS_OFFSETS_SLOT = 8;
-constexpr NS::UInteger AXIS_PARAMS_SLOT = 9;
-constexpr uint32_t AXIS_RADIX = 16;
+// buffers, and the lengths they transform.
+constexpr uint32_t AXIS_POINTS_CONSTANT = 6;
+constexpr uint32_t AXIS_COLUMNS_CONSTANT = 7;
+constexpr uint32_t LINE_LENGTHS_CONSTANT = 8;
+constexpr uint32_t LOSSLESS_CONSTANT = 9;
+constexpr uint32_t AXIS_TWIDDLE_SLOT = 6;
+constexpr uint32_t AXIS_FACTOR_SLOT = 7;  // the rows, or the lines' factors; line_factors' columns
+constexpr uint32_t AXIS_OFFSETS_SLOT = 8;  // line_factors' alone
+constexpr uint32_t AXIS_PARAMS_SLOT = 9;
+constexpr uint32_t AXIS_RADIX = 16;       // points of a line a thread holds
+constexpr uint32_t AXIS_SPLIT_RADIX = 8;  // and where its group's exchange is split
 constexpr uint32_t AXIS_MIN_POINTS = 32;    // two stages, the first of 2 points
 constexpr uint32_t AXIS_MAX_POINTS = 4096;  // three of 16, a line of 32 KB, every Apple GPU's threadgroup memory
+constexpr uint32_t AXIS_MAX_GROUP_POINTS = 2 * AXIS_MAX_POINTS;  // of a group of columns, its exchange split
+
+struct Macro {
+    const char* name;
+    uint32_t value;
+};
+// What the shaders read of the constants above, as preprocessor macros.
+constexpr Macro SHADER_MACROS[] = {
+    {"NLSE_MAX_APPLICATIONS", MAX_APPLICATIONS},
+    {"AXIS_POINTS_CONSTANT", AXIS_POINTS_CONSTANT},
+    {"AXIS_COLUMNS_CONSTANT", AXIS_COLUMNS_CONSTANT},
+    {"LINE_LENGTHS_CONSTANT", LINE_LENGTHS_CONSTANT},
+    {"LOSSLESS_CONSTANT", LOSSLESS_CONSTANT},
+    {"AXIS_TWIDDLE_SLOT", AXIS_TWIDDLE_SLOT},
+    {"AXIS_FACTOR_SLOT", AXIS_FACTOR_SLOT},
+    {"AXIS_OFFSETS_SLOT", AXIS_OFFSETS_SLOT},
+    {"AXIS_PARAMS_SLOT", AXIS_PARAMS_SLOT},
+    {"AXIS_RADIX", AXIS_RADIX},
+    {"AXIS_SPLIT_RADIX", AXIS_SPLIT_RADIX},
+    {"AXIS_WHOLE_POINTS", AXIS_MAX_POINTS},
+};
 // What a profiled pass nlse_metal_fail_next_passes marked reports as Metal's description.
 constexpr const char* INJECTED_FAILURE = "injected by nlse_metal_fail_next_passes, as a test's GPU failure";
 // What a failed command buffer reports when Metal gives no error with it.
@@ -238,6 +260,7 @@ struct Shared {
     MTL::ComputePipelineState* response = nullptr;
     MTL::ComputePipelineState* chi = nullptr;
     MTL::ComputePipelineState* outer = nullptr;  // a convolution's kernel, filled
+    MTL::ComputePipelineState* line_factors = nullptr;  // the fused line passes' factors, filled
     MTL::ComputePipelineState* add = nullptr;    // field += increment
     MTL::Size nl_threads[NONLOCAL_KINDS][POTENTIAL_KINDS];
     MTL::Size rk4_threads[NONLOCAL_KINDS][POTENTIAL_KINDS];
@@ -249,6 +272,7 @@ struct Shared {
     MTL::Size intensity_threads;
     MTL::Size response_threads;
     MTL::Size outer_threads;
+    MTL::Size line_factors_threads;
     MTL::Size add_threads;
     NS::UInteger chi_group = 0;  // chi_step's group: a power of two, at most CHI_GROUP
 };
@@ -268,12 +292,14 @@ static std::mutex medium_mutex;
 static Interaction medium_interactions[INTERACTION_KERNELS][NONLOCAL_KINDS][POTENTIAL_KINDS];
 
 // What a fused pass' pipeline is specialised by: columns a column_pass' group, 0 for a line_pass,
-// whose potential and grid medium are those of the lengths it takes.
+// whose potential, grid medium, losses and count are those of the lengths it takes.
 struct AxisKey {
     uint32_t points;
     uint32_t columns;
     int potential;
     bool medium;
+    uint32_t lengths;
+    bool lossless;
     auto operator<=>(const AxisKey&) const = default;
 };
 
@@ -314,6 +340,7 @@ struct nlse_metal_step {
     MTL::Buffer* grid[NLSE_METAL_MAX_LINEAR] = {};
     MTL::Buffer* grid2[NLSE_METAL_MAX_LINEAR] = {};  // a coupled run's second component's
     MTL::Buffer* offsets[NLSE_METAL_MAX_LINEAR] = {};
+    MTL::Buffer* lines[NLSE_METAL_MAX_LINEAR] = {};  // the fused line passes' factors, filled each run (line_factors)
     MTL::Buffer* increment = nullptr;  // IFFT(M FFT(A)), a field's size, made at create
     MTL::Buffer* coupling = nullptr;  // batch x COUPLING_VALUES float32, made on first request
     MTL::Buffer* rk4[RK4_BUFFERS] = {};  // made on the first RK4 run (ensure_rk4)
@@ -335,10 +362,10 @@ struct nlse_metal_step {
     int32_t filled_linear = 0;     // the sub-steps of that run: the kernels filled
     uint64_t previous_serial = 0;  // the last convolving run's
     // Columns a group of a fused step's column pass, 0 where the context keeps VkFFT's step; and the
-    // run's two pipelines, set by ensure_fused.
+    // run's pipelines, a line pass' by its count of lengths, set by ensure_fused.
     uint32_t fused_columns = 0;
     MTL::ComputePipelineState* column_pass = nullptr;
-    MTL::ComputePipelineState* line_pass = nullptr;
+    MTL::ComputePipelineState* line_pass[MAX_APPLICATIONS + 1] = {};
     std::string error;
     Profile* profile = nullptr;  // set during nlse_metal_profile alone: each pass its own command buffer
     Interaction medium;  // the run's GRID_MEDIUM interaction, set by ensure_medium where it binds a medium
@@ -472,11 +499,17 @@ static MTL::ComputePipelineState* make_hankel_pipeline(MTL::Device* device, MTL:
     }
 }
 
+// Threads of a group of column_pass, or of line_pass (columns 0).
+static uint32_t axis_threads(uint32_t points, uint32_t columns) {
+    const uint32_t held = points * std::max(columns, 1u);
+    return held / (held > AXIS_MAX_POINTS ? AXIS_SPLIT_RADIX : AXIS_RADIX);
+}
+
 // column_pass or line_pass specialised by key: nullptr with error set where Metal makes none, or
 // one whose groups take fewer threads than the pass needs.
 static MTL::ComputePipelineState* make_axis_pipeline(const Shared* made, const AxisKey& key, std::string& error) {
     const char* name = key.columns > 0 ? "column_pass" : "line_pass";
-    const uint32_t threads = key.points / AXIS_RADIX * std::max(key.columns, 1u);
+    const uint32_t threads = axis_threads(key.points, key.columns);
     const bool nonlocal = false;
     NS::Error* ns_error = nullptr;
     MTL::FunctionConstantValues* values = MTL::FunctionConstantValues::alloc()->init();
@@ -485,6 +518,8 @@ static MTL::ComputePipelineState* make_axis_pipeline(const Shared* made, const A
     values->setConstantValue(&key.medium, MTL::DataTypeBool, GRID_MEDIUM_CONSTANT);
     values->setConstantValue(&key.points, MTL::DataTypeUInt, AXIS_POINTS_CONSTANT);
     values->setConstantValue(&key.columns, MTL::DataTypeUInt, AXIS_COLUMNS_CONSTANT);
+    values->setConstantValue(&key.lengths, MTL::DataTypeUInt, LINE_LENGTHS_CONSTANT);
+    values->setConstantValue(&key.lossless, MTL::DataTypeBool, LOSSLESS_CONSTANT);
     MTL::Function* function =
         made->library->newFunction(NS::String::string(name, NS::UTF8StringEncoding), values, &ns_error);
     values->release();
@@ -531,6 +566,7 @@ static void release_shared(Shared& made) {
     made.response->release();
     made.chi->release();
     made.outer->release();
+    made.line_factors->release();
     made.add->release();
     made.library->release();
     made.device->release();
@@ -574,12 +610,14 @@ static bool build_pipelines(Shared& made, MTL::Library* library, std::string& er
     made.response = made.intensity ? make_pipeline(made.device, library, "response_mul", -1, false, error) : nullptr;
     made.chi = made.response ? make_pipeline(made.device, library, "chi_step", -1, false, error) : nullptr;
     made.outer = made.chi ? make_pipeline(made.device, library, "propagator_outer", -1, false, error) : nullptr;
-    made.add = made.outer ? make_pipeline(made.device, library, "increment_add", -1, false, error) : nullptr;
+    made.line_factors = made.outer ? make_pipeline(made.device, library, "line_factors", -1, false, error) : nullptr;
+    made.add = made.line_factors ? make_pipeline(made.device, library, "increment_add", -1, false, error) : nullptr;
     if (made.add == nullptr) {
         return false;
     } else {
         made.prop_threads = threads_2d(made.prop);
         made.outer_threads = threads_2d(made.outer);
+        made.line_factors_threads = threads_1d(made.line_factors);
         made.add_threads = threads_1d(made.add);
         made.grid_threads = threads_1d(made.grid);
         made.intensity_threads = threads_2d(made.intensity);
@@ -592,6 +630,17 @@ static bool build_pipelines(Shared& made, MTL::Library* library, std::string& er
     }
 }
 
+// SHADER_MACROS as MTLCompileOptions.preprocessorMacros takes them (Metal.framework MTLLibrary.h).
+static NS::Dictionary* shader_macros() {
+    const NS::Object* values[std::size(SHADER_MACROS)];
+    const NS::Object* names[std::size(SHADER_MACROS)];
+    for (size_t i = 0; i < std::size(SHADER_MACROS); ++i) {
+        values[i] = NS::Number::number(SHADER_MACROS[i].value);
+        names[i] = NS::String::string(SHADER_MACROS[i].name, NS::UTF8StringEncoding);
+    }
+    return NS::Dictionary::dictionary(values, names, std::size(SHADER_MACROS));
+}
+
 static bool build_shared(Shared& made, std::string& error) {
     made.device = MTL::CreateSystemDefaultDevice();
     if (made.device == nullptr) {
@@ -601,9 +650,7 @@ static bool build_shared(Shared& made, std::string& error) {
         NS::Error* ns_error = nullptr;
         NS::String* source = NS::String::string(NLSE_METAL_KERNELS, NS::UTF8StringEncoding);
         MTL::CompileOptions* options = MTL::CompileOptions::alloc()->init();
-        // MTLCompileOptions.preprocessorMacros (Metal.framework MTLLibrary.h)
-        options->setPreprocessorMacros(NS::Dictionary::dictionary(
-            NS::Number::number(MAX_APPLICATIONS), NS::String::string(MAX_APPLICATIONS_MACRO, NS::UTF8StringEncoding)));
+        options->setPreprocessorMacros(shader_macros());
         made.library = made.device->newLibrary(source, options, &ns_error);
         options->release();
         if (made.library == nullptr) {
@@ -703,6 +750,10 @@ static bool axis_length(int n) {
     return n >= (int)AXIS_MIN_POINTS && n <= (int)AXIS_MAX_POINTS && std::has_single_bit((uint32_t)n);
 }
 
+extern "C" int nlse_metal_most_fused_columns(int ny, int nx, int nz) {
+    return nz == 1 && axis_length(ny) && axis_length(nx) ? std::min(nx, (int)AXIS_MAX_GROUP_POINTS / ny) : 0;
+}
+
 static bool build(nlse_metal_step* s, int coalesced_bytes) {
     s->shared = acquire_shared(s->error);
     if (s->shared == nullptr) {
@@ -757,14 +808,14 @@ static bool valid_request(int batch, int ny, int nx, int nz, int coalesced_bytes
     } else if (coalesced_bytes < 0) {
         error = "coalesced_bytes must be >= 0, got " + std::to_string(coalesced_bytes);
         return false;
-    } else if (fused_columns != 0 && !(nz == 1 && axis_length(ny) && axis_length(nx))) {
+    } else if (fused_columns != 0 && nlse_metal_most_fused_columns(ny, nx, nz) == 0) {
         error = "a fused step takes a plane of powers of two from " + std::to_string(AXIS_MIN_POINTS) + " to " +
                 std::to_string(AXIS_MAX_POINTS) + ", got " + std::to_string(ny) + " x " + std::to_string(nx) + " x " +
                 std::to_string(nz);
         return false;
     } else if (fused_columns != 0 && !(fused_columns > 0 && std::has_single_bit((uint32_t)fused_columns) &&
-                                       fused_columns <= nx && fused_columns <= (int)AXIS_MAX_POINTS / ny)) {
-        error = "fused_columns must be 0 or a power of two up to nx and " + std::to_string(AXIS_MAX_POINTS) +
+                                       fused_columns <= nlse_metal_most_fused_columns(ny, nx, nz))) {
+        error = "fused_columns must be 0 or a power of two up to nx and " + std::to_string(AXIS_MAX_GROUP_POINTS) +
                 " / ny, got " + std::to_string(fused_columns);
         return false;
     } else {
@@ -888,6 +939,7 @@ static void release(nlse_metal_step* s) {
         s->grid[j]->release();
         s->grid2[j]->release();
         s->offsets[j]->release();
+        s->lines[j]->release();
         s->kernel[j]->release();
     }
     s->queue->release();
@@ -1016,7 +1068,7 @@ extern "C" long long nlse_metal_context_bytes(const nlse_metal_step* s) {
         long long bytes = (long long)s->members->length() + (long long)s->increment->length();
         for (int j = 0; j < NLSE_METAL_MAX_LINEAR; ++j) {
             for (const MTL::Buffer* b :
-                 {s->rows[j], s->columns[j], s->offsets[j], s->grid[j], s->grid2[j], s->kernel[j]}) {
+                 {s->rows[j], s->columns[j], s->offsets[j], s->lines[j], s->grid[j], s->grid2[j], s->kernel[j]}) {
                 bytes += b ? (long long)b->length() : 0;
             }
         }
@@ -1506,7 +1558,7 @@ static std::string buffer_failure(MTL::CommandBuffer* cb, bool injected) {
                              : NO_METAL_ERROR);
 }
 
-// Commits the bound command buffer, waits and keeps its GPU time as kind (-1: none);
+// Commits the bound command buffer, waits and keeps its GPU time as kind;
 // binds a new one. A failed one raises BufferFailed, still bound: nlse_metal_profile
 // releases it. One a test marked reads as failed once it completed.
 static void record_pass(nlse_metal_step* s, int kind) {
@@ -1518,8 +1570,6 @@ static void record_pass(nlse_metal_step* s, int kind) {
     const MTL::CommandBufferStatus status = cb->status();
     if (status == MTL::CommandBufferStatusError || (injected && status == MTL::CommandBufferStatusCompleted)) {
         throw BufferFailed(buffer_failure(cb, injected));
-    } else if (kind < 0) {
-        // an empty encoder's buffer: run, not recorded
     } else if (f->count < f->capacity) {
         f->seconds[f->count] = cb->GPUEndTime() - cb->GPUStartTime();
         f->kinds[f->count] = kind;
@@ -1599,9 +1649,9 @@ static void encode_columns(const nlse_metal_step* s, MTL::ComputeCommandEncoder*
     enc->setBuffer(axis_table(s->ny), 0, AXIS_TWIDDLE_SLOT);
     enc->setBuffer(linear_buffer(s, p, NLSE_METAL_LINEAR_ROWS, j), 0, AXIS_FACTOR_SLOT);
     enc->setBytes(&params, sizeof params, AXIS_PARAMS_SLOT);
-    enc->setThreadgroupMemoryLength((NS::UInteger)s->ny * s->fused_columns * COMPLEX64_BYTES, 0);
+    enc->setThreadgroupMemoryLength(std::min(s->ny * s->fused_columns, AXIS_MAX_POINTS) * COMPLEX64_BYTES, 0);
     enc->dispatchThreadgroups(MTL::Size(s->nx / s->fused_columns, s->batch, 1),
-                              MTL::Size(s->ny / AXIS_RADIX * s->fused_columns, 1, 1));
+                              MTL::Size(axis_threads(s->ny, s->fused_columns), 1, 1));
 }
 
 // Sub-step j's line pass, every member's: A += IFFTx((C - 1) FFTx A), then the pending lengths,
@@ -1609,7 +1659,7 @@ static void encode_columns(const nlse_metal_step* s, MTL::ComputeCommandEncoder*
 static void encode_lines(const nlse_metal_step* s, MTL::ComputeCommandEncoder* enc, const nlse_metal_run_params& p,
                          const Pending& pending, int j) {
     const uint32_t size = member_points(s);
-    const AxisParams params{s->ny, s->nx, factor_planes(p), (float)s->ny};  // the offsets carry 1 / (ny nx)
+    const AxisParams params{s->ny, s->nx, factor_planes(p), 1.0f};
     const NlParams lengths{{pending.dz[0], pending.dz[1]},
                            pending.count,
                            size,
@@ -1617,7 +1667,7 @@ static void encode_lines(const nlse_metal_step* s, MTL::ComputeCommandEncoder* e
                            inner_points(s),
                            padded_row(s),
                            0u};
-    enc->setComputePipelineState(s->line_pass);
+    enc->setComputePipelineState(s->line_pass[pending.count]);
     if (lines_interact(s, p)) {
         bind_interaction(s, enc, p);
     } else {
@@ -1626,11 +1676,24 @@ static void encode_lines(const nlse_metal_step* s, MTL::ComputeCommandEncoder* e
     }
     enc->setBytes(&lengths, sizeof lengths, 2);
     enc->setBuffer(axis_table(s->nx), 0, AXIS_TWIDDLE_SLOT);
-    enc->setBuffer(linear_buffer(s, p, NLSE_METAL_LINEAR_COLUMNS, j), 0, AXIS_FACTOR_SLOT);
-    enc->setBuffer(linear_buffer(s, p, NLSE_METAL_LINEAR_OFFSETS, j), 0, AXIS_OFFSETS_SLOT);
+    enc->setBuffer(s->lines[j], 0, AXIS_FACTOR_SLOT);
     enc->setBytes(&params, sizeof params, AXIS_PARAMS_SLOT);
     enc->setThreadgroupMemoryLength((NS::UInteger)s->nx * COMPLEX64_BYTES, 0);
-    enc->dispatchThreadgroups(MTL::Size(s->ny, s->batch, 1), MTL::Size(s->nx / AXIS_RADIX, 1, 1));
+    enc->dispatchThreadgroups(MTL::Size(s->ny, s->batch, 1), MTL::Size(axis_threads(s->nx, 0), 1, 1));
+}
+
+// Every sub-step's line factors, ahead of p's steps.
+static void encode_line_factors(nlse_metal_step* s, MTL::ComputeCommandEncoder*& enc, const nlse_metal_run_params& p) {
+    const AxisParams params{s->ny, s->nx, factor_planes(p), (float)s->ny};  // the offsets carry 1 / (ny nx)
+    enc->setComputePipelineState(s->shared->line_factors);
+    enc->setBytes(&params, sizeof params, AXIS_PARAMS_SLOT);
+    for (int j = 0; j < p.n_linear; ++j) {
+        enc->setBuffer(s->lines[j], 0, 0);
+        enc->setBuffer(linear_buffer(s, p, NLSE_METAL_LINEAR_COLUMNS, j), 0, AXIS_FACTOR_SLOT);
+        enc->setBuffer(linear_buffer(s, p, NLSE_METAL_LINEAR_OFFSETS, j), 0, AXIS_OFFSETS_SLOT);
+        enc->dispatchThreads(MTL::Size((NS::UInteger)params.factors * s->nx, 1, 1), s->shared->line_factors_threads);
+    }
+    pass_end(s, enc, NLSE_METAL_PASS_REST);
 }
 
 // Linear sub-step j on the field, as the fused passes, the pending lengths in the second.
@@ -1710,15 +1773,6 @@ static void take_drive(const nlse_metal_run_params& p, int step, Pending& pendin
     std::memcpy(pending.rate, row, sizeof pending.rate);
 }
 
-// Closes a serial pass's last encoder; profiled, its buffer runs untimed: an empty
-// encoder opens no profiled buffer (its GPUStartTime reads 0).
-static void close_submit(nlse_metal_step* s, MTL::ComputeCommandEncoder* enc) {
-    close_pass(s, enc);
-    if (s->profile != nullptr) {
-        record_pass(s, -1);
-    }
-}
-
 // The length that follows sub-step j's after[j] in step i of p: the next before[], or close.
 static double next_length(const nlse_metal_run_params& p, int step, int j) {
     if (j + 1 < p.n_linear) {
@@ -1728,89 +1782,70 @@ static double next_length(const nlse_metal_run_params& p, int step, int j) {
     }
 }
 
-// One serial pass: a whole step whose line passes take every length after them
-// (lines_interact); pending, the run's opening ones, is emptied by the first.
-static int submit_fused(nlse_metal_step* s, const nlse_metal_run_params& p, Pending& pending, int step) {
-    Pool pool;
-    MTL::ComputeCommandEncoder* enc = open_pass(s);
-    if (enc == nullptr) {
-        return 1;
-    } else {
+// The lengths sub-step j's line pass takes in step i of p, where p's lines interact.
+static Pending line_lengths(const nlse_metal_run_params& p, int step, int j) {
+    Pending lengths;
+    lengths.add(p.after[j], false);
+    lengths.add(next_length(p, step, j), true);
+    return lengths;
+}
+
+// A whole step whose line passes take every length after them (lines_interact);
+// pending, the run's opening ones, is emptied by the first.
+static int encode_fused_step(nlse_metal_step* s, MTL::ComputeCommandEncoder*& enc, const nlse_metal_run_params& p,
+                             Pending& pending, int step) {
+    const int kind = pending_kind(pending);
+    const int status = encode_pending(s, enc, p, pending);
+    pass_end(s, enc, kind);
+    for (int j = 0; j < p.n_linear; ++j) {
+        encode_fused(s, enc, p, line_lengths(p, step, j), j);
+    }
+    return status;
+}
+
+// A whole step; pending is what is left for the next one.
+static int encode_step(nlse_metal_step* s, MTL::ComputeCommandEncoder*& enc, const nlse_metal_run_params& p,
+                       Pending& pending, int step) {
+    int status = 0;
+    for (int j = 0; j < p.n_linear; ++j) {
+        pending.add(p.before[j], true);
         const int kind = pending_kind(pending);
-        const int status = encode_pending(s, enc, p, pending);
+        status |= encode_pending(s, enc, p, pending);
         pass_end(s, enc, kind);
-        for (int j = 0; j < p.n_linear; ++j) {
-            Pending lengths;
-            lengths.add(p.after[j], false);
-            lengths.add(next_length(p, step, j), true);
-            encode_fused(s, enc, p, lengths, j);
+        if (fuses(s, p)) {  // on the field: no increment to add
+            encode_fused(s, enc, p, Pending(), j);
+        } else {
+            status |= encode_linear(s, enc, p, j);
+            pending.owed = true;
         }
-        close_submit(s, enc);
-        return status;
+        pending.add(p.after[j], false);
     }
+    if (p.drive == 1) {
+        take_drive(p, step, pending);
+    }
+    return status;
 }
 
-// One serial pass: a whole step (whole = true), or the pending lengths
-// alone. pending is what is left for the next pass.
-static int submit(nlse_metal_step* s, const nlse_metal_run_params& p, bool whole, Pending& pending, int step) {
-    Pool pool;
-    MTL::ComputeCommandEncoder* enc = open_pass(s);
+// One RK4 step, the state loaded from the field first where load: each stage smooths its
+// argument's intensity (non-local), takes its linear part of field into the increment, then
+// the stage kernel.
+static int encode_rk4_step(nlse_metal_step* s, MTL::ComputeCommandEncoder*& enc, const nlse_metal_run_params& p,
+                           bool load) {
     int status = 0;
-    if (enc == nullptr) {
-        return 1;
-    } else {
-        for (int j = 0; whole && j < p.n_linear; ++j) {
-            pending.add(p.before[j], true);
-            const int kind = pending_kind(pending);
-            status |= encode_pending(s, enc, p, pending);
-            pass_end(s, enc, kind);
-            if (fuses(s, p)) {  // on the field: no increment to add
-                encode_fused(s, enc, p, Pending(), j);
-            } else {
-                status |= encode_linear(s, enc, p, j);
-                pending.owed = true;
-            }
-            pending.add(p.after[j], false);
-        }
-        if (whole && p.drive == 1) {
-            take_drive(p, step, pending);
-        }
-        if (!whole) {
-            const int kind = pending_kind(pending);
-            status |= encode_pending(s, enc, p, pending);
-            pass_end(s, enc, kind);
-        }
-        close_submit(s, enc);
-        return status;
+    if (load) {
+        encode_rk4_load(s, enc);
+        pass_end(s, enc, NLSE_METAL_PASS_REST);
     }
-}
-
-// One RK4 step in one serial pass, the state loaded from the field first
-// where load: each stage smooths its argument's intensity (non-local), takes
-// its linear part of field into the increment, then the stage kernel.
-static int submit_rk4(nlse_metal_step* s, const nlse_metal_run_params& p, bool load) {
-    Pool pool;
-    MTL::ComputeCommandEncoder* enc = open_pass(s);
-    int status = 0;
-    if (enc == nullptr) {
-        return 1;
-    } else {
-        if (load) {
-            encode_rk4_load(s, enc);
-            pass_end(s, enc, NLSE_METAL_PASS_REST);
-        }
-        for (uint32_t stage = 1; stage <= RK4_STAGES; ++stage) {
-            if (p.nonlocal_response == 1) {
-                status |= encode_smoothing(s, enc, p, false);  // field is the stage's argument
-                pass_end(s, enc, NLSE_METAL_PASS_NONLINEAR);
-            }
-            status |= encode_linear(s, enc, p, 0);
-            encode_rk4_stage(s, enc, p, stage);
+    for (uint32_t stage = 1; stage <= RK4_STAGES; ++stage) {
+        if (p.nonlocal_response == 1) {
+            status |= encode_smoothing(s, enc, p, false);  // field is the stage's argument
             pass_end(s, enc, NLSE_METAL_PASS_NONLINEAR);
         }
-        close_submit(s, enc);
-        return status;
+        status |= encode_linear(s, enc, p, 0);
+        encode_rk4_stage(s, enc, p, stage);
+        pass_end(s, enc, NLSE_METAL_PASS_NONLINEAR);
     }
+    return status;
 }
 
 // Why a member's parameter cannot run, or "" where they are all finite.
@@ -2068,8 +2103,8 @@ static int ensure_convolution(nlse_metal_step* s, const nlse_metal_run_params& p
 // 0, or 1 with s->error set. Runs execute in the order they encode (one queue, one
 // fence), so the serials are the GPU's; a failed encode clears filled_serial.
 static int ready_convolution(nlse_metal_step* s, const nlse_metal_run_params& p) {
-    if (p.n_steps == 0 || fuses(s, p) || !convolves(s, p)) {
-        return 0;  // the fused or the separable step runs, or no linear sub-step does
+    if (!convolves(s, p)) {
+        return 0;  // the separable step runs
     } else {
         const bool fill = refills(s, p);
         s->previous_serial = p.serial;
@@ -2089,10 +2124,10 @@ static int ready_convolution(nlse_metal_step* s, const nlse_metal_run_params& p)
     }
 }
 
-static int run_rk4(nlse_metal_step* s, const nlse_metal_run_params& p) {
-    int status = p.n_steps > 0 ? ensure_rk4(s) : 0;
+static int encode_rk4(nlse_metal_step* s, MTL::ComputeCommandEncoder*& enc, const nlse_metal_run_params& p) {
+    int status = 0;
     for (int i = 0; i < p.n_steps && status == 0; ++i) {
-        status = submit_rk4(s, p, i == 0);
+        status = encode_rk4_step(s, enc, p, i == 0);
     }
     return status;
 }
@@ -2151,59 +2186,112 @@ static MTL::ComputePipelineState* axis_pipeline(nlse_metal_step* s, const AxisKe
     return pipe;
 }
 
-// Sets s->column_pass and s->line_pass to p's pipelines, and makes both axes' twiddles: 0, or 1
-// with s->error set.
+// Whether no member of p loses: every alpha 0, and none from a map.
+static bool lossless(const nlse_metal_step* s, const nlse_metal_run_params& p) {
+    const float* values = (const float*)s->members->contents();
+    bool none = p.maps[NLSE_METAL_MAP_ALPHA] == nullptr;
+    for (size_t m = 0; m < s->batch; ++m) {
+        none = none && values[m * MEMBER_VALUES] == 0.0f;
+    }
+    return none;
+}
+
+// Sets s->line_pass to the pipelines of sub-step j's line passes in p: 0, or 1 with s->error set.
+// Every step but the last, whose lengths end with p.close, takes the first's. axis_mutex held.
+static int ensure_line_passes(nlse_metal_step* s, const nlse_metal_run_params& p, int j) {
+    const bool interact = lines_interact(s, p);
+    AxisKey key{s->nx, 0, NLSE_METAL_POTENTIAL_NONE, false, 0, true};
+    if (interact) {
+        key = AxisKey{s->nx, 0, p.potential, medium_bound(p), 0, lossless(s, p)};
+    }
+    for (int step : {0, p.n_steps - 1}) {
+        key.lengths = interact ? line_lengths(p, step, j).count : 0;
+        s->line_pass[key.lengths] = axis_pipeline(s, key);
+        if (s->line_pass[key.lengths] == nullptr) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+// Sets s->column_pass and s->line_pass to p's pipelines, and makes the line factors' buffers and both
+// axes' twiddles: 0, or 1 with s->error set.
 static int ensure_fused(nlse_metal_step* s, const nlse_metal_run_params& p) {
     std::lock_guard<std::mutex> guard(axis_mutex);
-    const bool interact = lines_interact(s, p);
-    const AxisKey columns{s->ny, s->fused_columns, NLSE_METAL_POTENTIAL_NONE, false};
-    const AxisKey lines{s->nx, 0, interact ? p.potential : NLSE_METAL_POTENTIAL_NONE, interact && medium_bound(p)};
+    const size_t line_bytes = (size_t)PAIR * s->nx * COMPLEX64_BYTES;
     if (!ensure_twiddles(s, s->ny) || !ensure_twiddles(s, s->nx)) {
         s->error = "fused step: buffer allocation failed for the twiddles";
         return 1;
     } else {
-        s->column_pass = axis_pipeline(s, columns);
-        s->line_pass = s->column_pass ? axis_pipeline(s, lines) : nullptr;
-        return s->line_pass == nullptr ? 1 : 0;
+        s->column_pass = axis_pipeline(s, AxisKey{s->ny, s->fused_columns, NLSE_METAL_POTENTIAL_NONE, false, 0, true});
+        int status = s->column_pass == nullptr ? 1 : 0;
+        for (int j = 0; j < p.n_linear && status == 0; ++j) {
+            status = lazy(s, s->lines, j, line_bytes, "lines") == nullptr ? 1 : ensure_line_passes(s, p, j);
+        }
+        return status;
     }
 }
 
 // p's steps where its line passes interact: every length but the run's opening ones in a line pass.
-static int run_fused(nlse_metal_step* s, const nlse_metal_run_params& p) {
+static int encode_fused_steps(nlse_metal_step* s, MTL::ComputeCommandEncoder*& enc, const nlse_metal_run_params& p) {
     Pending pending;
     pending.add(p.open, true);
     pending.add(p.before[0], true);
     int status = 0;
     for (int i = 0; i < p.n_steps && status == 0; ++i) {
-        status = submit_fused(s, p, pending, i);
+        status = encode_fused_step(s, enc, p, pending, i);
     }
     return status;
 }
 
-static int run_program(nlse_metal_step* s, const nlse_metal_run_params& p) {
-    Pool pool;
+// p's steps where the lengths take a pass of their own, then the pending ones and the closing.
+static int encode_steps(nlse_metal_step* s, MTL::ComputeCommandEncoder*& enc, const nlse_metal_run_params& p) {
+    Pending pending;
+    pending.add(p.open, true);
+    int status = 0;
+    for (int i = 0; i < p.n_steps && status == 0; ++i) {
+        status = encode_step(s, enc, p, pending, i);
+    }
+    pending.add(p.close, false);
+    if (status == 0) {
+        const int kind = pending_kind(pending);
+        status = encode_pending(s, enc, p, pending);
+        pass_end(s, enc, kind);
+    }
+    return status;
+}
+
+// What p's steps read beyond their propagators, built on their first run: 0, or 1 with s->error set.
+static int ensure_program(nlse_metal_step* s, const nlse_metal_run_params& p) {
     if (p.nonlocal_response == 1 && ensure_smoothing(s) != 0) {
         return 1;
     } else if (medium_bound(p) && ensure_medium(s, p) != 0) {
         return 1;
+    } else if (p.n_steps == 0) {
+        return 0;
     } else if (p.method == NLSE_METAL_METHOD_RK4) {
-        return run_rk4(s, p);
-    } else if (p.n_steps > 0 && fuses(s, p) && ensure_fused(s, p) != 0) {
+        return ensure_rk4(s);
+    } else {
+        return fuses(s, p) ? ensure_fused(s, p) : ready_convolution(s, p);
+    }
+}
+
+// The run in one serial encoder: one a step, fenced, costs 10 us more a step at 1024x1024 (M3 Max).
+static int run_program(nlse_metal_step* s, const nlse_metal_run_params& p) {
+    Pool pool;
+    MTL::ComputeCommandEncoder* enc = ensure_program(s, p) == 0 ? open_pass(s) : nullptr;
+    if (enc == nullptr) {
         return 1;
-    } else if (p.n_steps > 0 && lines_interact(s, p)) {
-        return run_fused(s, p);
+    } else {
+        if (p.n_steps > 0 && fuses(s, p)) {
+            encode_line_factors(s, enc, p);
+        }
+        const int status = p.method == NLSE_METAL_METHOD_RK4           ? encode_rk4(s, enc, p)
+                           : p.n_steps > 0 && lines_interact(s, p) ? encode_fused_steps(s, enc, p)
+                                                                       : encode_steps(s, enc, p);
+        close_pass(s, enc);
+        return status;
     }
-    Pending pending;
-    pending.add(p.open, true);
-    int status = ready_convolution(s, p);
-    for (int i = 0; i < p.n_steps && status == 0; ++i) {
-        status = submit(s, p, true, pending, i);
-    }
-    pending.add(p.close, false);
-    if (status == 0 && (pending.count > 0 || pending.owed)) {
-        status = submit(s, p, false, pending, 0);  // whole is false: step is unread
-    }
-    return status;
 }
 
 extern "C" int nlse_metal_prepare(nlse_metal_step* s, const nlse_metal_run_params* p, long long field_bytes) {
@@ -2266,7 +2354,7 @@ static int profile_run(nlse_metal_step* s, const nlse_metal_run_params& p) {
         s->filled_serial = 0;
         return 1;
     } else {
-        record_pass(s, NLSE_METAL_PASS_REST);  // the last encoder, closed by submit
+        record_pass(s, NLSE_METAL_PASS_REST);  // the last encoder, closed by run_program
         return 0;
     }
 }
