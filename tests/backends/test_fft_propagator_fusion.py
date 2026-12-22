@@ -764,7 +764,7 @@ def test_a_run_frees_its_own_plans_when_a_callback_swaps_the_backend():
         for plan in plans:
             plan.increment  # the property makes the buffer, as a stopped run leaves it
         # No run survives its backend going; its own plans are still freed.
-        with pytest.raises((AttributeError, TypeError)):
+        with pytest.raises(AttributeError, match="'NoneType' object has no attribute"):
             simu.out_field(
                 start, STEPS * DELTA_Z, delta_z=DELTA_Z, verbose=False, callback=_to_cpu
             )
