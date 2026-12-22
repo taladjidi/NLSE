@@ -411,9 +411,9 @@ class CNLSE(NLSE):
             part (Callable): ``np.real`` or ``np.imag``, the part weighed.
 
         Returns:
-            Any: The grid, on the device where both potentials are real and
-                there, else on the host, or None where neither component has a
-                potential, or, for ``np.imag``, where neither is complex.
+            Any: The grid, on the device where both potentials are there, real and
+                of one shape, else on the host, or None where neither component has
+                a potential, or, for ``np.imag``, where neither is complex.
         """
         V1, V2 = self._V_scaled, self._V2_scaled
         if V1 is None and V2 is None:

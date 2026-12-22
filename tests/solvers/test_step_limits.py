@@ -210,14 +210,24 @@ def _noting_download(seen, download, array):
     "backend", [name for name in AVAILABLE_BACKENDS if name != "CPU"]
 )
 @pytest.mark.parametrize("cls", [NLSE, CNLSE], ids=lambda c: c.__name__)
-@pytest.mark.parametrize("batch", [(), (BATCH_SIZE,)], ids=["one", "batch"])
-def test_a_real_potential_stays_on_the_device(batch, cls, backend, monkeypatch):
+@pytest.mark.parametrize(
+    "batch, held",
+    [((), ()), ((BATCH_SIZE,), ()), ((BATCH_SIZE,), (BATCH_SIZE,))],
+    ids=["one", "shared V", "a V each"],
+)
+def test_a_real_potential_stays_on_the_device(batch, held, cls, backend, monkeypatch):
     """Split step, one or several fields or pairs: a real V's run downloads no real grid.
 
-    RK4 runs still download V once or twice a call.
+    RK4 runs, and a pair whose two potentials differ in shape, still download V.
     """
     V = np.linspace(0.0, WEAK_POTENTIAL, N * N, dtype=np.float64).reshape(N, N)
-    simu = make(cls, backend, n=N, V=V, L=LOSSY_LENGTH)
+    simu = make(
+        cls,
+        backend,
+        n=N,
+        V=np.broadcast_to(V, (*held, N, N)).copy(),
+        L=LOSSY_LENGTH,
+    )
     seen = []
     noting = functools.partial(_noting_download, seen, simu._backend.to_numpy)
     monkeypatch.setattr(simu._backend, "to_numpy", noting)
