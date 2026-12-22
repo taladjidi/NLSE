@@ -115,6 +115,12 @@ Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11
   `simu.V2` as CuPy arrays, as with one beam.
 - **`NonlocalChi` does a fifth to a third of the host work around a two-beam
   solve**: 125 to 21-36 ms a slab at 2048² (MLX, M3 Max).
+- **A vapour run on a grid finer than its medium takes less time on the Mac and the
+  CPU** (`NonlocalChi`): the planes it exchanges with alkalichi are transposed over
+  threads, to the same bits. At 2048², medium four times coarser, two beams go from
+  4.07 to 2.81 s and one from 1.50 to 1.05 on MLX, one from 2.53 to 2.15 on the CPU
+  (M3 Max, `complex64`; [the
+  log](docs/optimization-log.md#nonlocalchi-turns-its-host-planes-over-threads-2026-12-22)).
 - **`import NLSE` takes 0.20 s instead of 0.46** (M3 Max): pyplot loads at the
   first plot, most of SciPy at its first use. A script that relied on it to
   import `matplotlib.pyplot` or `matplotlib.style` has to import them itself.

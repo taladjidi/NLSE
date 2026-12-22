@@ -2394,6 +2394,38 @@ moves by up to 5.7 % of its local value in `complex128`. The readout interpolate
 one axis, then the other, with only the stencil points inside the cell wall, so near the
 wall the order of the axes shows. The turn stays.
 
+### NonlocalChi turns its host planes over threads (2026-12-22)
+
+**Problem.** On a grid that is turned for alkalichi, each slab transposed two planes a
+beam in one numpy call each, chi on the way out and the intensity on the way in (inside
+alkalichi, which copies a strided view). Such a call reads a column a row, a cache miss
+a point: at 2048² chi took 116 ms a slab for two beams, a quarter of the run.
+
+**Change.** The host turns a plane in blocks of 256 points, a row of blocks a thread, to
+the same bits; the intensity reaches alkalichi contiguous. A plane on the device is
+turned there, as before. One 2048² plane, median of 15 (range):
+
+| | `complex64` | `complex128` into `complex64` |
+|---|---|---|
+| one numpy call | 13.7 ms (11.6 to 18.7) | 22.2 (16.3 to 55.8) |
+| blocks of 256, one thread | 7.52 (6.39 to 7.91) | 9.55 (8.95 to 11.45) |
+| 4 threads | 2.73 (2.35 to 3.57) | 3.71 (3.05 to 4.37) |
+| 8 threads | 2.05 (1.75 to 2.41) | 2.83 (2.44 to 3.52) |
+| no turn, one thread | 0.72 (0.64 to 0.83) | 2.54 (2.48 to 2.58) |
+
+**Numbers**, whole runs, `complex64`, medium four times coarser, median of three
+processes a side (range), old and new interleaved:
+
+| | before | after | |
+|---|---|---|---|
+| two beams, 2048², MLX, Metal solve | 4.07 s (4.07 to 4.16) | 2.81 (2.80 to 2.81) | 1.45x |
+| two beams, 1024², MLX, Metal solve | 0.812 (0.809 to 0.814) | 0.723 (0.722 to 0.724) | 1.12x |
+| one beam, 2048², MLX, Metal solve | 1.50 (1.43 to 1.53) | 1.05 (1.05 to 1.06) | 1.43x |
+| one beam, 2048², CPU, native solve | 2.53 (2.43 to 2.59) | 2.15 (2.04 to 2.16) | 1.18x |
+
+For two beams at 2048², setting chi goes from 1042 to 176 ms over 9 slabs and the solve,
+with alkalichi's copies, from 2356 to 1988. M3 Max.
+
 ### A grid medium: what it costs, and what a scalar run pays for it (2026-12-09)
 
 `alpha`, `n2`, `Isat` and their coupled twins may be arrays of the grid's shape. Each
