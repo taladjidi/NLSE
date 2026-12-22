@@ -30,8 +30,6 @@
   nodes, one row: 0.120 to 0.070 ms a Lie step, M3 Max). libnlse_metal ABI 22.
 - **CUPY and OpenCL choose their steps with one tuner**: CUPY now races the
   fused-axis passes against cuFFT's step on grids and coupled pairs too.
-  `cuda_tuning.json` and `cl_tuning.json` move to version 6, so each grid is
-  measured again once.
 - **A new step size costs a fraction of what it did.** The propagator is
   multiplied out on the device from one factor per axis, not exponentiated
   over the whole grid on the host: at 2048², `complex64`, 56.7 to 0.32 ms on
@@ -76,6 +74,18 @@
   bytes a point instead of 624 and no copy a slope, where each parameter has one
   value a field (`libnlse_cpu` ABI 22). @@C2@@ (`docs/optimization-log.md`,
   "RK4 in the mixed domain on the CPU"). Such a run holds four more fields.
+- **A run on a grid takes one pass an axis on CUPY and OpenCL**, n + 1 for n
+  steps, where that is faster: 0.265 to 0.169, 1.17 to 0.74 and 6.17 to 3.55 ms
+  a step at 1024², 2048² and 4096² (CUPY, RTX 3050, `complex64`), 0.249 to 0.164,
+  1.07 to 0.71 and 5.70 to 3.83 on OpenCL. Non-local and RK4 runs step so too.
+  Passes without a potential are built without the test for one. Both tuning
+  files move to version 7: each grid is measured again once
+  (`docs/optimization-log.md`, "A pass an axis, and no potential to test for").
+- **OpenCL steps a batch in one launch a kernel, not one a member**, where its
+  members share the parameters and the grids.
+- **The propagator's grid is built only when something reads it**: three step
+  sizes at 4096², `complex64`, on MLX hold 0.4 MiB instead of 512.
+  `simu.propagator` reads as before.
 - **A 1D run takes many steps in one launch on CUPY and OpenCL**, up to 64
   linear sub-steps (`NLSE_1d`, `CNLSE_1d` and batches of them, complex64, 256
   to 4096 points): the lines stay in the GPU's local memory between steps. A
@@ -107,6 +117,9 @@
 
 - **`nl_length` set by a callback applies from the next step on every backend**:
   MLX and the fused passes of CUPY and OpenCL kept the run's first one.
+- **A propagator or an `omega` assigned in a callback is stepped with from the
+  next step on**: every backend kept the run's first propagator until a callback
+  returned a new step, MLX and OpenCL its first `omega`.
 - **The step limit counts the Rabi coupling.** With `omega` three times the
   grid's fastest dispersion rate `CNLSE` was unstable at its own default step.
   `DDGPE` counts it too: its default step goes from 0.176 to 0.070 ps at a

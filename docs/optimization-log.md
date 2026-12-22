@@ -1573,6 +1573,13 @@ MLX 5.36 → 1.65 at 1024² and 16.52 → 3.34 at 2048², CL 8.67 → 3.43 and 2
 for bit as in 6.0.1: 1.5e-7 of the peak at most. A complex64 field of subnormal
 values (1e-40) is flushed to zero on the GPUs.
 
+### The step in force builds its grid when read (2026-12-22)
+
+Each new step built a grid and its 1/N twin that the fused passes never read.
+It now holds the factors, and builds the grid at the first read. Propagators
+held after three step sizes at 4096², complex64 (M3 Max): MLX 512 to 0.4 MiB,
+OpenCL 640 to 384 MiB, whose last, shorter step still reads its grid.
+
 ### The split step's limit in closed form (2026-12-22)
 
 **Problem.** The limit of 1 rad of linear phase at the grid's corner set the step
@@ -6111,6 +6118,15 @@ python benchmarks/metal_passes.py --json --steps 60 --coalesced 16 --batches 1 \
   --sizes 1024 1152 1280 1408 1536 1664 1792 1920 2048   # the sweep, 3 rounds
 ```
 
+### MLX: two solved half steps are not compiled together (2026-12-22)
+
+A coupled Strang step whose loss varies over the grid holds two of the solved
+lossy steps. `mx.compile` fused them into one graph and raised `IndexError:
+unordered_map::at: key not found` at the first run (MLX 0.32.0,
+[mlx#3165](https://github.com/ml-explore/mlx/issues/3165)). The half step is
+compiled alone there and the step around it is not; every other step keeps its
+one graph.
+
 ### MLX: the coupled graph step in one top-level body (2026-12-09)
 
 `_make_split_step_coupled` (`NLSE/kernels/mlx_kernels.py`) lost its nested closures: one
@@ -6957,6 +6973,49 @@ library / passes:
 Both trees chose the same step in every row, and the same shapes on CUPY. On
 OpenCL shapes differ between rounds of one tree as between trees, by 0.2% on a
 2048² pair (RTX 3050).
+
+### A pass an axis, and no potential to test for (2026-12-22)
+
+**A run of n steps on a grid takes n + 1 passes of one axis each — deployed.**
+The linear steps along y and along x commute, so a pass closes one step and
+opens the next along the same axis: 16 bytes a point a step, against 40 for the
+two passes of a step ([Backends](backends.md#fused-axis-passes)). A non-local step takes
+three passes and an RK4 step four, on the same grounds. The tuner races them
+against the two passes and the library's step.
+
+First timings fell short of the prototype, 0.184 against 0.173 ms at 1024² and
+0.973 against 0.735 at 2048². The cause was the test, at run time, for a
+potential the run did not have. `HAS_V_`, set when a pass is built, takes it
+out. One pass alone, lossy saturable, no potential, ms, median of 5 (RTX 3050,
+CuPy 14.2.0):
+
+| pass | with the test | without | and divisions at 2 ulp |
+|---|---|---|---|
+| lines of 1024 | 0.301 | 0.123 | 0.114 |
+| columns of 1024 | 0.323 | 0.197 | 0.199 |
+| lines of 2048 | 1.295 | 0.483 | 0.441 |
+| columns of 2048 | 1.377 | 0.950 | 0.912 |
+| lines of 4096 | 4.893 | 2.207 | 1.921 |
+| columns of 4096 | 6.256 | 4.720 | 4.613 |
+
+The field is the same bit for bit without the test, 1e-7 off with the faster
+divisions, which were not taken. The step then, complex64 Lie, lossy saturable,
+medians, two passes / a pass an axis, ms a step on the RTX 3050; in one-step runs,
+as beside a callback, each step pays both of its passes:
+
+| | 1024² | 2048² | 4096² |
+|---|---|---|---|
+| CUPY | 0.265 / 0.169 | 1.172 / 0.737 | 6.171 / 3.546 |
+| CUPY, one-step runs | 0.348 / 0.270 | 1.501 / 1.211 | 7.454 / 5.992 |
+| CUPY, a potential | 0.277 / 0.208 | 1.160 / 0.924 | 6.028 / 4.230 |
+| CUPY, a potential, one-step runs | 0.360 / 0.326 | 1.485 / 1.278 | 7.299 / 6.541 |
+| OpenCL | 0.249 / 0.164 | 1.068 / 0.708 | 5.695 / 3.826 |
+| OpenCL, one-step runs | 0.333 / 0.253 | 1.393 / 1.148 | 6.921 / 5.382 |
+
+Error after 1000 steps at 1024² against complex128, library / two passes / a
+pass an axis: CUPY 2.34e-6 / 2.10e-6 / 2.42e-6 under Lie, 2.37e-6 / 2.17e-6 /
+2.54e-6 under Strang; OpenCL 5.83e-6 / 5.36e-6 / 6.08e-6 and 5.71e-6 / 5.82e-6 /
+5.69e-6.
 
 ### Many steps of a line in one launch (2026-12-22)
 
