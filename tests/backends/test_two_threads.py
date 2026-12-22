@@ -13,6 +13,7 @@ from NLSE.backends import get_backend, list_available_backends
 SIDE = 64  # grid points a side of the in-process runs
 STEP = 1e-4  # m, their step
 STEPS = 3  # their number of steps
+ROUND_OFF = 1e-7  # of the peak, complex64: MLX convolves only on a repeated propagator
 
 # Run in a child Python: a race here is a segfault, which would take pytest down.
 TWO_THREADS = """
@@ -203,4 +204,4 @@ def test_a_callback_may_run_a_solver(name):
     """A run from a callback, in the same thread, leaves the outer run's field."""
     expected = small_run(name, do_nothing)
     got = small_run(name, run_another, (name,))
-    assert np.array_equal(got, expected)
+    np.testing.assert_allclose(got, expected, 0, ROUND_OFF * np.abs(expected).max())
