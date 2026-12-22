@@ -280,7 +280,7 @@ def line_solver(case):
         elif "strong loss" in case:
             simu.alpha = STRONG_ALPHA
             # The solver's own cap keeps the loss under the kernels' limit.
-            simu._capped_delta_z = lambda delta_z, *bounds, **options: delta_z
+            simu._split_step_max_dz = lambda *field, **direction: np.inf
         elif "unsaturated" in case:
             simu.I_sat = simu.I_sat2 = np.inf
         if "batch" in case:
