@@ -7086,6 +7086,20 @@ Both trees chose the same step in every row, and the same shapes on CUPY. On
 OpenCL shapes differ between rounds of one tree as between trees, by 0.2% on a
 2048² pair (RTX 3050).
 
+### Coupled pairs in the fused-axis passes (2026-12-22)
+
+**One group takes a line of both components — deployed**, since the medium and the
+Rabi rotation mix them at each point. Steady times: the pairs of the table above.
+Whole `DDGPE` runs on CUPY before the merge onto the shared source, 1024²,
+`complex64`, RTX 3050, medians of 5, ms a step, cuFFT / passes: driven Lie 1.331 /
+0.476, driven Strang 1.489 / 0.554, Lie beside a callback that does nothing 1.035 /
+0.652.
+
+**One component after the other — rejected.** Best shape of each, ms a pass, median
+of 5 (RTX 3050), together / in turn: 0.274 / 0.308 at 1024² and 1.548 / 1.713 at
+2048² with one medium step, 0.334 / 0.363 and 1.859 / 2.028 with two and the Rabi
+rotation between them.
+
 ### A pass an axis, and no potential to test for (2026-12-22)
 
 **A run of n steps on a grid takes n + 1 passes of one axis each — deployed.**
@@ -7128,6 +7142,17 @@ Error after 1000 steps at 1024² against complex128, library / two passes / a
 pass an axis: CUPY 2.34e-6 / 2.10e-6 / 2.42e-6 under Lie, 2.37e-6 / 2.17e-6 /
 2.54e-6 under Strang; OpenCL 5.83e-6 / 5.36e-6 / 6.08e-6 and 5.71e-6 / 5.82e-6 /
 5.69e-6.
+
+**Non-local and RK4 steps**, the prototype's times, CUPY 14.2.0, RTX 3050, lossy
+saturable, `complex64`, medians of 7, ms a step, cuFFT / a pass an axis:
+
+| | 1024² | 2048² | 4096² |
+|---|---|---|---|
+| non-local, Lie | 1.219 / 0.351 | 4.882 / 1.635 | 24.23 / 9.12 |
+| RK4 | 2.449 / 1.519 | 9.916 / 7.115 | 49.10 / 31.78 |
+
+*Rejected:* the non-local step with one rounding a pass (0.379, 1.761 and 9.87 ms),
+and three other cuts of the RK4 step (1.55 to 1.79, 7.4 to 8.1, 33 to 39 ms).
 
 **A loss and a saturation the medium lacks are compiled out too — deployed.**
 `HAS_LOSS_` and `HAS_SAT_` work as `HAS_V_` does (`medium_terms` in

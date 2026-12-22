@@ -95,6 +95,11 @@ Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11
   medium lacks: a lossless step with no saturation takes 11 to 12 % less
   (OpenCL, M3 Max) (`docs/optimization-log.md`, "A pass an axis, and no
   potential to test for").
+- **`CNLSE` and `DDGPE` step in the fused-axis passes on CUPY and OpenCL**, Rabi
+  coupling and drive included, where those are faster. A step of a grid pair takes
+  1.8, 1.6 and 1.2 times less than with cuFFT at 1024², 2048² and 4096², 2.5, 2.7
+  and 2.3 times less than with VkFFT (RTX 3050, `complex64`), and 1.7 and 2.2 times
+  less at 1024² and 2048² on an M3 Max, which keeps VkFFT at 4096².
 - **OpenCL steps a batch in one launch a kernel, not one a member**, where its
   members share the parameters and the grids.
 - **The propagator's grid is built only when something reads it**: three step
