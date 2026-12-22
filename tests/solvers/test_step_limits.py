@@ -23,6 +23,8 @@ from NLSE.solvers.step_size import (
 N = 16
 # Components of a coupled field.
 PAIR = 2
+# Fields, or pairs, of a batched run.
+BATCH_SIZE = 3
 # 1/m, intensity loss: the loss ceiling, 2.5% of the intensity per step at most,
 # is a step of 1e-5 m, far under every other limit at n2 = 0.
 ALPHA = 2.5e3
@@ -208,10 +210,11 @@ def _noting_download(seen, download, array):
     "backend", [name for name in AVAILABLE_BACKENDS if name != "CPU"]
 )
 @pytest.mark.parametrize("cls", [NLSE, CNLSE], ids=lambda c: c.__name__)
-def test_a_real_potential_stays_on_the_device(cls, backend, monkeypatch):
-    """One field or one pair, split step: a real V's run downloads no real grid.
+@pytest.mark.parametrize("batch", [(), (BATCH_SIZE,)], ids=["one", "batch"])
+def test_a_real_potential_stays_on_the_device(batch, cls, backend, monkeypatch):
+    """Split step, one or several fields or pairs: a real V's run downloads no real grid.
 
-    Batched and RK4 runs still download V once or twice a call.
+    RK4 runs still download V once or twice a call.
     """
     V = np.linspace(0.0, WEAK_POTENTIAL, N * N, dtype=np.float64).reshape(N, N)
     simu = make(cls, backend, n=N, V=V, L=LOSSY_LENGTH)
@@ -219,7 +222,8 @@ def test_a_real_potential_stays_on_the_device(cls, backend, monkeypatch):
     noting = functools.partial(_noting_download, seen, simu._backend.to_numpy)
     monkeypatch.setattr(simu._backend, "to_numpy", noting)
     shape = (N, N) if cls is NLSE else (PAIR, N, N)
-    simu.out_field(np.ones(shape, dtype=np.complex64), LOSSY_LENGTH, delta_z=None)
+    field = np.ones((*batch, *shape), dtype=np.complex64)
+    simu.out_field(field, LOSSY_LENGTH, delta_z=None)
 
     real = [
         shape

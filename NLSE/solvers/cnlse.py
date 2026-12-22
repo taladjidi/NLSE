@@ -420,8 +420,12 @@ class CNLSE(NLSE):
             return None
         if part is np.imag and not any(np.iscomplexobj(V) for V in (V1, V2)):
             return None
-        if self._backend.is_device_backend and all(
-            np.shape(V) == self._grid_shape and not np.iscomplexobj(V) for V in (V1, V2)
+        rank = len(self._last_axes)
+        if (
+            self._backend.is_device_backend
+            and np.shape(V1) == np.shape(V2)
+            and np.shape(V1)[-rank:] == self._grid_shape
+            and not any(np.iscomplexobj(V) for V in (V1, V2))
         ):
             return self._stacked_on_device(ndim, real_dtype, (V1, V2))
         V1, V2 = self._as_host_array(V1), self._as_host_array(V2)
@@ -438,16 +442,17 @@ class CNLSE(NLSE):
         Args:
             ndim (int): Axes of the field, which the grid is given.
             real_dtype (Any): Float width of the grid.
-            pair (tuple): The two scaled potentials, real, on the device, of the
-                grid's shape.
+            pair (tuple): The two scaled potentials, real, on the device, of one
+                shape, ``(*batch, *grid)``.
 
         Returns:
             Any: The grid, on the device.
         """
         rank = len(self._last_axes)
-        lead = (1,) * (ndim - rank - 1)
+        held = np.shape(pair[0])[:-rank]
+        lead = (1,) * (ndim - rank - 1 - len(held))
         grid = self._backend.allocate_real_field(
-            (*lead, COMPONENTS, *self._grid_shape), real_dtype
+            (*lead, *held, COMPONENTS, *self._grid_shape), real_dtype
         )
         for component, V in enumerate(pair):
             magnitude = self._backend.cast(abs(V), real_dtype)

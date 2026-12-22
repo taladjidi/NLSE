@@ -450,6 +450,38 @@ def test_each_component_loses_at_its_own_potential(backend_name):
     np.testing.assert_allclose(got, want, rtol=RATES_RTOL)
 
 
+# Batch axes of the pairs' field, and each simulation's share of the potential.
+BATCH = (len(MEMBER_AMPLITUDES),)
+PAIR_BATCHES = {
+    "one pair": ((), np.ones(())),
+    "shared": (BATCH, np.ones(())),
+    "per pair": (BATCH, np.array(MEMBER_AMPLITUDES)),
+}
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+@pytest.mark.parametrize("held", [0, 1])
+@pytest.mark.parametrize("batch", PAIR_BATCHES)
+def test_each_component_turns_at_its_own_potential(backend_name, held, batch):
+    """Components on opposite halves: the rate is ``k_i V_i / 2`` of the one with a V."""
+    lead, shares = PAIR_BATCHES[batch]
+    left = np.zeros((N, N))
+    left[:, : N // 2] = 1
+    halves = np.stack([left, 1 - left])
+    V = np.multiply.outer(shares, SIGNED_V * halves[held])
+    potentials = [np.zeros_like(V), np.zeros_like(V)]
+    potentials[held] = V
+    solver = make(CNLSE, backend_name, n=N, window=WINDOW, L=L, alpha=0.0, V=None)
+    solver.alpha2 = 0.0
+    solver.k2 = 2 * solver.k
+    solver.set_medium(*potentials)
+    field = np.broadcast_to(halves, (*lead, *halves.shape)).astype(np.complex64)
+    solver, field = ready(solver, field)
+    want = (solver.k, solver.k2)[held] / 2 * SIGNED_V * np.mean(shares)
+    got = solver._real_space_rates(field)["potential"]
+    np.testing.assert_allclose(got, want, rtol=RATES_RTOL)
+
+
 @pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
 def test_rk4_steps_the_same_whichever_component_absorbs(backend_name):
     """With the same scaled absorption in either component, the RK4 step is one."""

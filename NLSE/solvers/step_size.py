@@ -414,8 +414,8 @@ class StepSize:
     ) -> Any:
         """Stretch a quantity to the field's shape, where the field is.
 
-        The grid may come from the host or, already of the field's shape, from
-        the device.
+        The grid may come from the host or, spanning the field's grid, from the
+        device.
 
         Args:
             build (Callable): Returns the quantity, on the host or the device,
@@ -432,8 +432,13 @@ class StepSize:
         on_device = self._backend.is_device_backend and not isinstance(
             values, np.ndarray
         )
-        if on_device and np.shape(values) == tuple(shape):
-            return self._backend.cast(values, real_dtype)
+        rank = len(self._last_axes)
+        if on_device and np.shape(values)[-rank:] == tuple(shape)[-rank:]:
+            grid = self._backend.cast(values, real_dtype)
+            if np.shape(grid) == tuple(shape):
+                return grid
+            laid_out = self._component_layout(grid, shape)
+            return self._backend.broadcast_field(laid_out, tuple(shape)[:-rank], rank)
         values = np.asarray(self._as_host_array(values))
         laid_out = self._component_layout(values.astype(real_dtype), shape)
         grid = np.ascontiguousarray(np.broadcast_to(laid_out, shape))
@@ -451,7 +456,7 @@ class StepSize:
         batch axes, or a run without components, is returned as it is.
 
         Args:
-            values (Any): The quantity, on the host.
+            values (Any): The quantity, on the host or the device.
             shape (tuple): Shape of the field it will multiply.
 
         Returns:
@@ -462,7 +467,7 @@ class StepSize:
         if axes == 0 or np.ndim(values) != len(shape) - axes:
             return values
         lead, grid = np.shape(values)[:-rank], np.shape(values)[-rank:]
-        return np.reshape(values, (*lead, *(1,) * axes, *grid))
+        return values.reshape((*lead, *(1,) * axes, *grid))
 
     def _forget_potential_grids(self) -> None:
         """Drop what is kept of a medium that another medium would reuse."""
