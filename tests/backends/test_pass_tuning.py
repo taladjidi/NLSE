@@ -29,6 +29,7 @@ from NLSE.backends.steady_step import (
     StepKind,
     VolumePasses,
 )
+from NLSE.kernels import fused_axis as fa
 from NLSE.kernels.fused_axis import PassShape, Stepped
 
 N = 256  # the shortest of LENGTHS
@@ -296,6 +297,19 @@ def test_the_passes_of_a_volume_raced_run_a_field_of_zeros(batch, device):
     assert body.steps == 2
 
 
+@pytest.mark.parametrize(
+    "kind", [BATCH_OF_LINES, StepKind((2, N), 1, stepped=Stepped.PAIR)], ids=str
+)
+def test_a_line_s_launch_takes_a_run_s_steps(kind, device):
+    """As many as ``LineRun`` gives a launch, on a field of zeros left so."""
+    steady = SteadyStep(device, kind)
+    line = device.built(PassShape(N, 8, kind.stepped.lines, pad_shift=0))
+    body = FusedPasses(steady).body(line)
+    assert body.steps == fa.STEPS_A_LAUNCH
+    body.launch()
+    assert not np.any(device.backend.to_numpy(steady.field))
+
+
 def launch_small_groups(passes, name, *call, launch):
     """Stand for a driver that takes no group of over SMALL_GROUP threads."""
     if passes._shapes[name].threads > SMALL_GROUP:
@@ -401,6 +415,8 @@ class StandInPasses:
 
 class StandInStep:
     """A ``SteadyStep`` whose library's step costs 1 s."""
+
+    line_steps = 1
 
     def __init__(self, device, kind, *, shares, plans):
         self.kind, self.shares, self._plans = kind, shares, plans
@@ -571,6 +587,15 @@ def test_a_short_step_is_timed_over_more_calls():
     assert each == pytest.approx(CALL_SECONDS)
     more = pytest.approx(SECONDS / CALL_SECONDS, abs=1)
     assert device.calls == [pass_tuning.TUNE_STEPS, more]
+
+
+def test_a_launch_of_many_steps_is_timed_as_a_step():
+    """One launch holds more than ``TUNE_STEPS``: the time is a step's, not its."""
+    device = StandInDevice(cost=float)
+    body = Body(fa.STEPS_A_LAUNCH * CALL_SECONDS, fa.STEPS_A_LAUNCH)
+    each = pass_tuning._timed(body, device, pass_tuning.TUNE_SECONDS)
+    assert each == pytest.approx(CALL_SECONDS)
+    assert device.calls == [1]
 
 
 @pytest.mark.parametrize(

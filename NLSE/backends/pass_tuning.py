@@ -47,11 +47,14 @@ SLOTS = (16, 8, 4, 2)
 # Bumped whenever a cached entry stops meaning what it meant. Both files take it:
 # "7" times passes compiled without the potential they lack, up to 2.7 times faster.
 CACHE_VERSION = "7"
-# Launches before and while timing a candidate, and rounds over all of them,
-# every other one in reverse order so a drifting load favours none.
+# Launches before timing a candidate, steps while timing it, and rounds over all
+# of them, every other one in reverse order so a drifting load favours none.
 WARMUP_STEPS = 2
 TUNE_STEPS = 20
 TUNE_ROUNDS = 2
+# Seconds a timing of the race between shapes lasts at least: a line's step is a few us,
+# and the launch and wait around it tens (M3 Max, OpenCL).
+TUNE_SECONDS = 5e-3
 # The last race, against the library's step: seconds a timing lasts at least, as
 # a GPU just woken runs a line's step in 45 us and a busy one in 27 (M3 Max), and
 # the share of the library's time to stay under, past the rounds' noise.
@@ -313,7 +316,7 @@ def _candidate(
         passes = AXIS_PASSES[kind.scheme](steady)
     shapes = []
     for name, n, tiles in _passes_of(kind, device):
-        shape = _fastest(n, tiles, device, getattr(passes, name))
+        shape = _fastest(n, tiles, device, getattr(passes, name), steady.line_steps)
         if shape is None:
             return {}
         shapes.append(shape)
@@ -353,6 +356,7 @@ def _fastest(
     tiles: tuple,
     device: "FusedAxisDevice",
     step_of: Callable[[Any], Callable],
+    steps: int = 1,
 ) -> PassShape | None:
     """Return the fastest shape of a pass of length n, None where none runs.
 
@@ -365,6 +369,7 @@ def _fastest(
         device (FusedAxisDevice): Whose passes are timed.
         step_of (Callable): Returns the launch to time, of a shape's passes: a
             family's own, as another's fastest shape is not its.
+        steps (int): Whole steps the launch takes.
 
     Raises:
         Exception: One of ``device.errors``, the last refusal, where every
@@ -373,7 +378,8 @@ def _fastest(
     widest, refused = {}, []
     for slots, layout in itertools.product(SLOTS, device.layouts):
         shapes = [PassShape(n, slots, tile, *layout) for tile in tiles]
-        widest.update(itertools.islice(_running(shapes, device, step_of, refused), 1))
+        running = _running(shapes, device, step_of, refused, steps)
+        widest.update(itertools.islice(running, 1))
     if not widest:
         if refused:
             raise refused[-1]  # a failure is not a win for the library
@@ -381,7 +387,7 @@ def _fastest(
             return None
     best = _race(widest, device)
     tiled = [best._replace(tile=tile) for tile in tiles]
-    running = dict(_running(tiled, device, step_of, refused))
+    running = dict(_running(tiled, device, step_of, refused, steps))
     return _race(running, device) if running else best
 
 
@@ -390,6 +396,7 @@ def _running(
     device: "FusedAxisDevice",
     step_of: Callable[[Any], Callable],
     refused: list,
+    steps: int,
 ) -> Iterator[tuple[PassShape, Body]]:
     """Yield the shapes the device runs, each with its launch, run once.
 
@@ -403,18 +410,18 @@ def _running(
             except device.errors as e:
                 refused.append(e)
                 continue  # refused by this device: not a candidate
-            yield shape, Body(step)
+            yield shape, Body(step, steps)
 
 
 def _race(steps: dict, device: "FusedAxisDevice") -> Any:
     """Return the key of the fastest step."""
     if len(steps) == 1:
         return next(iter(steps))
-    best = _best_times(steps, device)
+    best = _best_times(steps, device, TUNE_SECONDS)
     return min(best, key=best.__getitem__)
 
 
-def _best_times(steps: dict, device: "FusedAxisDevice", seconds: float = 0.0) -> dict:
+def _best_times(steps: dict, device: "FusedAxisDevice", seconds: float) -> dict:
     """Return the seconds a step takes in its best round.
 
     Args:
@@ -430,14 +437,15 @@ def _best_times(steps: dict, device: "FusedAxisDevice", seconds: float = 0.0) ->
 def _timed(body: Body, device: "FusedAxisDevice", seconds: float) -> float:
     """Return the seconds a step takes.
 
-    ``TUNE_STEPS`` calls, then, where they were shorter than ``seconds``, enough
-    more to last that long: those are timed instead.
+    The launches of ``TUNE_STEPS`` steps, at least one, then, where they were shorter
+    than ``seconds``, enough more to last that long: those are timed instead.
     """
     timed = functools.partial(
         device.seconds_of, body.launch, warmup=WARMUP_STEPS, looped=body.looped
     )
-    each = timed(TUNE_STEPS) / TUNE_STEPS
+    first = max(1, TUNE_STEPS // body.steps)
+    each = timed(first) / first
     calls = math.ceil(seconds / each)
-    if calls > TUNE_STEPS:
+    if calls > first:
         each = timed(calls) / calls
     return each / body.steps

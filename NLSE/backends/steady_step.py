@@ -118,6 +118,14 @@ class SteadyStep:
             rows = device.upload(np.array([TUNE_PAIR] * pairs, np.float32))
             self.medium = fa.PairMedium(flat, flat, rows)
 
+    @property
+    def line_steps(self) -> int:
+        """Whole steps a launch of the line pass takes: many where lines are all."""
+        if self.kind.axes > 1:
+            return 1
+        else:
+            return fa.LineRun(None, 1, None).steps_a_launch(self.field.size)
+
     def zeros(self, shape: tuple) -> Any:
         """Return a complex64 array of zeros."""
         return self.device.backend.allocate_field(shape, np.complex64)
@@ -277,7 +285,8 @@ class FusedPasses:
         field, part, medium = self._steady.field, self._part, self._steady.medium
         if part is None:
             run = self._line_run(line.n)
-            return functools.partial(line.line_steps, field, field, run, medium, 1)
+            steps = self._steady.line_steps
+            return functools.partial(line.line_steps, field, field, run, medium, steps)
         join = fa.PairJoin(TUNE_DZ, None, 0.0)
         match self._steady.kind.stepped:
             case fa.Stepped.FIELD:
@@ -338,7 +347,7 @@ class FusedPasses:
             column (fa.FusedAxisPasses or None): The first axis's, None for a line.
         """
         if column is None:
-            return Body(self.line(line))
+            return Body(self.line(line), steps=self._steady.line_steps)
         else:
             step = functools.partial(in_turn, self.column(column), self.line(line))
             return Body(step)

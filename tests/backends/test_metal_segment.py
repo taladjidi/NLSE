@@ -23,6 +23,7 @@ from helpers import (
     mlx_field,
     native_run,
     relative_error,
+    run_segment,
 )
 from NLSE import (
     CNLSE,
@@ -1513,7 +1514,7 @@ def lie_segment(backend, field, rows):
 
 def run_into(backend, segment, results, i):
     """Run ``segment`` on ``backend``, its field into ``results[i]``."""
-    results[i] = backend.to_numpy(backend.run_segment(segment))
+    results[i] = backend.to_numpy(run_segment(backend, segment))
 
 
 def test_two_threads_on_one_grid_keep_their_own_fields(runs, monkeypatch):
@@ -1527,7 +1528,7 @@ def test_two_threads_on_one_grid_keep_their_own_fields(runs, monkeypatch):
     rng = np.random.default_rng(5)
     fields = [beam(simu) * np.exp(2j * np.pi * rng.random((N, N))) for _ in range(2)]
     segments = [lie_segment(backend, f, rows) for f in fields]
-    alone = [backend.to_numpy(backend.run_segment(s)) for s in segments]
+    alone = [backend.to_numpy(run_segment(backend, s)) for s in segments]
     together = [None, None]
     threads = [
         threading.Thread(target=run_into, args=(backend, segments[i], together, i))
@@ -1957,10 +1958,10 @@ def test_a_segment_leaves_its_input_and_steps_from_its_values(runs, layout):
     """
     backend = get_backend("MLX")
     segment, field = random_segment(backend, 6)
-    expected = np.array(backend.run_segment(segment))
+    expected = np.array(run_segment(backend, segment))
     given = laid_out(field, layout)
     before = np.array(given)
-    out = backend.run_segment(dataclasses.replace(segment, field=given))
+    out = run_segment(backend, dataclasses.replace(segment, field=given))
     assert len(runs) == 2
     np.testing.assert_array_equal(np.array(given), before)
     np.testing.assert_array_equal(np.array(out), expected)
@@ -1974,9 +1975,9 @@ def test_a_field_broadcast_over_a_batch_steps_every_member(runs):
     """
     backend = get_backend("MLX")
     segment, _ = random_segment(backend, 7)
-    alone = np.array(backend.run_segment(segment))
+    alone = np.array(run_segment(backend, segment))
     g = np.ones((BROADCAST_MEMBERS, 1, 1))
-    out = np.array(backend.run_segment(dataclasses.replace(segment, g=g)))
+    out = np.array(run_segment(backend, dataclasses.replace(segment, g=g)))
     assert len(runs) == 2
     assert out.shape == (BROADCAST_MEMBERS, N, N)
     for member in out:

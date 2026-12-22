@@ -7,7 +7,7 @@ import warnings
 
 import numpy as np
 import pytest
-from helpers import stub_tuner
+from helpers import run_segment, stub_tuner
 from NLSE import (
     NLSE,
     ChiTable,
@@ -305,7 +305,7 @@ def test_a_plane_wave_turns_by_its_propagator(axes, merged):
         seg = grid_segment(
             rows / N**2, cols, cp.asarray(wave.astype(np.complex64)), merged=merged
         )
-    out = backend.run_segment(seg)
+    out = run_segment(backend, seg)
     assert out is not None, "the segment was not served"
     expected = seg.field * turn
     assert max_error(out, expected) < CLOSED_RTOL
@@ -326,7 +326,7 @@ def test_the_kerr_phase_is_g_intensity_z(axes, merged):
     else:
         ones = cp.ones(N, cp.complex64)
         seg = grid_segment(ones / N**2, ones, field, merged=merged, g=KERR)
-    out = backend.run_segment(seg)
+    out = run_segment(backend, seg)
     assert out is not None, "the segment was not served"
     expected = field * cp.exp(1j * KERR * amplitude**2 * STEPS * DZ)
     assert max_error(out, expected) < CLOSED_RTOL
@@ -349,7 +349,7 @@ def test_a_lossy_field_falls_by_beers_law(axes, merged, alpha_half):
         seg = grid_segment(
             ones / N**2, ones, field, merged=merged, alpha_half=alpha_half
         )
-    out = CUPY.run_segment(seg)
+    out = run_segment(CUPY, seg)
     assert out is not None, "the segment was not served"
     expected = field * np.exp(-alpha_half * STEPS * DZ)
     assert max_error(out, expected) < CLOSED_RTOL
@@ -362,8 +362,8 @@ def test_more_grids_than_a_launch_takes_are_handed_back(monkeypatch):
     one, two = (
         grid_segment(ones / N**2, ones, random_field((grids, N, N))) for grids in (1, 2)
     )
-    assert CUPY.run_segment(one) is not None
-    assert CUPY.run_segment(two) is None
+    assert run_segment(CUPY, one) is not None
+    assert run_segment(CUPY, two) is None
 
 
 def one_grid():
@@ -389,7 +389,7 @@ def test_a_real_potential_turns_each_point_by_v_z(axes, per_member):
         seg = line_segment(ones / N, field, V_scaled=V)
     else:
         seg = grid_segment(ones / N**2, ones, field, V_scaled=V)
-    out = backend.run_segment(seg)
+    out = run_segment(backend, seg)
     assert out is not None, "the segment was not served"
     expected = field * cp.exp(1j * V * STEPS * DZ)
     assert max_error(out, expected) < CLOSED_RTOL
@@ -431,7 +431,7 @@ def oscillated(steps):
         delta_z=dz,
         V_scaled=cp.asarray(-(x**2) / 2, cp.float32),
     )
-    out = CUPY.run_segment(seg)
+    out = run_segment(CUPY, seg)
     assert out is not None, "the segment was not served"
     return out
 
@@ -449,7 +449,7 @@ def test_the_field_is_only_read():
     field = random_field((N, N))
     given = field.copy()
     ones = cp.ones(N, cp.complex64)
-    out = backend.run_segment(grid_segment(ones / N**2, ones, field, g=KERR))
+    out = run_segment(backend, grid_segment(ones / N**2, ones, field, g=KERR))
     assert out is not None and out.data.ptr != field.data.ptr
     assert bool(cp.all(field == given))
 
@@ -467,7 +467,7 @@ def test_the_passes_add_cufft_s_increment(case, callbacks, monkeypatch):
         monkeypatch.setattr(cupy_backend._CuFFTPlan, "_callback_plan", refuse_callback)
     field = random_field(shape)
     seg = sweep_segment(field, axes, False, alpha_half=alpha_half)
-    out = CUPY.run_segment(seg)
+    out = run_segment(CUPY, seg)
     assert out is not None, "the segment was not served"
     (sub,) = seg.linear()
     plan = CUPY.build_fft(shape, tuple(range(-axes, 0)), np.complex64)[0]
@@ -520,7 +520,7 @@ def test_a_sweep_steps_each_member_as_a_batch_of_its_values(case, merged):
     field = random_field(shape)
     values = swept_values(shapes)
     seg = sweep_segment(field, axes, merged, **values)
-    swept = CUPY.run_segment(seg)
+    swept = run_segment(CUPY, seg)
     assert swept is not None, "the sweep was not served"
     batch = shape[: len(shape) - axes]
     for index in np.ndindex(*batch):
@@ -528,7 +528,7 @@ def test_a_sweep_steps_each_member_as_a_batch_of_its_values(case, merged):
             name: np.broadcast_to(value, (*batch, *(1,) * axes))[index].item()
             for name, value in values.items()
         }
-        alone = CUPY.run_segment(dataclasses.replace(seg, **own))
+        alone = run_segment(CUPY, dataclasses.replace(seg, **own))
         assert bool(cp.array_equal(swept[index], alone[index])), f"member {index}"
 
 
@@ -546,7 +546,7 @@ def grid_medium_segment(case, merged):
 def test_a_grid_medium_of_one_value_steps_as_the_number(case, merged):
     """Maps of one value step to the bit as that value as a number."""
     number, grid = grid_medium_segment(case, merged)
-    stepped, from_number = CUPY.run_segment(grid), CUPY.run_segment(number)
+    stepped, from_number = run_segment(CUPY, grid), run_segment(CUPY, number)
     assert stepped is not None and from_number is not None
     assert bool(cp.array_equal(stepped, from_number))
 
@@ -583,8 +583,8 @@ def test_maps_of_a_sweeps_values_step_as_the_sweep(case, merged):
     terms = {name: getattr(sweep, name) for name in ("alpha_half", "g", "Isat")}
     maps = {name: as_map(value, shape, axes) for name, value in terms.items()}
     maps["g"] = maps["g"][None]
-    stepped = CUPY.run_segment(dataclasses.replace(sweep, **maps))
-    from_sweep = CUPY.run_segment(sweep)
+    stepped = run_segment(CUPY, dataclasses.replace(sweep, **maps))
+    from_sweep = run_segment(CUPY, sweep)
     assert stepped is not None and from_sweep is not None
     assert bool(cp.array_equal(stepped, from_sweep))
 
@@ -600,13 +600,13 @@ def test_a_loss_map_across_the_solved_limit_steps_each_half_as_its_value():
     medium = {"g": KERR, "Isat": GRID_ISAT}
     maps = {name: cp.full(N, value, cp.float32) for name, value in medium.items()}
     maps["alpha_half"] = cp.repeat(cp.asarray(LOSSES, cp.float32), N // 2)
-    stepped = CUPY.run_segment(line_segment(identity, field, **maps))
+    stepped = run_segment(CUPY, line_segment(identity, field, **maps))
     assert stepped is not None, "the segment was not served"
     for half, loss in zip(
         (np.s_[:, : N // 2], np.s_[:, N // 2 :]), LOSSES, strict=True
     ):
-        alone = CUPY.run_segment(
-            line_segment(identity, field, alpha_half=loss, **medium)
+        alone = run_segment(
+            CUPY, line_segment(identity, field, alpha_half=loss, **medium)
         )
         assert relative_l2(stepped[half], alone[half]) < MAIN_RTOL, f"alpha_half {loss}"
 
@@ -753,7 +753,7 @@ DECLINED = (
 @pytest.mark.parametrize("case", DECLINED)
 def test_what_it_does_not_serve_is_handed_back(case):
     """Each case the step cannot run returns None, for cuFFT to step."""
-    assert CUPY.run_segment(declined_cases()[case]) is None
+    assert run_segment(CUPY, declined_cases()[case]) is None
 
 
 def solver_runs(make_solver, field, splitting, monkeypatch):
@@ -1097,7 +1097,7 @@ def test_a_shape_cufft_steps_faster_is_handed_back(monkeypatch):
     monkeypatch.setattr(pass_tuning, "choice", cufft_wins)
     ones = cp.ones(N, cp.complex64)
     seg = line_segment(ones / N, random_field((LINES, N)))
-    assert CUPY.run_segment(seg) is None
+    assert run_segment(CUPY, seg) is None
 
 
 def test_a_pass_that_fails_to_build_is_built_and_warned_once(tmp_path, monkeypatch):
@@ -1115,11 +1115,11 @@ def test_a_pass_that_fails_to_build_is_built_and_warned_once(tmp_path, monkeypat
     ones = cp.ones(N, cp.complex64)
     seg = line_segment(ones / N, random_field((LINES, N)))
     with pytest.warns(UserWarning, match="fused-axis passes failed"):
-        assert CUPY.run_segment(seg) is None
+        assert run_segment(CUPY, seg) is None
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         for _ in range(FAILED_RUNS):
-            assert CUPY.run_segment(seg) is None
+            assert run_segment(CUPY, seg) is None
     assert attempts
     assert len(attempts) == len(set(attempts)), attempts
 
@@ -1184,7 +1184,7 @@ def test_a_late_build_that_fails_is_built_once(late, monkeypatch):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         for _ in range(FAILED_RUNS):
-            assert CUPY.run_segment(seg) is None
+            assert run_segment(CUPY, seg) is None
     assert attempts
     assert len(attempts) == len(set(attempts)), attempts
 
@@ -1253,7 +1253,7 @@ def callback_runs_and_one_run(splitting):
         n_steps=CALLBACK_RUNS,
         splitting=splitting,
     )
-    one = CUPY.run_segment(seg)
+    one = run_segment(CUPY, seg)
     stepper = CUPY.open_segment(seg)
     field = seg.field
     for _ in range(CALLBACK_RUNS):
