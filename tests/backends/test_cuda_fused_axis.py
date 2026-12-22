@@ -1202,7 +1202,7 @@ def test_a_pass_that_fails_to_build_is_warned_once_and_handed_back(
 def test_a_run_out_of_memory_is_warned_once_and_handed_back(monkeypatch):
     """A pass that cannot allocate leaves the run to cuFFT, the field exact."""
     monkeypatch.setattr(cuda_tuning, "slots", fused_wins)
-    monkeypatch.setattr(cupy_fused_axis.FusedAxisKernels, "line_pass", out_of_memory)
+    monkeypatch.setattr(cupy_fused_axis.FusedAxisKernels, "line_steps", out_of_memory)
     monkeypatch.setattr(fused_axis, "_WARNED", set())
     field = random_field(N).get()
     with warnings.catch_warnings(record=True) as caught:

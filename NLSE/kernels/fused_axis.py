@@ -2,9 +2,10 @@
 
 A 2D step in two passes over the field and a 1D step in one, each from real
 space to real space (``shared_source/fused_axis.h``), where a transform
-library's path takes four or more. Each adds the increment
-``IFFT((P - 1)/N FFT(A))`` to the field (``NLSE._steps_by_increment``); a 2D
-one through one field-sized buffer, col_pass's output, which line_pass reads.
+library's path takes four or more; a launch takes many 1D steps. Each adds the
+increment ``IFFT((P - 1)/N FFT(A))`` to the field
+(``NLSE._steps_by_increment``); a 2D one through one field-sized buffer,
+col_pass's output, which line_pass reads.
 Nothing here imports cupy or pyopencl: ``cupy_fused_axis`` and
 ``cl_fused_axis`` build and launch.
 """
@@ -28,6 +29,13 @@ COMPONENTS = 2  # a coupled pair's fields, one after the other in memory
 # A pair's floats per member: alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2,
 # as nlse_coupled_element takes them.
 PAIR_CONSTANTS = 8
+# Linear sub-steps of a line one launch takes at most: 512 are at most 5% faster a step
+# on an RTX 3050, 1 to 512 lines of 256 to 4096 (docs/optimization-log.md, CUDA).
+STEPS_A_LAUNCH = 64
+# Points times sub-steps a launch takes at most: 14 ms on an RTX 3050 (0.1 ns each), far
+# from the 2 s after which Windows resets a GPU that also draws,
+# https://learn.microsoft.com/en-us/windows-hardware/drivers/display/timeout-detection-and-recovery
+LAUNCH_POINT_STEPS = 2**27
 
 
 class Stepped(enum.Enum):
@@ -205,6 +213,34 @@ class PairJoin(NamedTuple):
     rotation2: Any = None
 
 
+class LineRun(NamedTuple):
+    """A whole step on lines of their own, as a launch repeats it.
+
+    Attributes:
+        P (array): Each linear sub-step's increment ``(P - 1)/n`` in turn, n values, a
+            pair's 2 n, flat complex64.
+        subs (int): Linear sub-steps, 3 for Yoshida and 1 for the others.
+        joins (array): float32, the nonlinear length after each sub-step, then the one
+            that closes a run; a pair's two lengths each, then its opening's.
+        rotations (array or None): A pair's Rabi rotation in each of its joins,
+            ``(subs + 2, members, 2)`` flat; None for none.
+        opening (float): One field's nonlinear length that opens a run; 0 for none.
+        members (int): Pairs with a rotation of their own.
+    """
+
+    P: Any
+    subs: int
+    joins: Any
+    rotations: Any = None
+    opening: float = 0.0
+    members: int = 1
+
+    def steps_a_launch(self, points: int) -> int:
+        """Return the whole steps one launch takes over a field of ``points``."""
+        most = min(STEPS_A_LAUNCH, LAUNCH_POINT_STEPS // points)
+        return max(1, most // self.subs)
+
+
 class PolaritonStep(NamedTuple):
     """An exciton-photon pair's linear sub-step, its exciton flat.
 
@@ -341,52 +377,94 @@ class FusedAxisPasses(abc.ABC):
     ) -> None:
         """Run line_pass on every line of src into dst (src may be dst).
 
+        A grid's lines, or what is done to a line alone: ``line_steps`` steps those.
+
         Args:
             src (array): C-contiguous complex64, whole lines of n.
             dst (array): Same shape as src; may be src.
-            P (array or None): The n values of the increment, ``(P - 1)/N``
-                for a line, the columns factor for a grid; None for no step.
+            P (array or None): A grid's columns factor, n values; None for no step.
             nonlinear (KerrMedium, GridKerrMedium or ChiMedium): The medium;
                 its V a flat float32 potential of whole lines, line l reading
                 its line l % (V.size // n), or None.
             part (array or None): A grid's col_pass output, of src's shape,
-                whose transform is added to W times src's before P; None for a line.
+                whose transform is added to W times src's before P.
             W (array or None): The n weights of src's transform with ``part``.
             pre_dz (float): Nonlinear step before the first transform; 0 skips it.
             fwd_first (bool): Forward transform first.
             inv (bool): Inverse transform after the multiply.
-            dz (float): Nonlinear step after the inverse; 0 skips it.
+            dz (float): A grid's nonlinear step after the inverse; 0 skips it.
 
         Raises:
             ValueError: If P comes without both transforms or with a pre_dz,
-                which the step's ``+ src`` would skip, or part without W.
+                which the step's ``+ src`` would skip, or P, part and W not
+                together, or a dz without them.
         """
+        grid = part is not None
         if P is not None and (pre_dz != 0.0 or not (fwd_first and inv)):
             raise ValueError("an increment P takes both transforms and no pre_dz")
-        elif (part is None) != (W is None):
-            raise ValueError("part and W go together")
+        elif grid != (W is not None) or grid != (P is not None):
+            raise ValueError("part, W and P go together")
+        elif not grid and dz != 0.0:
+            raise ValueError("a line's steps are line_steps'")
+        joins = (np.float32(dz),) if grid else (None, *map(np.int32, (1, 1, 0)))
+        opening = (np.float32(pre_dz), np.int32(fwd_first), np.int32(inv))
+        self._lines(src, dst, (P, part, W), nonlinear, (*opening, *joins))
+
+    def line_steps(
+        self,
+        src: Any,
+        dst: Any,
+        run: LineRun,
+        medium: Any,
+        steps: int,
+        *,
+        opens: bool = False,
+        closes: bool = False,
+    ) -> None:
+        """Take whole steps of every line of src into dst, in one launch.
+
+        Args:
+            src (array): C-contiguous complex64, whole lines of n, a pair's two
+                components in turn.
+            dst (array): Same shape as src; may be src.
+            run (LineRun): The step.
+            medium (KerrMedium, GridKerrMedium, ChiMedium or PairMedium): The medium.
+            steps (int): How many, at most ``run.steps_a_launch(src.size)``.
+            opens (bool): Whether the run's opening nonlinear step comes first.
+            closes (bool): Whether the last step takes the run's closing one.
+        """
+        counts = (np.int32(run.subs), np.int32(steps * run.subs))
+        if isinstance(medium, PairMedium):
+            flags = (np.int32(opens), np.int32(closes))
+            joins = (run.joins, run.rotations, np.int32(run.members), *counts, *flags)
+            self._pairs(src, dst, (run.P, None, None), medium, joins)
+        else:
+            opening = np.float32(run.opening if opens else 0.0)
+            both = (np.int32(True), np.int32(True))  # transforms
+            joins = (opening, *both, run.joins, *counts, np.int32(closes))
+            self._lines(src, dst, (run.P, None, None), medium, joins)
+
+    def _lines(
+        self, src: Any, dst: Any, linear: tuple, nonlinear: Any, joins: tuple
+    ) -> None:
+        """Launch line_pass on every line of src.
+
+        Args:
+            src (array): As ``line_pass``'s.
+            dst (array): As ``line_pass``'s.
+            linear (tuple): ``(P, part, W)``.
+            nonlinear (KerrMedium, GridKerrMedium or ChiMedium): The medium.
+            joins (tuple): The build's arguments from pre_dz to the medium's.
+        """
         lines = src.size // self.n
         V = nonlinear.V
         medium, medium_args = medium_launch(nonlinear, lines, self.n)
+        grid = int(linear[1] is not None)
         self._launch(
             "line_pass",
-            self._kernel("line_pass", PART_=int(part is not None), MEDIUM_=int(medium)),
+            self._kernel("line_pass", PART_=grid, MEDIUM_=int(medium)),
             (lines, 1),
-            (
-                src,
-                dst,
-                self.tw,
-                P,
-                part,
-                W,
-                V,
-                self._lines_of(V),
-                np.float32(pre_dz),
-                np.int32(fwd_first),
-                np.int32(inv),
-                np.float32(dz),
-                *medium_args,
-            ),
+            (src, dst, self.tw, *linear, V, self._lines_of(V), *joins, *medium_args),
         )
 
     def _lines_of(self, array: Any) -> np.int64:
@@ -401,10 +479,10 @@ class FusedAxisPasses(abc.ABC):
         medium: PairMedium,
         join: PairJoin,
         *,
-        part: Any = None,
-        W: Any = None,
+        part: Any,
+        W: Any,
     ) -> None:
-        """Run a sub-step's line pass on every pair of lines of src into dst.
+        """Run a grid's sub-step's line pass on every pair of lines of src into dst.
 
         Each component's line adds its increment, as ``line_pass`` with both
         transforms; then ``join`` steps the two together, point by point.
@@ -415,30 +493,41 @@ class FusedAxisPasses(abc.ABC):
             P (array): Each component's n values of the increment, 2 n.
             medium (PairMedium): The pair's medium.
             join (PairJoin): The nonlinear step and the Rabi rotation.
-            part (array or None): A grid's col_pass output; None for a line.
-            W (array or None): Each component's n weights with ``part``, 2 n.
+            part (array): The grid's col_pass output.
+            W (array): Each component's n weights with ``part``, 2 n.
+        """
+        joins = (np.float32(join.dz), join.rotation, np.float32(join.dz2))
+        self._pairs(src, dst, (P, part, W), medium, joins)
+
+    def _pairs(
+        self, src: Any, dst: Any, linear: tuple, medium: PairMedium, joins: tuple
+    ) -> None:
+        """Launch pair_pass on every pair of lines of src.
+
+        Args:
+            src (array): As ``pair_pass``'s.
+            dst (array): As ``pair_pass``'s.
+            linear (tuple): ``(P, part, W)``.
+            medium (PairMedium): The pair's medium.
+            joins (tuple): The build's arguments after the constants.
         """
         pairs = src.size // (COMPONENTS * self.n)
         self._launch(
             "pair_pass",
-            self._kernel("pair_pass", PART_=int(part is not None), PAIR_=1),
+            self._kernel("pair_pass", PART_=int(linear[1] is not None), PAIR_=1),
             (pairs, 1),
             (
                 src,
                 dst,
                 self.tw,
-                P,
-                part,
-                W,
+                *linear,
                 np.int32(pairs // len(medium.constants)),
                 medium.V,
                 medium.V2,
                 self._lines_of(medium.V),
                 self._lines_of(medium.V2),
                 medium.constants,
-                np.float32(join.dz),
-                join.rotation,
-                np.float32(join.dz2),
+                *joins,
             ),
         )
 

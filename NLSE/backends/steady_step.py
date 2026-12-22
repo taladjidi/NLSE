@@ -80,6 +80,15 @@ class SteadyStep:
             (n * self.stepped.lines,), np.complex64
         )
 
+    def _line_run(self, n: int) -> fa.LineRun:
+        """Return the step on lines of length n: its joins, then the closing one's."""
+        if self.stepped is fa.Stepped.PAIR:
+            joins = [(TUNE_DZ, 0.0)] * 2
+        else:
+            joins = [TUNE_DZ] * 2
+        table = self._device.upload(np.array(joins, np.float32))
+        return fa.LineRun(self._factors(n), 1, table)
+
     def line(self, line: Any) -> Callable[[], None]:
         """Return the launch of the line pass.
 
@@ -87,6 +96,9 @@ class SteadyStep:
             line (fa.FusedAxisPasses): The last axis's passes.
         """
         field, part, medium = self.field, self._part, self._medium
+        if part is None:
+            run = self._line_run(line.n)
+            return functools.partial(line.line_steps, field, field, run, medium, 1)
         join = fa.PairJoin(TUNE_DZ, None, 0.0)
         match self.stepped:
             case fa.Stepped.FIELD:
@@ -98,7 +110,7 @@ class SteadyStep:
                     P,
                     medium,
                     part=part,
-                    W=None if part is None else P,
+                    W=P,
                     fwd_first=True,
                     inv=True,
                     dz=TUNE_DZ,
@@ -113,7 +125,7 @@ class SteadyStep:
                     medium,
                     join,
                     part=part,
-                    W=None if part is None else P,
+                    W=P,
                 )
             case fa.Stepped.POLARITON:
                 return functools.partial(

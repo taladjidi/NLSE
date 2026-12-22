@@ -131,7 +131,7 @@ def on_device(gpu, seg):
     steps = tuple(
         dataclasses.replace(
             step,
-            propagator=put(gpu, step.propagator),
+            linear=put(gpu, step.propagator),
             # a flat exciton's factor stays on the host
             factors=step.factors if is_flat(step) else put(gpu, step.factors),
         )
@@ -416,9 +416,12 @@ def test_a_batch_of_polaritons_steps_each_as_it_steps_alone(splitting, gpu):
 
 
 def lossy_segment(kind, splitting, n_steps=CALLBACK_RUNS):
-    """Return a lossy, Rabi-coupled segment: a pair, a polariton or a driven one."""
+    """Return a lossy, Rabi-coupled segment: a pair, on a grid or lines, or a polariton."""
     second = {"g12": KERR / 2, "alpha_half": 1e2, "omega": RABI}
     changes = {"g": KERR, "alpha_half": 2e2, "splitting": splitting, "n_steps": n_steps}
+    if kind == "lines":
+        planes, field = (phases(N), phases(N)), random_field((2, N))
+        return pair_segment(planes, field, second, **changes)
     field = random_field((2, N, N))
     if kind == "a pair":
         planes = tuple((phases(N), phases(N)) for _ in range(2))
@@ -428,7 +431,7 @@ def lossy_segment(kind, splitting, n_steps=CALLBACK_RUNS):
     return polariton_segment(phases(1), phases((N, N)), field, second, **changes)
 
 
-KINDS = pytest.mark.parametrize("kind", ["a pair", "a polariton", "driven"])
+KINDS = pytest.mark.parametrize("kind", ["a pair", "lines", "a polariton", "driven"])
 
 
 @KINDS

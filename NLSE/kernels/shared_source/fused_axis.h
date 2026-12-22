@@ -2,7 +2,8 @@
 // passes (col_pass, then line_pass or a coupled pair's pair_pass; or
 // polariton_col, then polariton_pass) and a 1D step one, each from real space to
 // real space, each adding the increment IFFT((P - 1)/N FFT(A)) to the field
-// (NLSE._steps_by_increment). Stockham FFTs, E_ points per thread in registers,
+// (NLSE._steps_by_increment); a launch of a 1D pass takes many steps, the line kept
+// on the chip. Stockham FFTs, E_ points per thread in registers,
 // natural order in and out. templating.fused_axis_source prepends the dialect's
 // words, nonlinear_step.cuh and chi_medium.h's device functions, and defines
 // the kernel to build, COLUMN_ (1: a column pass, 0: a line's), PAIR_ (1:
@@ -181,7 +182,16 @@ PASS(C_ * T_) polariton_col(
 }
 #endif
 
-#elif PAIR_ || POLARITON_
+#else
+#if !PART_ && !POLARITON_
+// The row of a table of joins sub-step nth of a launch of `steps` takes, `subs` a whole
+// step: first the sub-steps' rows, then the closing one, then a pair's opening (nth = -1).
+INLINE int join_row(const int nth, const int subs, const int steps, const int closes) {
+  return nth < 0 ? subs + 1 : (closes && nth + 1 == steps) ? subs : nth % subs;
+}
+#endif
+
+#if PAIR_ || POLARITON_
 // A coupled pair's medium at a line: V1 and V2 its components' potentials there
 // (both or neither null), then its member's constants, in nlse_coupled_element's
 // order.
@@ -235,13 +245,22 @@ INLINE void pair_join(const struct Pair *pair, float2 *a1, float2 *a2, const flo
 // Line l of each component of a coupled pair, a member's `rows` lines of the first ahead
 // of the second's, per group of 2 T_ threads: each half of the group transforms one, as
 // line_pass with an increment P, then the halves trade half their points and step both
-// components there. P and W hold a component's N_ values after the other's.
+// components there. P and W hold a component's N_ values after the other's. A line of its
+// own (PART_ 0) takes `steps` sub-steps, the halves trading back after each: joins holds
+// (dz, dz2) a join_row, rotations `members` rotations a join_row, or null; opens takes the
+// opening join first.
 PASS(2 * T_) pair_pass(
     GLOBAL const float2 *src, GLOBAL float2 *dst, GLOBAL const float2 *RESTRICT tw,
     GLOBAL const float2 *RESTRICT P, GLOBAL const float2 *RESTRICT part, GLOBAL const float2 *RESTRICT W,
     const int rows, GLOBAL const float *RESTRICT V1, GLOBAL const float *RESTRICT V2,
     const INDEX v1_lines, const INDEX v2_lines, GLOBAL const float *RESTRICT constants,
-    const float dz, GLOBAL const float *RESTRICT rotation, const float dz2) {
+#if PART_
+    const float dz, GLOBAL const float *RESTRICT rotation, const float dz2
+#else
+    GLOBAL const float *RESTRICT joins, GLOBAL const float *RESTRICT rotations, const int members,
+    const int subs, const int steps, const int opens, const int closes
+#endif
+) {
   GROUP_ARRAY(smem, 2 * PLANES_ * SPAD_);
   const int c = LOCAL_ID / T_, j = LOCAL_ID % T_;
   const size_t l = GROUP_ID, member = l / rows;
@@ -251,6 +270,15 @@ PASS(2 * T_) pair_pass(
   float2 x[E_], a0[E_];
 #pragma unroll
   for (int m = 0; m < E_; ++m) x[m] = src[line + j + m * T_];
+#if PART_
+  const int sub = 0;
+#else
+  for (int nth = opens ? -1 : 0; nth < steps; ++nth) {
+  const int row = join_row(nth, subs, steps, closes), sub = nth < 0 ? 0 : nth % subs;
+  const float dz = joins[2 * row], dz2 = joins[2 * row + 1];
+  GLOBAL const float *rotation = rotations == 0 ? rotations : rotations + 2 * (size_t)row * members;
+  if (nth >= 0) {
+#endif
 #pragma unroll
   for (int m = 0; m < E_; ++m) a0[m] = x[m];
   fft(x, j, tw, s, 1, 0, SPAD_, -1);
@@ -265,10 +293,13 @@ PASS(2 * T_) pair_pass(
   }
 #endif
 #pragma unroll
-  for (int m = 0; m < E_; ++m) x[m] = cmul(x[m], CONSTANT_AT(P, c * N_ + j + m * T_));
+  for (int m = 0; m < E_; ++m) x[m] = cmul(x[m], CONSTANT_AT(P, (2 * sub + c) * N_ + j + m * T_));
   fft(x, j, tw, s, 1, 0, SPAD_, 1);
 #pragma unroll
   for (int m = 0; m < E_; ++m) x[m] = cadd(a0[m], x[m]);
+#if !PART_
+  }
+#endif
   // The first component steps the line's first half, the second its second: the other
   // half goes through one plane, re in its first half and im in its second.
   const int mul = 1, off = 0;  // SIDX's
@@ -279,20 +310,40 @@ PASS(2 * T_) pair_pass(
     s[SIDX(j + (m + HALF_) * T_)] = v.y;
   }
   SYNC();
-  LOCAL const float *got = smem + (1 - c) * PLANES_ * SPAD_;
+  LOCAL float *got = smem + (1 - c) * PLANES_ * SPAD_;
   const struct Pair pair = pair_at(l, member, V1, V2, v1_lines, v2_lines, constants);
   const float2 turn = turn_of(rotation, member);
+#if PART_
+#define KEEP(m) dst[first + p] = a1; dst[second + p] = a2;
+#else
+// its own component's point back in x, the other's back where it was read
+#define KEEP(m) \
+    if (c) x[(m) + HALF_] = a2; else x[m] = a1; \
+    got[SIDX(j + (m) * T_)] = c ? a1.x : a2.x; \
+    got[SIDX(j + ((m) + HALF_) * T_)] = c ? a1.y : a2.y;
+#endif
 #define SLOT(m) { \
     const int p = j + ((m) + c * HALF_) * T_; \
     const float2 mine = c ? x[(m) + HALF_] : x[m]; \
     const float2 other = make_float2(got[SIDX(j + (m) * T_)], got[SIDX(j + ((m) + HALF_) * T_)]); \
     float2 a1 = c ? other : mine, a2 = c ? mine : other; \
     pair_join(&pair, &a1, &a2, dz, turn, dz2, p); \
-    dst[first + p] = a1; \
-    dst[second + p] = a2; \
+    KEEP(m) \
   }
   EACH_HALF_
 #undef SLOT
+#if !PART_
+  SYNC();
+#pragma unroll
+  for (int m = 0; m < HALF_; ++m) {
+    const float2 v = make_float2(s[SIDX(j + m * T_)], s[SIDX(j + (m + HALF_) * T_)]);
+    if (c) x[m] = v; else x[m + HALF_] = v;
+  }
+  SYNC();
+  }
+#pragma unroll
+  for (int m = 0; m < E_; ++m) dst[line + j + m * T_] = x[m];
+#endif
 }
 
 #else
@@ -419,11 +470,18 @@ INLINE float2 medium_step(struct Medium *medium, float2 a, float dz, UINDEX idx)
 // or table l / lines_per_table of points nodes (kernels/chi.py), and then raises
 // *peak to the largest |A|^2 it read. One build per medium and PART_: a kernel
 // holding two cost 1-6% at 1024^2 and 2048 (RTX 3050, CUDA).
+// A line of its own (PART_ 0) takes `steps` sub-steps after N(pre_dz): P holds each of the
+// `subs` increments after the other, dzs a join_row's length, null for none.
 PASS(T_) line_pass(
     GLOBAL const float2 *src, GLOBAL float2 *dst, GLOBAL const float2 *RESTRICT tw,
     GLOBAL const float2 *RESTRICT P, GLOBAL const float2 *RESTRICT part, GLOBAL const float2 *RESTRICT W,
     GLOBAL const float *RESTRICT V, const INDEX v_lines, const float pre_dz, const int fwd_first,
-    const int inv, const float dz,
+    const int inv,
+#if PART_
+    const float dz,
+#else
+    GLOBAL const float *RESTRICT dzs, const int subs, const int steps, const int closes,
+#endif
 #if MEDIUM_ == MEDIUM_CHI
     GLOBAL const float2 *RESTRICT table, GLOBAL const float2 *RESTRICT below, const float offset,
     const float step, const int points, const INDEX lines_per_table, GLOBAL unsigned int *peak
@@ -463,6 +521,15 @@ PASS(T_) line_pass(
 #define SLOT(m) x[m] = medium_step(&medium, x[m], pre_dz, v0 + (m) * T_);
   if (pre_dz != 0.f) { EACH_SLOT_ }
 #undef SLOT
+#if PART_
+  const int sub = 0;
+#else
+  for (int nth = 0; nth < steps; ++nth) {
+  const int sub = nth % subs;
+  const float dz = dzs == 0 ? 0.f : dzs[join_row(nth, subs, steps, closes)];
+#pragma unroll
+  for (int m = 0; m < E_; ++m) a0[m] = x[m];
+#endif
   if (fwd_first) fft(x, j, tw, smem, 1, 0, SPAD_, -1);
 #if PART_
   // Tested at run time still: unconditional, nvcc loads part before the line's FFT,
@@ -478,7 +545,7 @@ PASS(T_) line_pass(
 #endif
   if (P != 0) {
 #pragma unroll
-    for (int m = 0; m < E_; ++m) x[m] = cmul(x[m], CONSTANT_AT(P, j + m * T_));
+    for (int m = 0; m < E_; ++m) x[m] = cmul(x[m], CONSTANT_AT(P, sub * N_ + j + m * T_));
   }
   if (inv) fft(x, j, tw, smem, 1, 0, SPAD_, 1);
   if (P != 0) {
@@ -488,10 +555,14 @@ PASS(T_) line_pass(
 #define SLOT(m) x[m] = medium_step(&medium, x[m], dz, v0 + (m) * T_);
   if (dz != 0.f) { EACH_SLOT_ }
 #undef SLOT
+#if !PART_
+  }
+#endif
 #pragma unroll
   for (int m = 0; m < E_; ++m) dst[line * N_ + j + m * T_] = x[m];
 #if MEDIUM_ == MEDIUM_CHI
   PEAK_RAISE(peak, PEAK_FLOAT(medium.largest));
 #endif
 }
+#endif
 #endif
