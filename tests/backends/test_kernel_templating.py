@@ -446,7 +446,11 @@ def test_each_width_calls_its_own_math(dtype):
         templating.cuda_kernel_template() + templating.CALLBACK_SOURCE.read_text()
     )
     functions = {*re.findall(r"(\w+)\{\{FP_SUFFIX\}\}", templates), SINCOS}
+    # loss_series.h serves three dialects, so it calls the fma each overloads by type
+    loss = templating.fill_types(templating.loss_source("CUDA"), dtype, "CUDA")
     code = cuda_source(dtype)
+    assert code_of(loss) in code
+    code = code.replace(code_of(loss), "")
     for function in sorted(functions):
         assert re.search(rf"\b{function}{MATH_SUFFIX[fp]}\(", code), (
             f"{dtype}: {function} is never called in its {fp} form"
