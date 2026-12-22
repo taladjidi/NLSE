@@ -16,6 +16,8 @@ import pytest
 from helpers import (
     CurvedExciton,
     CurvedOnGrid,
+    full_terms,
+    noted_kernel,
     set_curved_rk4,
     spy_open_segment,
     stub_tuner,
@@ -848,18 +850,6 @@ def test_a_coupled_run_matches_the_fft_path(
         field = np.stack([field] * MEMBERS)
     passes, fft = solver_runs(gpu, make_solver, field, splitting, monkeypatch)
     assert relative_l2(passes, fft) < FFT_PATH_RTOL
-
-
-def noted_kernel(passes, name, *, kernel, builds, **defines):
-    """Return the passes' kernel, noting the terms of a medium's build."""
-    if "HAS_LOSS_" in defines:
-        builds.add((defines["HAS_LOSS_"], defines["HAS_SAT_"]))
-    return kernel(passes, name, **defines)
-
-
-def full_terms(alpha, Isat):
-    """Stand for medium_terms: both terms, whatever the medium's constants."""
-    return fused_kernels.MediumTerms()
 
 
 # A pair's medium, and the (loss, saturation) of its build.

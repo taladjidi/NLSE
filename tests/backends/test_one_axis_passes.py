@@ -13,8 +13,10 @@ from helpers import (
     WINDOW,
     as_numpy,
     fixed_choice,
+    full_terms,
     gaussian_beam,
     make,
+    noted_kernel,
 )
 from NLSE import (
     NLSE,
@@ -792,18 +794,6 @@ def test_what_no_pass_takes_of_a_volume_keeps_the_library_s_step(
     out = stepped(simu, np.ones(shape), normalize=False, **run)
     assert np.isfinite(out).all()
     assert runs == []
-
-
-def noted_kernel(passes, name, *, kernel, builds, **defines):
-    """Return the passes' kernel, noting the terms of a medium's build."""
-    if "HAS_LOSS_" in defines:
-        builds.add((defines["HAS_LOSS_"], defines["HAS_SAT_"]))
-    return kernel(passes, name, **defines)
-
-
-def full_terms(alpha, Isat):
-    """Stand for medium_terms: both terms, whatever the medium's constants."""
-    return fused_kernels.MediumTerms()
 
 
 # The terms a case leaves out, as (loss, saturation) of its build.
