@@ -16,7 +16,9 @@ fastest of three. A share is the time the hardware would need for the step's
 compulsory traffic or work at that ceiling, over the time the step took: 100%
 is running at the ceiling, and a step far below all three is limited by none
 of them. The bytes charged are those of the step's path
-([below](#what-a-step-moves)). `dispatch` is the time of a step on a 64² grid
+([below](#what-a-step-moves)), so a share says how well that path uses the
+machine, not how fast a step can get: a path that moves fewer bytes can be
+faster at a lower share. `dispatch` is the time of a step on a 64² grid
 over the step's.
 
 ## NVIDIA GeForce RTX 3050 + AMD Ryzen 3 4100
@@ -132,8 +134,9 @@ axis each 176 B.
 The GPUs can do @@RTXBAL@@ and 27–28 (M3 Max: 9.54–9.63 TFLOP/s over
 349–356 GB/s) flops a byte they move, more than any of these paths asks, so
 memory bandwidth is the ceiling CUPY, CL and MLX meet first. @@RTXSHARE@@
-On the M3 Max, MLX is at 85%, 99% and 71%, with little left at 2048², and CL,
-which moves half the bytes, at 48%, 48% and 34%: something else holds it. MLX's
+On the M3 Max, MLX is at 85%, 99% and 71%, and CL, which moves half the bytes
+in about the same time, at 48%, 48% and 34%: MLX's share is its path's and no
+floor, and what holds CL has not been found. MLX's
 RK4 reads above 100% at every size: it is charged the 624 B of separate passes,
 more than its kernels can have moved. A 64² step took 25.7 us (MLX) and 37.2 us (CL) on
 the M3 Max on 2026-12-03
@@ -149,16 +152,20 @@ is what limits it. @@RYZSHARE@@
 ## CUPY callbacks and fused passes
 
 RTX 3050, complex64, Lie, median of 7 rounds, 2026-12-04
-([optimization log](optimization-log.md#the-complex64-linear-step-adds-its-change-on-cuda-2026-12-04)):
+([optimization log](optimization-log.md#the-complex64-linear-step-adds-its-change-on-cuda-2026-12-04)),
+and the passes of one axis each on 2026-12-22
+([optimization log](optimization-log.md#a-pass-an-axis-and-no-potential-to-test-for-2026-12-22)):
 
 | step | 1024² | 2048² | 4096² |
 |---|---|---|---|
 | cuFFT, no callbacks | 0.694 ms | 2.772 ms | 13.20 ms |
 | cuFFT + store callbacks | 0.444 ms | 1.728 ms | 9.460 ms |
-| fused-axis passes | 0.266 ms | 1.087 ms | 5.519 ms |
+| fused-axis passes, two a step | 0.266 ms | 1.087 ms | 5.519 ms |
+| one axis a pass | 0.169 ms | 0.737 ms | 3.546 ms |
 
-The callbacks make the step 1.56, 1.60 and 1.40 times faster, and the fused
-passes a further 1.67, 1.59 and 1.71 times.
+The callbacks make the step 1.56, 1.60 and 1.40 times faster, the fused passes a
+further 1.67, 1.59 and 1.71 times, and one axis a pass 1.57, 1.47 and 1.56 times
+more.
 
 ## One-time costs
 
