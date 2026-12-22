@@ -141,8 +141,8 @@ def test_an_intensity_outside_float32(backend, scale, saturated):
 @pytest.mark.parametrize(
     "row, amplitudes, want",
     [
-        ([2.0, 0.0, 0.0, 0.0, 1e-20, np.inf], (1e15, 1e15), 2e-20),
-        ([0.0, 0.0, 0.0, 2.0, 1e-20, np.inf], (0.0, 1e15), 2e30),
+        ([2.0, 0.0, 0.0, 0.0, 1e-20, np.inf], (2.0**50, 2.0**50), 2e-20),
+        ([0.0, 0.0, 0.0, 2.0, 1e-20, np.inf], (0.0, 2.0**50), 2.0**101),
     ],
     ids=["saturated", "empty_saturable"],
 )
