@@ -10,7 +10,6 @@ from helpers import AVAILABLE_BACKENDS
 from NLSE import NLSE, Method, Splitting
 from NLSE.backends import Backend, get_backend
 from NLSE.backends.backend import Segment, Timing
-from NLSE.backends.cpu import CPUBackend
 
 # These tests read the tree as text, which pytest-testmon does not follow.
 pytestmark = pytest.mark.untraced
@@ -407,36 +406,6 @@ def one_step_segment():
 
 
 def test_cpu_runs_no_segment():
-    """The base class's ``run_segment`` and ``open_segment`` decline every segment."""
+    """The base class's ``open_segment`` declines every segment."""
     backend = get_backend("CPU")
-    assert backend.run_segment(one_step_segment()) is None
     assert backend.open_segment(one_step_segment()) is None
-
-
-class RecordingStepper:
-    """A stepper that records each advance and returns a marker."""
-
-    def __init__(self) -> None:
-        self.calls = []
-
-    def advance(self, field, n_steps, *, opening, closing):
-        self.calls.append((field, n_steps, opening, closing))
-        return "advanced"
-
-
-class RecordingBackend(CPUBackend):
-    """The CPU backend, opening every segment on a RecordingStepper."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.stepper = RecordingStepper()
-
-    def open_segment(self, segment):
-        return self.stepper
-
-
-def test_run_segment_is_one_closed_run():
-    backend = RecordingBackend()
-    seg = one_step_segment()
-    assert backend.run_segment(seg) == "advanced"
-    assert backend.stepper.calls == [(seg.field, 1, True, True)]

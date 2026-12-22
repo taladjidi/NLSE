@@ -857,19 +857,6 @@ class Backend(ABC):
         """
         return None
 
-    def run_segment(self, segment: Segment) -> Any:
-        """Run a segment of whole steps in one call, or return None.
-
-        ``open_segment``, then one closed run of all the steps.
-        """
-        stepper = self.open_segment(segment)
-        if stepper is None:
-            return None
-        else:
-            return stepper.advance(
-                segment.field, segment.n_steps, opening=True, closing=True
-            )
-
     def execute_loop(self, step_fn: Any, n_iters: int) -> None:
         """Execute step_fn n_iters times, optimally for this backend.
 
