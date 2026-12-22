@@ -5,7 +5,9 @@ import gc
 import subprocess
 import sys
 import weakref
+from pathlib import Path
 
+import helpers
 import numpy as np
 import pytest
 from helpers import stub_tuner
@@ -743,21 +745,15 @@ import sys
 import threading
 
 import numpy as np
+from helpers import fixed_choice
 from NLSE import CNLSE, NLSE, Method, Splitting
 from NLSE.backends import pass_tuning
-from NLSE.kernels.fused_axis import PassShape
 
 N, STEPS, STEP, ROUNDS, RTOL = 128, 100, 1e-4, 3, 1e-6
 case, dtype = sys.argv[1], np.dtype(sys.argv[2])
 method = Method.RK4 if case == "rk4" else Method.SPLIT_STEP
 splitting = Splitting.STRANG if case == "coupled" else Splitting.LIE
 nl_length = 1e-4 if case == "nonlocal" else 0
-
-
-def fixed_choice(kind, device):
-    column = PassShape(kind.shape[-2], 8, pad_shift=0)
-    line = PassShape(kind.shape[-1], 8, pad_shift=0)
-    return pass_tuning.Choice(pass_tuning.Step.PASSES, line, column)
 
 
 if case == "passes":
@@ -832,5 +828,6 @@ def test_two_threads_share_one_backend(case, dtype):
         [sys.executable, "-c", TWO_THREADS, case, dtype],
         capture_output=True,
         text=True,
+        cwd=Path(helpers.__file__).parent,  # where the child finds helpers too
     )
     assert child.returncode == 0, child.stderr[-2000:]
