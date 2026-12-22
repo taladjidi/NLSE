@@ -910,12 +910,14 @@ def test_a_scratch_buffer_is_filled_and_read_in_one_hold(monkeypatch, method):
         monkeypatch.setattr(module, "LAUNCH_LOCK", counter)
     # The host transfers take no lock of their own, so the count alone misses
     # them where there is one launch: the scales' upload, and the moments'
-    # saturation written and partials read back.
+    # partials read back, after their saturation's copy to a memory of its own.
     match method:
         case "add_to_component" | "add_noise":
             owner, name, expected = backend.kernels, "_upload_scales", [1]
         case "intensity_moments":
-            owner, name, expected = cl_kernels.cl, "enqueue_copy", [1, 1]
+            shared = backend.queue.device.host_unified_memory
+            owner, name = cl_kernels.cl, "enqueue_copy"
+            expected = [1] if shared else [1, 1]
         case _:
             owner, name, expected = backend.kernels, "_upload_scales", []
     transfer = functools.partial(_record_hold, counter, transfers, getattr(owner, name))
