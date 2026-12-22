@@ -20,6 +20,10 @@ COUPLED_STEPS = 20
 # that a component losing at the other's rate shows.
 COUPLED_ALPHA = 20
 COUPLED_LOSS_RATIO = 0.35
+# Each component's loss over COUPLED_ALPHA (COUPLED_LOSS_RATIO times it for the
+# second), one per batch member: unequal, one gain, one lossless each.
+BATCH_LOSS_1 = np.array([1, 0, -0.5]).reshape(3, 1, 1)
+BATCH_LOSS_2 = np.array([-1, 1, 0]).reshape(3, 1, 1)
 RABI = 1e3  # rad/m
 # A potential well for both components, dimensionless.
 COUPLED_POTENTIAL = 1e-4 * np.exp(
@@ -357,6 +361,43 @@ def test_a_coupled_strang_run_merges_its_halves(backend_name, cls, overrides):
         f"{backend_name}: a merged coupled Strang run differs by {difference:.3e} "
         f"from the same run stepped under a callback"
     )
+
+
+def run_losses(backend_name, A, alpha, alpha2, callback):
+    """Return a CNLSE Strang run of ``A`` with these two losses."""
+    solver = build(backend_name, cls=CNLSE, symmetric=False, alpha=alpha)
+    solver.alpha2 = alpha2
+    solver._precompute_step_constants(solver.V, np.complex64)
+    assert solver._merges_strang_halves(Splitting.STRANG)
+    out = solver.out_field(
+        A.copy(),
+        L,
+        delta_z=L / COUPLED_STEPS,
+        verbose=False,
+        plot=False,
+        splitting=Splitting.STRANG,
+        callback=callback,
+    )
+    return np.asarray(solver._backend.to_numpy(out))
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+def test_a_merged_coupled_batch_keeps_each_members_losses(backend_name):
+    """Each member of a merged batch is its own run, stepped under a callback."""
+    alpha = COUPLED_ALPHA * BATCH_LOSS_1
+    alpha2 = COUPLED_LOSS_RATIO * COUPLED_ALPHA * BATCH_LOSS_2
+    A = beam(coupled=True)
+    batch = np.stack([A] * len(alpha))
+    merged = run_losses(backend_name, batch, alpha, alpha2, None)
+    for k in range(len(alpha)):
+        alone = run_losses(
+            backend_name, A, alpha[k].item(), alpha2[k].item(), no_callback
+        )
+        difference = np.max(np.abs(merged[k] - alone)) / np.max(np.abs(alone))
+        assert difference < COUPLED_TOLERANCE, (
+            f"{backend_name}: member {k} of a merged coupled batch differs by "
+            f"{difference:.3e} from the same run alone"
+        )
 
 
 @pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
