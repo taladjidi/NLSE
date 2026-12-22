@@ -750,7 +750,7 @@ and 0.96 on CL and 0.88 and 0.84 on the CPU (1024², 2048²). Strang is within
 rows hold over five runs is not measured.
 
 Run again on 2026-12-22 at 0e7458f6, a discarded run then three, load average 1 to 4:
-the table is in [Performance](performance.md#nvidia-geforce-rtx-3050-amd-ryzen-3-4100).
+the table is in [Performance](performance.md#nvidia-geforce-rtx-3050--amd-ryzen-3-4100).
 Against the rows of 2026-12-08 a Lie step takes 0.61, 0.62 and 0.67 of the time on
 CUPY (1024², 2048², 4096²), 0.23, 0.20 and 0.20 on CL and 0.43, 0.52 and 0.54 on the
 CPU: the passes of one axis each on the GPU, the mixed domain on the CPU. At 4096²
