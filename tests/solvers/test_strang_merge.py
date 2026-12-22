@@ -376,8 +376,10 @@ def test_a_merged_coupled_run_takes_lie_steps(backend_name):
         plot=False,
         splitting=Splitting.STRANG,
     )
-    # CUPY records the step once and replays it, so the count is the backend's.
     assert set(seen) == {Splitting.LIE}
+    # CUPY calls the step to warm up and to capture it, then replays the graph.
+    if backend_name != "CUPY":
+        assert len(seen) >= COUPLED_STEPS - 1
 
 
 @pytest.mark.parametrize(
