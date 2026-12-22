@@ -9,6 +9,7 @@ it builds in 2 s.
 import dataclasses
 import math
 import warnings
+from functools import partial
 
 import numpy as np
 import pytest
@@ -207,9 +208,14 @@ def stateless():
     return nonlocal_chi.SlabState(deviation=None, residual=0.0)
 
 
+def host_values(array):
+    """Return an intensity's values on the host, from CuPy or NumPy."""
+    return array.get() if hasattr(array, "get") else np.asarray(array)
+
+
 def absorbers(medium, fluid, defect, **_options):
     """chi_maps' stand-in: Re chi(0) and a uniform absorber of each line."""
-    shape = np.shape(fluid)
+    shape = fluid.shape
     return {
         line: np.full(shape, medium.chi_zero[line].real + 1j * ABSORPTION[line])
         for line in LINES
@@ -218,7 +224,7 @@ def absorbers(medium, fluid, defect, **_options):
 
 def cross_saturated(medium, fluid, defect, **_options):
     """chi_maps' stand-in: D2 at Re chi(0); D1 absorbs, saturated by the fluid alone."""
-    fluid = np.asarray(fluid)
+    fluid = host_values(fluid)
     return {
         "D2": np.full(fluid.shape, medium.chi_zero["D2"].real + 0j),
         "D1": medium.chi_zero["D1"].real
@@ -559,6 +565,44 @@ class RefusingChiMaps(Recorder):
                 raise RuntimeError(f"{method} slab solve not certified")
             self.certified -= 1
         return super().__call__(medium, fluid, defect, **options)
+
+
+class IntensityRecorder(Recorder):
+    """Recorder, keeping the intensities chi_maps is given."""
+
+    def __init__(self):
+        super().__init__()
+        self.intensities = []  # chi_maps' two intensities, call after call
+
+    def __call__(self, medium, fluid, defect, **options):
+        self.intensities += [fluid, defect]
+        return super().__call__(medium, fluid, defect, **options)
+
+
+def record_media(set_medium, media, V, V2=None):
+    """Append V and V2 to media and set them: a CNLSE's set_medium, recorded."""
+    media.append((V, V2))
+    set_medium(V, V2)
+
+
+def test_cupy_sets_two_beams_chi_on_the_device(table, medium, monkeypatch):
+    """Under CUPY, chi_maps gets device intensities and set_medium device V and V2."""
+    cupy = pytest.importorskip("cupy")
+    # A GPU method: the CPU solve is handed the intensities on the host.
+    cuda = nonlocal_chi.SLAB_LIBRARIES["cuda"]
+    monkeypatch.setattr(cuda, "available", lambda: True)
+    recorder = IntensityRecorder()
+    monkeypatch.setattr(nonlocal_chi, "chi_maps", recorder)
+    simu = solver(table, "CUPY")
+    media = []
+    monkeypatch.setattr(
+        simu, "set_medium", partial(record_media, simu.set_medium, media)
+    )
+    run(simu, NonlocalChi(medium, SLAB_LENGTH), plane_waves(np.complex64))
+    set_media = [pair for pair in media if pair[0] is not None]  # None: cleared
+    assert set_media and recorder.intensities
+    assert all(isinstance(V, cupy.ndarray) for pair in set_media for V in pair)
+    assert all(isinstance(i, cupy.ndarray) for i in recorder.intensities)
 
 
 @pytest.mark.parametrize(

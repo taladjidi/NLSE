@@ -2370,6 +2370,20 @@ square grid read out where it is solved, chi being symmetric there under x ↔ y
 past the table. A finer readout keeps its transposition. **Numbers**: 125 → 21 to
 36 ms on MLX, 131 → 24 to 43 on the CPU, the higher ends on a loaded machine.
 
+### Two beams' chi is set on the device under CUPY (2026-12-22)
+
+**Problem.** A two-beam run at 2048² (9 slabs, medium four times coarser) took 30
+to 42 s on the box, against 1.1 for one beam. Of 43 s under cProfile, 22 were
+`np.take` in alkalichi's restriction, reading transposed views of the intensities;
+the potentials then went through the host at each slab.
+
+**Change.** The restriction gets contiguous arrays, and `V` and `V2` are built and
+kept on the device, as one beam's already were. **Numbers** (RTX 3050, 8 threads,
+CUPY, CUDA solve, `complex64`, whole run, median of three processes a side, old and
+new interleaved): 2048² 38.6 → 11.8 s (32.3 to 42.3 against 11.5 to 12.6), 1024²
+4.61 → 3.12 s (4.58 to 5.37 against 2.98 to 3.45). The solve is still about four
+fifths of the run.
+
 ### A grid medium: what it costs, and what a scalar run pays for it (2026-12-09)
 
 `alpha`, `n2`, `Isat` and their coupled twins may be arrays of the grid's shape. Each
