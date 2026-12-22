@@ -1765,17 +1765,23 @@ def apply_propagator(A: np.ndarray, propagator: np.ndarray) -> np.ndarray:
 
 
 def increment_grid(
-    grid: np.ndarray, rows: np.ndarray, columns: np.ndarray, offsets: np.ndarray
+    grids: np.ndarray,
+    plane: int,
+    rows: np.ndarray,
+    columns: np.ndarray,
+    offsets: np.ndarray,
 ) -> None:
-    """Write ``(rows + offsets) * columns`` into one plane of a grid.
+    """Write ``(rows + offsets) * columns`` into one plane of the grids.
 
     Args:
-        grid (np.ndarray): One complex64 plane, C-contiguous, written.
+        grids (np.ndarray): The complex64 planes, C-contiguous.
+        plane (int): Which one is written.
         rows (np.ndarray): complex128, one value per point of the grid's first axis.
         columns (np.ndarray): complex128, over the grid's other axes.
         offsets (np.ndarray): As columns.
     """
     name = "increment_grid"
+    grid = grids[plane]
     factors = (rows, columns, offsets)
     # The kernel checks no shapes, widths or strides: it reads past the end.
     if grid.shape != (rows.size, *columns.shape) or offsets.shape != columns.shape:

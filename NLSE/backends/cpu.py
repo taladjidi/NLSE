@@ -246,8 +246,9 @@ class CPUBackend(Backend):
         """Return ``P - 1``, multiplied out on the native pool."""
         rows, columns, _ = planes[0]
         grids = np.empty((len(planes), rows.size, *columns.shape), dtype)
-        for out, factors in zip(grids, planes, strict=True):
-            kernels_cpu.increment_grid(out, *map(np.ascontiguousarray, factors))
+        for index, factors in enumerate(planes):
+            contiguous = map(np.ascontiguousarray, factors)
+            kernels_cpu.increment_grid(grids, index, *contiguous)
         return grids.reshape(*lead, rows.size, *columns.shape)
 
     def _build_fft(
