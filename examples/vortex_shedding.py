@@ -173,7 +173,7 @@ N_PTS = 2048  # 5 um a point
 ATOMS_FACTOR = 4
 RESTRICTION = "averaged"
 SLAB = 0.5e-3  # m of cell per solve of the vapour
-# m, Strang steps inside a slab: under the 20 um the split step allows here
+# m, Strang steps inside a slab: half as long moves the field by 4e-5 (L2) in 6 mm
 SUBSTEP = SLAB / 28
 # The fluid's walk-off at the largest measured tilt, against which the
 # impurity's displacement is read.
