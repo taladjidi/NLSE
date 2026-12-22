@@ -156,8 +156,6 @@ class OpenCLFusedAxis(FusedAxisDevice):
             potential (bool): Whether the run applies a potential.
             stepped (Stepped): What the passes step.
         """
-        if stepped is not Stepped.FIELD:
-            return None
         # Loaded here: through cpu_tuning, it loads libnlse_cpu.
         from . import cl_tuning
 
@@ -184,6 +182,7 @@ class OpenCLBackend(Backend):
     has_fused_rk4_stage_update = True
     has_fused_coupled_split_step = True
     takes_chi_segments = True
+    takes_component_factors = True
 
     def __init__(self):
         super().__init__()

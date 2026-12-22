@@ -502,17 +502,37 @@ def forbid(*args, **kwargs):
     raise AssertionError("measured again")
 
 
-@pytest.mark.parametrize(("shape", "axes"), [((N, N), 2), ((LINES, N), 1)])
-def test_the_tuner_measures_once_and_reads_its_cache(shape, axes, cache, monkeypatch):
+@pytest.mark.parametrize(
+    ("shape", "axes", "stepped"),
+    [
+        ((N, N), 2, Stepped.FIELD),
+        ((LINES, N), 1, Stepped.FIELD),
+        ((2, N, N), 2, Stepped.PAIR),
+        ((2, N), 1, Stepped.PAIR),
+        ((2, N, N), 2, Stepped.POLARITON),
+    ],
+)
+def test_the_tuner_measures_once_and_reads_its_cache(
+    shape, axes, stepped, cache, monkeypatch
+):
     """A measured choice fits the device and is read back by the next process."""
-    first = choose(shape, axes)
+    first = choose(shape, axes, stepped=stepped)
     assert first is not None
     for built in filter(None, (first.line, first.column)):
         assert cl_fused_axis.fits(DEVICE, built)
+    if first.line is not None:
+        assert first.line.tile == stepped.lines
     monkeypatch.setattr(cl_tuning, "_measured", forbid)
-    assert choose(shape, axes) == first
+    assert choose(shape, axes, stepped=stepped) == first
     cl_tuning._SETTLED.clear()
-    assert choose(shape, axes) == first
+    assert choose(shape, axes, stepped=stepped) == first
+
+
+def test_a_pair_s_choice_is_not_a_field_s():
+    """Two fields and a pair of one shape are measured apart."""
+    key = functools.partial(cl_tuning._cache_key, DEVICE, (2, N, N), 2, potential=False)
+    kinds = {key(stepped=kind) for kind in Stepped}
+    assert len(kinds) == len(Stepped)
 
 
 def test_the_tuner_passes_over_a_shape_the_driver_refuses(cache, monkeypatch):

@@ -202,19 +202,21 @@ option and `FP_CONTRACT OFF`, so that it draws the bits of every other backend.
 
 On a GPU, the complex64 segments CUPY's fused-axis passes serve
 ([CUPY](#cupy)) run in the same passes here, built from the same source
-(`kernels/shared_source/fused_axis.h`): two passes a 2D step, one a 1D step,
-against VkFFT's separate transforms and the kernels between them. What a pass
+(`kernels/shared_source/fused_axis.h`), a `CNLSE` or a `DDGPE` pair and its
+drive included: two passes a 2D step, one a 1D step, against VkFFT's separate transforms and the kernels between them. What a pass
 is built with follows from what the device reports, its local memory and
 work-group size: the points a work-item holds, the columns a group takes,
 whether the real and imaginary parts cross local memory at once or in turn
 (half the local memory, twice the barriers), and the padding of a line. The
 backend measures these once per device, driver, grid shape, number of
-transformed axes and potential or none, races the fastest against VkFFT's
-step, and keeps the winner in `cl_tuning.json`
+transformed axes, potential or none, and for a field, a `CNLSE` pair or a
+`DDGPE` pair, races the fastest against VkFFT's step, and keeps the winner in `cl_tuning.json`
 ([Cache files](environment.md#cache-files)). A process that finds another one
-measuring steps on VkFFT meanwhile. Everything else keeps VkFFT's path:
-complex128, RK4, other lengths, driven, coupled and non-local segments,
-volumes, and OpenCL on a CPU (PoCL).
+measuring steps on VkFFT meanwhile. A `CNLSE` pair takes two lines in one
+group, so its longest lines need twice the local memory of a field's: with the
+32 KiB of an M3 Max, a pair 4096 points wide keeps VkFFT's path. So does
+everything else: complex128, RK4, other lengths, non-local segments, volumes,
+and OpenCL on a CPU (PoCL).
 
 ### MLX
 
