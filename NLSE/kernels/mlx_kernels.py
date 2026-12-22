@@ -597,7 +597,7 @@ def _loss_mode(alpha, dz, g, Isat, A=None, V=None):
         # exist for; the graph broadcasts it correctly.
         if A is not None and V.shape != A.shape:
             return LossMode.GENERAL
-    # Outside the iteration's range the frozen step applies, and only the
+    # Outside the series' range the frozen step applies, and only the
     # graph has it. LOSS_PER_STEP_LIMIT keeps a propagation well inside.
     if abs(2 * a * d) <= _LOSS_SOLVED_LIMIT:
         return LossMode.SOLVED
@@ -646,7 +646,7 @@ def _is_lossless(alpha):
     Emitting only the arm a *lossy* host scalar takes was tried too, since
     ``u = 2*alpha*dz`` is known there as well. It saves two selects and an
     exponential and measured nothing (1.54x against 1.51x, on 5-7% noise):
-    what the solved step costs MLX is the iteration, not the arm it drops.
+    what the solved step costs MLX is the series, not the arm it drops.
 
     Args:
         alpha (float or mx.array): Loss coefficient as the caller passed it.
@@ -1422,7 +1422,7 @@ def _propagate(A, propagator, axes):
 
 def _make_split_step(splitting, has_V, axes, mode=LossMode.GENERAL):
     # Chosen when the graph is compiled, as alpha and dz are host values: a
-    # lossless run never traces the iteration (mx.where evaluates both arms), and
+    # lossless run never traces the series (mx.where evaluates both arms), and
     # a solved one goes to the Metal kernel.
     match mode:
         case LossMode.SOLVED:

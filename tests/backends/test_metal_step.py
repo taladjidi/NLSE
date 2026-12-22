@@ -314,7 +314,7 @@ def test_a_phase_of_50_radians_matches_numpy(step):
     "u", [SOLVED_U, -SOLVED_U, FROZEN_U], ids=["solved", "gain", "frozen"]
 )
 def test_a_lossy_step_matches_the_loss_model(step, u):
-    """The solved iteration under ``|u| = 0.1``, the frozen ``exp(-alpha P dz)`` past it."""
+    """The solved step under ``|u| = 0.1``, the frozen ``exp(-alpha P dz)`` past it."""
     field = random_field()
     dz = u / (2 * LOSS_ALPHA)
     expected = nonlinear_reference(field, dz, alpha=LOSS_ALPHA)
