@@ -45,6 +45,10 @@ MAX_SHORTEST_WAVE_PHASE = 2.5
 STEP_RTOL = 1e-6
 # Index change, unitless, at the far end of a potential's ramp: a weak one.
 WEAK_POTENTIAL = 1e-6
+# A signed ramp, times the scale: the largest magnitude is the negative end.
+SIGNED_RANGE = (-2.0, 1.0)
+# Share of the flipped real ramp that is the imaginary part of a complex V.
+IMAGINARY_SHARE = 0.5
 # A run of 229 steps of 9.4e-6 m, its distance written as a decimal: in floats
 # distance / step is 229.00000000000003, and the leftover 4.6e-14 of a step.
 WHOLE_STEPS = 229
@@ -186,29 +190,45 @@ def test_one_amplifying_point_is_found(batch, backend):
         assert simu._density_is_pumped(backward=backward)
 
 
+@pytest.mark.parametrize("backend", AVAILABLE_BACKENDS)
+def test_a_nan_in_the_potential_does_not_hide_gain(backend):
+    """A NaN, which a peak reduction keeps or drops, leaves gain found."""
+    simu = make(NLSE, backend, n=N, alpha=0.0)
+    V = np.full((N, N), 1e-6j, dtype=np.complex64)
+    V[N // 2, N // 3] = -1e-6j
+    V[N // 4, N // 5] = np.nan
+    simu._precompute_step_constants(V, np.complex64)
+
+    assert simu._density_is_pumped()
+
+
 def _signed_potential(kind: str, batch: tuple, scale: float) -> np.ndarray:
     """Return a V whose largest magnitude is negative, another one per member."""
-    V = np.linspace(-2.0, 1.0, N * N, dtype=np.float32).reshape(N, N) * scale
+    V = np.linspace(*SIGNED_RANGE, N * N, dtype=np.float32).reshape(N, N) * scale
     if kind == "complex":
-        V = (V + 0.5j * V[::-1]).astype(np.complex64)
+        V = (V + IMAGINARY_SHARE * 1j * V[::-1]).astype(np.complex64)
     members = np.arange(1, math.prod(batch) + 1, dtype=np.float32)
     return V * members.reshape((*batch, 1, 1))
 
 
 @pytest.mark.parametrize("backend", AVAILABLE_BACKENDS)
-@pytest.mark.parametrize("cls", [NLSE, CNLSE], ids=lambda c: c.__name__)
+@pytest.mark.parametrize(
+    "cls, ratio",
+    [(NLSE, None), (CNLSE, 3), (CNLSE, 1 / 3)],
+    ids=["NLSE", "CNLSE-second larger", "CNLSE-second smaller"],
+)
 @pytest.mark.parametrize("batch", [(), (BATCH_SIZE,)], ids=["one", "batch"])
 @pytest.mark.parametrize("kind", ["real", "complex"])
-def test_the_potential_rate_is_the_largest_v_k_over_2(kind, batch, cls, backend):
+def test_the_potential_rate_is_the_largest_v_k_over_2(kind, batch, cls, ratio, backend):
     """``max |V k / 2|`` of each member; a pair takes the larger potential's."""
     simu = make(cls, backend, n=N)
     V = _signed_potential(kind, batch, WEAK_POTENTIAL)
+    expected = np.abs(V).max(axis=(-2, -1)) * simu.k / 2
     if cls is CNLSE:
-        V2 = 3 * V
+        V2 = ratio * V
         simu.set_medium(V, V2)
-        expected = np.abs(V2).max(axis=(-2, -1)) * simu.k2 / 2
-    else:
-        expected = np.abs(V).max(axis=(-2, -1)) * simu.k / 2
+        second = np.abs(V2).max(axis=(-2, -1)) * simu.k2 / 2
+        expected = np.maximum(expected, second)
     simu._precompute_step_constants(V, np.complex64)
 
     np.testing.assert_allclose(simu._local_linear_peaks(), expected, rtol=1e-6)
@@ -232,6 +252,23 @@ def test_an_absorbing_chi_table_pumps_a_backward_run_only():
 
     assert not simu._density_is_pumped()
     assert simu._density_is_pumped(backward=True)
+
+
+@pytest.mark.parametrize("backend", AVAILABLE_BACKENDS)
+def test_the_chi_limit_counts_the_potentials_absorption(backend):
+    """A lossless chi(I): the step goes as ``1 / sqrt(max |Im V|)``."""
+    simu = make(NLSE, backend, n=N)
+    chi = np.array([0, 1e-6], dtype=complex)
+    simu.chi = ChiTable(ln_intensity_min=0.0, ln_step=1.0, chi=chi, chi_zero=0j)
+    ramp = np.linspace(0, WEAK_POTENTIAL, N * N, dtype=np.float32).reshape(N, N)
+    limits = []
+    for share in (1, 4):
+        V = (WEAK_POTENTIAL + 1j * share * ramp).astype(np.complex64)
+        simu._precompute_step_constants(V, np.complex64)
+        limits.append(simu._chi_max_dz())
+
+    assert np.isfinite(limits).all()
+    assert limits[1] == pytest.approx(limits[0] / 2, rel=STEP_RTOL)
 
 
 @pytest.mark.filterwarnings("ignore:delta_z")

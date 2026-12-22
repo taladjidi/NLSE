@@ -645,8 +645,9 @@ class StepSize:
             return False
         direction = -1 if backward else 1
         loss = direction * V_scaled.imag
-        # |loss| - loss is nonzero only where loss < 0: its peak shows any gain.
-        return bool(np.any(self._member_peak(abs(loss) - loss) > 0))
+        # |loss| - loss is 0 but where loss < 0: its peak shows any gain. A NaN,
+        # which hides the rest, counts as gain.
+        return bool(np.any(self._member_peak(abs(loss) - loss) != 0))
 
     def _peak_interaction_rates(self, peaks: np.ndarray) -> Any:
         """Return ``|g| I / (1 + I / Isat)`` at each simulation's peak intensity.
