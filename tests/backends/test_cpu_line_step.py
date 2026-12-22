@@ -279,6 +279,8 @@ def line_solver(case):
             simu.alpha2 = 0
         elif "strong loss" in case:
             simu.alpha = STRONG_ALPHA
+            # The solver's own cap keeps the loss under the kernels' limit.
+            simu._capped_delta_z = lambda delta_z, *bounds, **options: delta_z
         elif "unsaturated" in case:
             simu.I_sat = simu.I_sat2 = np.inf
         if "batch" in case:
@@ -402,7 +404,7 @@ def test_a_long_lossless_line_keeps_its_norm(counting):
     def note(simu, A, z, i):
         norms.append(np.linalg.norm(np.asarray(A).astype(np.complex128)))
 
-    note.steps_ahead = lambda simu, z: LONG_STEPS // 10
+    note.steps_ahead = lambda simu, z, i: LONG_STEPS // 10
     simu.out_field(
         field,
         LONG_STEPS * SOLVER_STEP,
