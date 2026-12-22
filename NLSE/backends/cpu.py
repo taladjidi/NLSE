@@ -1,10 +1,11 @@
 """CPU backend implementation."""
 
+import math
 import threading
 from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import replace
-from functools import cached_property
+from functools import cached_property, partial
 from typing import Any
 
 import numpy as np
@@ -13,7 +14,7 @@ import numpy.typing as npt
 from ..kernels import batching, cpu as kernels_cpu
 from ..kernels.cpu import BLOCKED_AXES, _takes_factors, _takes_potential
 from ..kernels.cpu_blocked import BlockedStep, _scratch
-from ..kernels.cpu_spectral import Program, SpectralStep
+from ..kernels.cpu_spectral import Program, RK4Program, SpectralStep
 from . import cpu_fft, cpu_tuning, cpu_wisdom
 from .backend import NONLINEAR_SHARES, RUN_CACHE_SIZE, Backend, Method, Segment
 
@@ -187,7 +188,7 @@ class CPUPlan:
 
 
 class SpectralStepper:
-    """A split-step segment on a ``SpectralStep``, each run one call, in place.
+    """A split-step or RK4 segment on a ``SpectralStep``, each run one call, in place.
 
     A batch's members run one after the other, each on its own constants.
 
@@ -201,12 +202,12 @@ class SpectralStepper:
         self._step = step
         self._shape = segment.field.shape
         self._members = members
-        self._programs: dict[tuple, Program | None] = {}
+        self._programs: dict[tuple, Program | RK4Program | None] = {}
         self.retarget(segment)
 
     @property
     def steps(self) -> bool:
-        """Whether it steps the segment as last given: its propagator factors."""
+        """Whether it steps the segment as last given: its linear part separates."""
         return self._program is not None
 
     def advance(
@@ -216,7 +217,8 @@ class SpectralStepper:
 
         Returns:
             np.ndarray or None: The field, modified in place; None, nothing run, where
-            it is not one the step takes or ``retarget`` was given no factors.
+            it is not one the step takes or ``retarget`` was given a linear part
+            that does not separate.
 
         Raises:
             ValueError: If n_steps is below 1 or past the steps left.
@@ -228,15 +230,19 @@ class SpectralStepper:
         ):
             return None
         program, half = self._program, self._merged_half
-        program = replace(
-            program,
-            opening=program.opening + (half if opening else 0.0),
-            closing=(program.closing[0], -half if closing else 0.0),
-        )
+        if isinstance(program, RK4Program):
+            take = partial(self._step.rk4, program=program)
+        else:
+            program = replace(
+                program,
+                opening=program.opening + (half if opening else 0.0),
+                closing=(program.closing[0], -half if closing else 0.0),
+            )
+            take = partial(self._step.run, program=program)
         for plane, (V, medium) in zip(
             field.reshape(-1, *self._step.shape), self._members, strict=True
         ):
-            self._step.run(plane, program, V, medium, n_steps)
+            take(plane, V=V, medium=medium, n_steps=n_steps)
         self._left -= n_steps
         return field
 
@@ -244,7 +250,8 @@ class SpectralStepper:
         """Step the rest of the segment as ``segment`` says, as ``Stepper.retarget``."""
         key = (segment.delta_z, segment.merged)
         if key not in self._programs:
-            self._programs[key] = _spectral_program(segment, self._step)
+            build = _rk4_program if segment.method is Method.RK4 else _spectral_program
+            self._programs[key] = build(segment, self._step)
             if len(self._programs) > RUN_CACHE_SIZE:
                 del self._programs[next(iter(self._programs))]
         self._program = self._programs[key]
@@ -271,15 +278,15 @@ def _spectral_members(segment: Segment) -> list | None:
     Returns:
         list of tuple or None: ``(V, (alpha, g, Isat))`` per 2D field of the
             segment's, in its order: V of the grid's shape or None, floats. None
-            where the segment is not split steps of complex 2D fields, each on
-            its own through a Kerr medium of one value a constant a field.
+            where the segment is not split or RK4 steps of complex 2D fields, each
+            on its own through a Kerr medium of one value a constant a field.
     """
     field, V = segment.field, segment.V_scaled
     axes = len(BLOCKED_AXES)
     params = (segment.alpha_half, segment.g, segment.Isat)
     others = (segment.nl_response, segment.coupling, segment.drive, segment.chi)
     if (
-        segment.method is not Method.SPLIT_STEP
+        segment.method not in (Method.SPLIT_STEP, Method.RK4)
         or segment.splitting not in NONLINEAR_SHARES
         or segment.transform_axes != axes
         or any(other is not None for other in (*others, segment.hankel))
@@ -341,11 +348,22 @@ def _spectral_program(segment: Segment, step: SpectralStep) -> Program | None:
     )
 
 
+def _rk4_program(segment: Segment, step: SpectralStep) -> RK4Program | None:
+    """Return the segment's RK4 step, or None where its operator does not separate."""
+    (linear,) = segment.linear()
+    axes = None if linear.terms is None else linear.terms()
+    if axes is None:
+        return None
+    n_fft = math.prod(step.shape)
+    terms = tuple(np.ascontiguousarray(term / n_fft, dtype=step.dtype) for term in axes)
+    return RK4Program(terms, segment.delta_z)
+
+
 class CPUBackend(Backend):
     """CPU backend using NumPy, and FFTW in the native core for transforms.
 
-    Steps a split-step segment of uncoupled 2D fields natively on the grids a
-    ``SpectralStep`` holds (``open_segment``). Declares two blocked entry
+    Steps a split-step or RK4 segment of uncoupled 2D fields natively on the
+    grids a ``SpectralStep`` holds (``open_segment``). Declares two blocked entry
     points, taken where ``cpu_tuning`` measured a gain for the 2D grid: the split
     step (``has_linear_nonlinear_step``) and, plane by plane, the linear step
     alone (``has_blocked_linear_step``) for coupled, batched, non-local and
@@ -471,7 +489,7 @@ class CPUBackend(Backend):
         return np.exp(array)
 
     def open_segment(self, segment: Segment) -> SpectralStepper | None:
-        """Open split steps of uncoupled 2D fields on their grid's ``SpectralStep``.
+        """Open split or RK4 steps of uncoupled 2D fields on their ``SpectralStep``.
 
         None where the grid has none (``cpu_tuning.blocked_step``), and for
         every other segment: the solver steps those.

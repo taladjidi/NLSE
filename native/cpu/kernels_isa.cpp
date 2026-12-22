@@ -442,19 +442,36 @@ void run(const Elements &elements, const Reads<T> &r, const Scalars<T> &s, std::
     run_with<Step, S, P>(elements, r, broadcast(s), start, stop);
 }
 
-// RK4's nonlinear slope: k += (-alpha s + i (inter s + V)) A, the coupled
+// RK4's nonlinear slope, k = w A with w = -alpha s + i (inter s + V), the coupled
 // saturation and interaction serving one component too (sq2 = 0, inv_isat2 =
-// 0 add nothing). Read at element i, k may be the field.
+// 0 add nothing).
+template <class F>
+void slope_factor(F &wr, F &wi, const Point<F> &p, const Coefficients<F> &c) {
+    F sat = coupled_saturation(p, c);
+    wr = nmad(c.alpha, sat, -p.vi);
+    wi = mad(coupled_interaction(p, c), sat, p.vr);
+}
+
+// It in the field's place, as a step.
+struct Slope {
+    template <class F>
+    static void apply(F &re, F &im, const Point<F> &p, const Coefficients<F> &c) {
+        F wr, wi;
+        slope_factor(wr, wi, p, c);
+        F x = nmad(wi, im, wr * re);
+        im = mad(wi, re, wr * im);
+        re = x;
+    }
+};
+
+// It added to k, read at element i: k may be the field.
 template <class F, Source S, Potential P, class T, class C>
 void slope_at(T *k, const T *field, const Reads<T> &r, std::size_t i, const C &coefficients) {
-    F re, im, kr, ki;
+    F re, im, kr, ki, wr, wi;
     load_complex(field + 2 * i, re, im);
     load_complex(k + 2 * i, kr, ki);
     Point<F> p = load_point<S, P>(r, i, re, im);
-    Coefficients<F> c = coefficients_at<F>(coefficients, i);
-    F sat = coupled_saturation(p, c);
-    F wr = nmad(c.alpha, sat, -p.vi);
-    F wi = mad(coupled_interaction(p, c), sat, p.vr);
+    slope_factor(wr, wi, p, coefficients_at<F>(coefficients, i));
     store_complex(k + 2 * i, nmad(wi, im, mad(wr, re, kr)), mad(wi, re, mad(wr, im, ki)));
 }
 
@@ -724,6 +741,20 @@ void step_split(const T *in, T *out, const T *old, T scale, const T *potential,
     } else {
         branch<Source::Field>(Split<T, true>{in, out, old, scale}, r, complex_potential, s, 0,
                               count);
+    }
+}
+
+template <class T>
+void slope_split(const T *in, T *out, T scale, const T *potential, bool complex_potential,
+                 Scalars<T> s, std::size_t count) {
+    const Split<T, false> elements{in, out, nullptr, scale};
+    const Reads<T> r{nullptr, nullptr, potential};
+    if (potential == nullptr) {
+        run<Slope, Source::Field, Potential::None>(elements, r, s, 0, count);
+    } else if (complex_potential) {
+        run<Slope, Source::Field, Potential::Complex>(elements, r, s, 0, count);
+    } else {
+        run<Slope, Source::Field, Potential::Real>(elements, r, s, 0, count);
     }
 }
 
@@ -1073,12 +1104,14 @@ extern const Isa isa = {
      rabi<float>, reservoir<float>, axpy<float>, slope<float>, propagate<float>,
      propagate_offset<float>, gather_columns<float>, scatter_columns<float>,
      chi_medium<float>, grid_step<float>, grid_slope<float>, radial_rows<float>,
-     step_split<float>, F32::lanes, spectral_columns<float>, spectral_rows<float>},
+     step_split<float>, slope_split<float>, F32::lanes, spectral_columns<float>,
+     spectral_stage<float>, spectral_rows<float>},
     {step<double>, step_given<double>, step_coupled<double>, square_mod<double>,
      rabi<double>, reservoir<double>, axpy<double>, slope<double>, propagate<double>,
      propagate_offset<double>, gather_columns<double>, scatter_columns<double>,
      chi_medium<double>, grid_step<double>, grid_slope<double>, radial_rows<double>,
-     step_split<double>, F64::lanes, spectral_columns<double>, spectral_rows<double>},
+     step_split<double>, slope_split<double>, F64::lanes, spectral_columns<double>,
+     spectral_stage<double>, spectral_rows<double>},
     fma_probe,
 };
 

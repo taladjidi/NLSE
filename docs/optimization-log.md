@@ -4344,6 +4344,31 @@ What this leaves: @@SHARE@@ There are no AVX-512 kernels in the library, so none
 here; neither machine has the instructions. From 16384 rows on, an eighth of a
 column leaves a 512 KB L2 again: a second outer level would be the way.
 
+### RK4 in the mixed domain on the CPU (2026-12-22)
+
+An RK4 step ran its eight transforms unblocked, each slope opening on a
+single-threaded copy of the field: 624 B a point. On the grids of the mixed-domain
+split step (above), with one value of each parameter a field, the native library
+now runs whole RK4 runs on the same passes. Stage by stage, with y the stage's
+field, k its slope, s the slopes' weighted sum and u the step's field, all held
+transformed along x:
+
+- the row pass takes y back along x, evaluates the nonlinear slope there and
+  leaves its transform;
+- the column pass adds the linear slope (the operator times y, along y) to it and,
+  in the same pass, updates s and writes the next y, or u at the last stage.
+
+That is eight passes and 232 B a point, no copy, and three more fields in the
+plan, allocated by the first RK4 run. A batch's members run one after the other.
+Non-local, chi(I) and coupled runs, parameters that vary over the grid, and other
+lengths keep the slopes through FFTW.
+
+@@TABLE2@@
+
+Not done: low-storage forms of classic RK4 with three registers (Blum's) save
+one field of traffic in some stages and add a combination to each; and an
+out-of-place FFTW plan for the runs left on the host path, whose copy stays.
+
 ## OpenCL (PyOpenCL + VkFFT)
 
 **Native OpenCL C kernels instead of PyOpenCL array expressions — deployed.**
@@ -7252,7 +7277,9 @@ already have. Closed on CPU since: those numba functions are gone, and the
 native kernels take a lossless real potential as a rotation alone
 (`SolvedV<false>` with `mul_cis`, `native/cpu/kernels_isa.cpp`).
 
-**RK4's copy before each CPU transform.** A slope starts with `k[:] = A_in`
+**RK4's copy before each CPU transform.** Closed for the grids of powers of two
+("RK4 in the mixed domain on the CPU"); what follows holds for the runs still on
+the host path. A slope starts with `k[:] = A_in`
 (`_RK4_rhs` in `solvers/nlse.py`), a single-threaded numpy copy, because the
 CPU plans transform in place; CUPY and OpenCL transform inside their fused stage and
 never run this slope when `nl_length` is 0 (a non-local run still does), and MLX's

@@ -1,4 +1,4 @@
-"""The CPU split step on power-of-two grids, held transformed along x between steps.
+"""The CPU split step and RK4 on power-of-two grids, held transformed along x.
 
 The blocked step (``cpu_blocked``) takes three passes over the field a step: the
 rows forward, the columns there and back with the propagator between, the rows
@@ -15,10 +15,15 @@ FFTW's plans always put it in. They take powers of two; FFTW and the blocked ste
 keep the other grids. complex64 steps by increment, as there: a run of several
 steps adds each to the transformed field, a run of one step each sub-step to the
 field itself.
+
+An RK4 stage is the same two passes: its field's rows back, their nonlinear
+slope and that forward, then the columns, which add the linear slope and leave
+the next stage's field, so a step takes eight.
 """
 
 import ctypes
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
@@ -51,7 +56,24 @@ class _Run(ctypes.Structure):
     ]
 
 
+class _RK4Run(ctypes.Structure):
+    """``nlse_cpu_spectral_rk4_run`` of nlse_cpu_spectral.h, field for field."""
+
+    _fields_ = [
+        ("n_steps", _SIZE),
+        ("h", _DOUBLE),
+        ("rows", _POINTER),
+        ("offsets", _POINTER),
+        ("potential", _POINTER),
+        ("complex_potential", _INT),
+        ("alpha", _DOUBLE),
+        ("g", _DOUBLE),
+        ("isat", _DOUBLE),
+    ]
+
+
 _EXECUTE = _bind("nlse_cpu_spectral_execute", _POINTER, _POINTER, ctypes.POINTER(_Run))
+_RK4 = _bind("nlse_cpu_spectral_rk4", _POINTER, _POINTER, ctypes.POINTER(_RK4Run))
 _LIB.nlse_cpu_spectral_create.argtypes = (_SIZE,) * 4
 _LIB.nlse_cpu_spectral_create.restype = _POINTER
 _LIB.nlse_cpu_spectral_destroy.argtypes = (_POINTER,)
@@ -75,17 +97,30 @@ class Program:
     closing: tuple
 
 
+@dataclass(frozen=True)
+class RK4Program:
+    """The RK4 steps of a run: ``delta_z`` and the linear operator.
+
+    ``terms`` is ``(rows, offsets)``, ny and nx complex in FFT order, the
+    operator ``rows[ky] + offsets[kx]`` with the transforms' 1/N in it.
+    """
+
+    terms: tuple
+    delta_z: float
+
+
 def holds(shape: tuple) -> bool:
     """Whether a ``SpectralStep`` takes the grid: powers of two, ``MIN_POINTS`` or more."""
     return all(n >= MIN_POINTS and n & (n - 1) == 0 for n in shape)
 
 
 class SpectralStep:
-    """Split steps on one grid, held transformed along x from one to the next.
+    """Split or RK4 steps on one grid, held transformed along x from one to the next.
 
-    ``run`` takes several; called, or by ``linear``, it takes one as a
+    ``run`` and ``rk4`` take several; called, or by ``linear``, it takes one as a
     ``BlockedStep`` does. One run at a time per ``SpectralStep``: it holds the
-    transformed field, a field-sized buffer, and the scratch of every thread.
+    transformed field, a field-sized buffer, and the scratch of every thread;
+    from its first ``rk4`` on, three more buffers of the field's size.
 
     Args:
         shape (tuple of int): ``(NY, NX)`` of the field, which ``holds`` takes.
@@ -162,22 +197,49 @@ class SpectralStep:
                 field is read-only.
             RuntimeError: If the library refuses the run.
         """
-        _require(field, self.shape, self.dtype, "field")
-        if not field.flags.writeable:
-            raise ValueError("spectral step: the field is read-only")
         run = _Run(n_steps=n_steps, substeps=len(program.factors))
         run.opening, run.closing = program.opening, program.closing
-        run.alpha, run.g, run.isat = medium
-        if V is not None:
-            V, run.complex_potential = _potential(V, field, "spectral step")
-            run.potential = V.ctypes.data
         for k, factors in enumerate(program.factors):
             self._require_factors(factors)
             run.lengths[k] = program.lengths[k]
             for into, factor in zip((run.rows, run.columns, run.offsets), factors):
                 into[k] = factor.ctypes.data
+        return self._execute(_EXECUTE, run, field, V, medium)
+
+    def rk4(
+        self,
+        field: np.ndarray,
+        program: RK4Program,
+        V: np.ndarray | None,
+        medium: tuple,
+        n_steps: int,
+    ) -> np.ndarray:
+        """Take ``n_steps`` RK4 steps in place: arguments and errors as ``run``'s."""
+        rows, offsets = program.terms
+        _require(rows, self.shape[:1], self.dtype, "row term")
+        _require(offsets, self.shape[1:], self.dtype, "column term")
+        run = _RK4Run(n_steps=n_steps, h=program.delta_z)
+        run.rows, run.offsets = rows.ctypes.data, offsets.ctypes.data
+        return self._execute(_RK4, run, field, V, medium)
+
+    def _execute(
+        self,
+        entry: Callable,
+        run: _Run | _RK4Run,
+        field: np.ndarray,
+        V: np.ndarray | None,
+        medium: tuple,
+    ) -> np.ndarray:
+        """Give ``run`` the medium and call ``entry`` on the field, as ``run`` says."""
+        _require(field, self.shape, self.dtype, "field")
+        if not field.flags.writeable:
+            raise ValueError("spectral step: the field is read-only")
+        run.alpha, run.g, run.isat = medium
+        if V is not None:
+            V, run.complex_potential = _potential(V, field, "spectral step")
+            run.potential = V.ctypes.data
         with self._lock:
-            status = _EXECUTE(self._handle, field.ctypes.data, ctypes.byref(run))
+            status = entry(self._handle, field.ctypes.data, ctypes.byref(run))
         _check(status, "spectral step")
         return field
 

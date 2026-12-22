@@ -135,6 +135,9 @@ class LinearStep:
     # where the field steps by increment, or None where the dispersion has a
     # cross term or the propagator is not one the solver built.
     factors: tuple | None
+    # RK4's: called, (rows, columns) complex128 whose sum is the operator, no
+    # 1/N in it, or None where it has a cross term. None: not one the solver built.
+    terms: Callable[[], tuple | None] | None = None
 
 
 @dataclass(frozen=True)

@@ -1,5 +1,5 @@
-// The split step in the mixed domain (include/nlse_cpu_spectral.h): plans, and
-// the passes of a run on the core's pool.
+// The split step and RK4 in the mixed domain (include/nlse_cpu_spectral.h):
+// plans, and the passes of a run on the core's pool.
 #include "spectral.h"
 
 #include <atomic>
@@ -23,6 +23,7 @@ namespace {
 using nlse::kernels::at_width;
 using nlse::kernels::RowPass;
 using nlse::kernels::Spectral;
+using nlse::kernels::Stage;
 using nlse::kernels::table;
 
 // Bytes of a huge page of x86-64 Linux, on which the state is laid out: a
@@ -35,6 +36,10 @@ constexpr std::size_t PAD_LINES = 5;
 
 // Rows j, and those each joins, one share of a row pass takes at once.
 constexpr std::size_t TASK_ROWS = 4;
+
+// Fields RK4's stages take besides the state: the next one's, a slope and the
+// sum of the slopes.
+constexpr std::size_t STAGE_FIELDS = 3;
 
 // The frequency of row b of a bit-reversed transform, in turns.
 double turns(std::size_t b) {
@@ -50,6 +55,25 @@ void put_turn(T *re, T *im, double turn) {
     *im = static_cast<T>(std::sin(angle));
 }
 
+// `count` Ts on huge pages where the system has them, or null.
+template <class T>
+T *allocate(std::size_t count) {
+    void *memory =
+        ::operator new(count * sizeof(T), std::align_val_t{ALIGNMENT}, std::nothrow);
+#if defined(__linux__)
+    // Advice: a kernel without huge pages runs the plan on small ones.
+    if (memory != nullptr) (void)madvise(memory, count * sizeof(T), MADV_HUGEPAGE);
+#endif
+    return static_cast<T *>(memory);
+}
+
+// Ts of a field laid out as the state. A row more than the grid's: the passes
+// prefetch the one after the last.
+template <class T>
+std::size_t state_size(const Spectral<T> &run) {
+    return (run.ny + 1) * run.stride;
+}
+
 template <class T>
 struct Plan {
     Spectral<T> run{};
@@ -57,8 +81,12 @@ struct Plan {
     T *memory = nullptr;  // one allocation, all below in it
     T *scratch = nullptr, *twiddles = nullptr, *lane_twiddles = nullptr;
     T *rows = nullptr, *columns = nullptr, *offsets = nullptr;  // one of each a sub-step
+    T *stages = nullptr;  // RK4's STAGE_FIELDS, from its first run on
 
-    ~Plan() { ::operator delete(memory, std::align_val_t{ALIGNMENT}); }
+    ~Plan() {
+        ::operator delete(memory, std::align_val_t{ALIGNMENT});
+        ::operator delete(stages, std::align_val_t{ALIGNMENT});
+    }
 };
 
 template <class T>
@@ -100,22 +128,15 @@ Plan<T> *create(std::size_t ny, std::size_t nx, std::size_t parts) {
     run.stride = 2 * nx + PAD_LINES * LINE;
     plan->parts = parts;
     plan->scratch_size = spectral_scratch(run) + PAD_LINES * LINE;
-    // A row more than the state's: the passes prefetch the one after the last.
-    const std::size_t state = (ny + 1) * run.stride, scratch = parts * plan->scratch_size;
+    const std::size_t state = state_size(run), scratch = parts * plan->scratch_size;
     const std::size_t twiddles = 2 * TWIDDLES * std::max(ny, nx) / 4;
     const std::size_t size = state + scratch + twiddles + 2 * nx + 2 * SUBSTEPS * (ny + 2 * nx);
-    plan->memory = static_cast<T *>(
-        ::operator new(size * sizeof(T), std::align_val_t{ALIGNMENT}, std::nothrow));
+    plan->memory = allocate<T>(size);
     if (plan->memory == nullptr) {
         delete plan;
         return nullptr;
     }
-#if defined(__linux__)
-    // Advice: a kernel without huge pages runs the plan on small ones.
-    (void)madvise(plan->memory, size * sizeof(T), MADV_HUGEPAGE);
-#endif
-    run.state = plan->memory;
-    plan->scratch = run.state + state;
+    plan->scratch = plan->memory + state;
     plan->twiddles = plan->scratch + scratch;
     plan->lane_twiddles = plan->twiddles + twiddles;
     plan->rows = plan->lane_twiddles + 2 * nx;
@@ -142,6 +163,17 @@ void put_along_x(const Plan<T> &plan, const T *factor, T scale, T *out) {
     }
 }
 
+// `factor`'s ny values in the order of the block's rows, times scale.
+template <class T>
+void put_along_y(const Plan<T> &plan, const T *factor, T scale, T *out) {
+    const std::size_t ny = plan.run.ny;
+    for (std::size_t b = 0; b < ny; ++b) {
+        const auto row = static_cast<std::size_t>(turns(b) * static_cast<double>(ny));
+        out[2 * b] = scale * factor[2 * row];
+        out[2 * b + 1] = scale * factor[2 * row + 1];
+    }
+}
+
 // What the factors, which carry 1/(nx ny), are multiplied by: the row pass
 // divides what it writes by the levels it transforms, nx and the outermost along
 // y, so that the state means the same before and after a column pass.
@@ -153,15 +185,10 @@ T factor_scale(const Spectral<T> &run) {
 // Sub-step k's factors, in the transforms' order.
 template <class T>
 void put_factors(Plan<T> &plan, const nlse_cpu_spectral_run &run, std::size_t k) {
-    const std::size_t ny = plan.run.ny, nx = plan.run.nx;
+    const std::size_t nx = plan.run.nx;
     const T scale = factor_scale(plan.run);
-    const T *rows = static_cast<const T *>(run.rows[k]);
-    T *out = plan.rows + 2 * k * ny;
-    for (std::size_t b = 0; b < ny; ++b) {
-        const auto row = static_cast<std::size_t>(turns(b) * static_cast<double>(ny));
-        out[2 * b] = scale * rows[2 * row];
-        out[2 * b + 1] = scale * rows[2 * row + 1];
-    }
+    put_along_y(plan, static_cast<const T *>(run.rows[k]), scale,
+                plan.rows + 2 * k * plan.run.ny);
     put_along_x(plan, static_cast<const T *>(run.columns[k]), T(1), plan.columns + 2 * k * nx);
     if (run.offsets[k] != nullptr) {
         put_along_x(plan, static_cast<const T *>(run.offsets[k]), scale,
@@ -169,13 +196,16 @@ void put_factors(Plan<T> &plan, const nlse_cpu_spectral_run &run, std::size_t k)
     }
 }
 
+enum class Over { Rows, Columns, Stage };
+
 // One pass: every share takes tasks from `next` until none is left, on scratch
 // of its own.
 template <class T>
 struct Pass {
     const Plan<T> &plan;
-    bool columns;
-    RowPass rows;
+    Over over;
+    RowPass rows;  // Over::Rows'
+    Stage stage;   // Over::Stage's
     std::size_t tasks;
     std::atomic<std::size_t> next{0};
 };
@@ -187,23 +217,29 @@ void take_tasks(void *context, std::size_t share) {
     T *scratch = pass.plan.scratch + share * pass.plan.scratch_size;
     for (;;) {
         const std::size_t task = pass.next.fetch_add(1, std::memory_order_relaxed);
-        if (task >= pass.tasks) {
-            break;
-        } else if (pass.columns) {
-            run.kernels->spectral_columns(run, task, scratch);
-        } else {
+        if (task >= pass.tasks) break;
+        switch (pass.over) {
+        case Over::Rows:
             for (std::size_t j = task * TASK_ROWS; j < (task + 1) * TASK_ROWS; ++j) {
                 run.kernels->spectral_rows(run, pass.rows, j, scratch);
             }
+            break;
+        case Over::Columns:
+            run.kernels->spectral_columns(run, task, scratch);
+            break;
+        case Over::Stage:
+            run.kernels->spectral_stage(run, pass.stage, task, scratch);
+            break;
         }
     }
 }
 
+// The column pass, or `stage`'s where over is Over::Stage.
 template <class T>
-int run_columns(const Plan<T> &plan) {
+int run_columns(const Plan<T> &plan, Over over = Over::Columns, Stage stage = Stage::First) {
     using namespace nlse::kernels;
     const std::size_t bands = 2 * plan.run.nx * sizeof(T) / (BAND_LINES * LINE_BYTES);
-    Pass<T> pass{plan, true, RowPass::Turn, bands * plan.run.outer};
+    Pass<T> pass{plan, over, RowPass::Turn, stage, bands * plan.run.outer};
     return nlse::pool::parallel_for(plan.parts, take_tasks<T>, &pass);
 }
 
@@ -211,7 +247,7 @@ template <class T>
 int run_rows(Plan<T> &plan, RowPass rows, const double (&lengths)[2]) {
     plan.run.lengths[0] = static_cast<T>(lengths[0]);
     plan.run.lengths[1] = static_cast<T>(lengths[1]);
-    Pass<T> pass{plan, false, rows, plan.run.ny / plan.run.outer / TASK_ROWS};
+    Pass<T> pass{plan, Over::Rows, rows, Stage::First, plan.run.ny / plan.run.outer / TASK_ROWS};
     return nlse::pool::parallel_for(plan.parts, take_tasks<T>, &pass);
 }
 
@@ -256,14 +292,21 @@ int run_turns(Plan<T> &plan, const nlse_cpu_spectral_run &run, std::size_t first
     return status;
 }
 
-template <class T>
-int execute(Plan<T> &plan, T *field, const nlse_cpu_spectral_run &run) {
+// The field a run steps and what it steps through, the state in its own place.
+template <class T, class Run>
+void put_medium(Plan<T> &plan, T *field, const Run &run) {
     Spectral<T> &s = plan.run;
-    for (std::size_t k = 0; k < run.substeps; ++k) put_factors(plan, run, k);
+    s.state = s.into = plan.memory;
     s.field = field;
     s.potential = static_cast<const T *>(run.potential);
     s.complex_potential = run.complex_potential != 0;
     s.scalars = at_width<T>(0, run.alpha, run.g, run.isat);
+}
+
+template <class T>
+int execute(Plan<T> &plan, T *field, const nlse_cpu_spectral_run &run) {
+    for (std::size_t k = 0; k < run.substeps; ++k) put_factors(plan, run, k);
+    put_medium(plan, field, run);
     int status = NLSE_CPU_OK;
     if (run.n_steps == 1 && run.offsets[0] != nullptr) {
         // Runs of one step follow each other: the round-off of leaving the field
@@ -274,6 +317,57 @@ int execute(Plan<T> &plan, T *field, const nlse_cpu_spectral_run &run) {
         }
     } else {
         status = run_turns(plan, run, 0, run.n_steps * run.substeps, run.opening, run.closing);
+    }
+    return status == NLSE_CPU_OK ? NLSE_CPU_OK : NLSE_CPU_NO_THREADS;
+}
+
+// Stage `index` of the four of a step of h: y' = L y + slope(y) in the mixed
+// domain, the row pass its second term, the column pass its first and the sums.
+template <class T>
+int run_stage(Plan<T> &plan, int index, double h) {
+    constexpr Stage KINDS[] = {Stage::First, Stage::Middle, Stage::Middle, Stage::Last};
+    const double reach[] = {h / 2, h / 2, h, h / 6};  // of the slope the next field takes
+    constexpr double NOTHING[2] = {0, 0};
+    Spectral<T> &s = plan.run;
+    const Stage kind = KINDS[index];
+    T *const following = plan.stages;
+    s.state = kind == Stage::First ? s.base : following;
+    s.next = kind == Stage::Last ? s.base : following;
+    s.into = kind == Stage::Middle ? s.slopes : s.sum;
+    s.accumulate = kind == Stage::Last;
+    s.reach = static_cast<T>(reach[index]);
+    const int status = run_rows(plan, RowPass::Slope, NOTHING);
+    return status == NLSE_CPU_OK ? run_columns(plan, Over::Stage, kind) : status;
+}
+
+template <class T>
+int execute_rk4(Plan<T> &plan, T *field, const nlse_cpu_spectral_rk4_run &run) {
+    constexpr int STAGES = 4;
+    constexpr double NOTHING[2] = {0, 0};
+    Spectral<T> &s = plan.run;
+    const std::size_t size = state_size(s);
+    if (plan.stages == nullptr) plan.stages = allocate<T>(STAGE_FIELDS * size);
+    if (plan.stages == nullptr) return NLSE_CPU_NO_MEMORY;
+    const T scale = factor_scale(s);
+    put_along_y(plan, static_cast<const T *>(run.rows), scale, plan.rows);
+    put_along_x(plan, static_cast<const T *>(run.offsets), scale, plan.offsets);
+    put_medium(plan, field, run);
+    s.rows = plan.rows;
+    s.columns = nullptr;
+    s.offsets = plan.offsets;
+    s.base = plan.memory;
+    s.slopes = plan.stages + size;
+    s.sum = s.slopes + size;
+    // One complex64 step adds its increment to the field, as execute's.
+    const bool add = sizeof(T) == sizeof(float) && run.n_steps == 1;
+    s.keep = add ? T(0) : T(1);
+    int status = run_rows(plan, RowPass::Enter, NOTHING);
+    for (std::size_t i = 0; status == NLSE_CPU_OK && i < STAGES * run.n_steps; ++i) {
+        status = run_stage(plan, static_cast<int>(i % STAGES), run.h);
+    }
+    s.state = s.base;
+    if (status == NLSE_CPU_OK) {
+        status = run_rows(plan, add ? RowPass::Add : RowPass::Leave, NOTHING);
     }
     return status == NLSE_CPU_OK ? NLSE_CPU_OK : NLSE_CPU_NO_THREADS;
 }
@@ -325,5 +419,17 @@ int nlse_cpu_spectral_execute(nlse_cpu_spectral_plan *plan, void *field,
         return execute(*plan->c64, static_cast<float *>(field), *run);
     } else {
         return execute(*plan->c128, static_cast<double *>(field), *run);
+    }
+}
+
+int nlse_cpu_spectral_rk4(nlse_cpu_spectral_plan *plan, void *field,
+                          const nlse_cpu_spectral_rk4_run *run) {
+    if (plan == nullptr || field == nullptr || run == nullptr || run->n_steps == 0 ||
+        run->rows == nullptr || run->offsets == nullptr) {
+        return NLSE_CPU_BAD_ARGUMENT;
+    } else if (plan->c64 != nullptr) {
+        return execute_rk4(*plan->c64, static_cast<float *>(field), *run);
+    } else {
+        return execute_rk4(*plan->c128, static_cast<double *>(field), *run);
     }
 }

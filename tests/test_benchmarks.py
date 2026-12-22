@@ -69,6 +69,8 @@ SEPARATE_BYTES = 112  # 2 transforms of 4c, propagator 3c, nonlinear 2c, + c: 14
 ACCUMULATED_BYTES = 128  # 2 transforms of 4c, increment 3c, add 3c, nonlinear 2c: 16c
 CALLBACK_BYTES = 72  # the 2 transforms, + c: 9c
 BLOCKED_BYTES = 56  # 3 passes, each reading and writing the field, + c: 7c
+# 29c: u to s, u s to s y; y to k, y k u s to s y, twice; y s to s, y s u to u.
+MIXED_RK4_BYTES = 232
 MIXED_BYTES = 32  # a column and a row pass, each reading and writing: 4c
 FUSED_BYTES = 40  # CUPY's column and line passes, each reading and writing, + c: 5c
 # Metal: the nonlinear pass, 4 transforms of one axis and the propagator, + c:
@@ -320,12 +322,13 @@ def test_a_split_step_is_charged_what_its_path_moves(path, expected, splitting):
     assert cost == (expected, SPLIT_STEP_FLOPS_1024, 1.0)
 
 
-def test_rk4_is_charged_its_separate_passes():
-    """Four slopes and the stage updates, as before the paths were told apart."""
-    cost = roofline.step_cost(
-        Method.RK4, Splitting.LIE, 1024, COMPLEX64, path="separate"
-    )
-    assert cost == (RK4_BYTES, RK4_FLOPS_1024, 4.0)
+@pytest.mark.parametrize(
+    "path,expected", [("separate", RK4_BYTES), ("mixed", MIXED_RK4_BYTES)]
+)
+def test_rk4_is_charged_its_passes(path, expected):
+    """Four slopes and the stage updates; in the mixed domain, two passes a stage."""
+    cost = roofline.step_cost(Method.RK4, Splitting.LIE, 1024, COMPLEX64, path=path)
+    assert cost == (expected, RK4_FLOPS_1024, 4.0)
 
 
 @pytest.mark.parametrize(

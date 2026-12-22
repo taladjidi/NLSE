@@ -48,6 +48,15 @@ enum class RowPass : int {
     Turn,   // state = FFT(N(IFFT(state))), by its increment at complex64
     Leave,  // field = N(IFFT(state))
     Add,    // field = N(field + IFFT(state)): the state is an increment
+    Slope,  // into = FFT(slope(IFFT(state))), RK4's nonlinear one
+};
+
+// What the column pass of an RK4 stage does with its slope K: L state, the
+// linear part, added to the nonlinear one the row pass left.
+enum class Stage : int {
+    First,   // sum = K = sum + L state; next = base + reach K
+    Middle,  // K = slopes + L state; sum += 2 K; next = base + reach K
+    Last,    // next = keep base + reach (sum + L state)
 };
 
 // One plan and what its next pass reads. Lengths in elements of T; vectors are
@@ -64,10 +73,14 @@ struct Spectral {
     const T *twiddles, *lane_twiddles;
     T *state;
     // The propagator's factors in the transforms' order: rows interleaved,
-    // columns and offsets split. offsets null: rows columns, else
-    // (rows + offsets) columns.
+    // columns and offsets split. offsets null: rows columns, columns null:
+    // rows + offsets, else (rows + offsets) columns.
     const T *rows, *columns, *offsets;
-    bool accumulate;  // whether the column pass adds its product to the state
+    T *into;          // laid out as the state: what the row pass writes, or adds to
+    bool accumulate;  // whether a pass adds: the column pass to the state, a row pass to `into`
+    // An RK4 stage's (Stage), laid out as the state; `next` may be the state or `base`.
+    T *base, *slopes, *sum, *next;
+    T reach, keep;
     T *field;
     const T *potential;
     bool complex_potential;
@@ -89,6 +102,8 @@ namespace NLSE_ISA {
 // block of a band, a row pass one a row j < ny / outer and those it joins.
 template <class T>
 void spectral_columns(const Spectral<T> &run, std::size_t task, T *scratch);
+template <class T>
+void spectral_stage(const Spectral<T> &run, Stage stage, std::size_t task, T *scratch);
 template <class T>
 void spectral_rows(const Spectral<T> &run, RowPass pass, std::size_t j, T *scratch);
 }  // namespace NLSE_ISA

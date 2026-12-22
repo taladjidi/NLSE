@@ -117,7 +117,7 @@ its path, complex64, the increment's read included (`step_cost` in
 | mixed | the CPU's step in the mixed domain, grids of powers of two | 32 | 6.88–8.13 |
 
 Classic RK4 is charged its separate passes, 624 B and 872 to 1032 flops a
-point.
+point; in the CPU's mixed domain it moves 232 B.
 
 ## Why
 

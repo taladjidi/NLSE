@@ -202,10 +202,12 @@ CPU_OK = 0
 CPU_NO_THREADS = -1  # the pool could not start: nothing ran
 CPU_BAD_ARGUMENT = -2  # a null array or a bad size
 CPU_TRANSFORM_FAILED = -3  # a transform of the blocked or increment step
+CPU_NO_MEMORY = -4  # a buffer could not be allocated: nothing ran
 _NATIVE_STATUS = {
     CPU_NO_THREADS: "its thread pool could not start",
     CPU_BAD_ARGUMENT: "a null array or a bad size",
     CPU_TRANSFORM_FAILED: "a transform failed",
+    CPU_NO_MEMORY: "not enough memory",
 }
 _THREADS_VARIABLE = "NLSE_CPU_THREADS"  # the pool's thread count (docs/environment.md)
 _THREADS_MAX = 2**31 - 1  # the C int nlse_cpu_set_threads takes (nlse_cpu.h)

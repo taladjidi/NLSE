@@ -1,17 +1,17 @@
-"""The CPU split step held transformed along x, the segment on it, and its tuning."""
+"""The CPU split step and RK4 held transformed along x, their segment, the tuning."""
 
 from functools import partial
 
 import numpy as np
 import pytest
 from helpers import WINDOW, make
-from NLSE import CNLSE, NLSE, Splitting
+from NLSE import CNLSE, NLSE, Method, Splitting
 from NLSE.backends import cpu_tuning, tune_cpu_step
 from NLSE.backends.backend import NONLINEAR_SHARES
 from NLSE.backends.cpu import CPUBackend, SpectralStepper
 from NLSE.kernels import cpu as kernels, cpu_spectral
 from NLSE.kernels.cpu_blocked import BlockedStep
-from NLSE.kernels.cpu_spectral import Program, SpectralStep
+from NLSE.kernels.cpu_spectral import Program, RK4Program, SpectralStep
 from NLSE.solvers.nlse import _increment_factors
 
 from .test_cpu_native_kernels import available_isas
@@ -43,6 +43,9 @@ SUBSTEPS = {
     Splitting.STRANG: (1.0,),
     Splitting.YOSHIDA: (1.35, -1.7, 1.35),
 }
+# RK4's step and the largest term of its operator along an axis: |h D| < 0.4.
+RK4_STEP = 0.05
+RK4_TERM = 4.0
 N = 64  # solver grid of the end-to-end tests
 SOLVER_STEP = 1e-4  # m, inside the solver's step limits
 SOLVER_STEPS = 12
@@ -248,6 +251,103 @@ def test_a_run_cut_at_every_step_keeps_the_norm(splitting):
     assert kept == pytest.approx(1, abs=CUT_ATOL)
 
 
+def rk4_slope(field, V, terms, medium):
+    """Return RK4's slope in complex128: numpy's transforms, the medium's formula."""
+    alpha, g, isat = medium
+    rows, offsets = terms
+    intensity = np.abs(field) ** 2
+    rate = (1j * g * intensity - alpha) / (1 + intensity / isat)
+    rate = rate if V is None else rate + 1j * V.astype(np.complex128)
+    linear = np.fft.ifft2((rows[:, None] + offsets) * np.fft.fft2(field))
+    return linear + rate * field
+
+
+def rk4_reference(field, V, terms, medium, steps):
+    """Return ``steps`` classic RK4 steps of RK4_STEP in complex128."""
+    out, h = field.astype(np.complex128), RK4_STEP
+    for _ in range(steps):
+        k1 = rk4_slope(out, V, terms, medium)
+        k2 = rk4_slope(out + h / 2 * k1, V, terms, medium)
+        k3 = rk4_slope(out + h / 2 * k2, V, terms, medium)
+        k4 = rk4_slope(out + h * k3, V, terms, medium)
+        out = out + h / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
+    return out
+
+
+def rk4_problem(shape, dtype, potential):
+    """Return a random field, a potential, complex128 terms, and the run's program."""
+    field, V, _, _ = problem(shape, dtype, potential, 1)
+    rng = np.random.default_rng(3)
+    terms = tuple(-1j * RK4_TERM * rng.random(n) - 0.1 for n in shape)
+    own = tuple((term / field.size).astype(dtype) for term in terms)
+    return field, V, terms, RK4Program(own, RK4_STEP)
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+@pytest.mark.parametrize("shape", GRIDS, ids=str)
+@pytest.mark.parametrize("steps", [1, STEPS])
+def test_an_rk4_run_is_its_steps_in_double_precision(isa, dtype, shape, steps):
+    """Each grid, one step, which adds its increment, and several.
+
+    Catches a stage on another's slope, reach or weight, a term out of the
+    transforms' order, and a slope left out of the sum.
+    """
+    potential, medium = MEDIA["saturable, lossy"]
+    field, V, terms, program = rk4_problem(shape, dtype, potential)
+    expected = rk4_reference(field, V, terms, medium, steps)
+    got = SpectralStep(shape, dtype, SHARES).rk4(field, program, V, medium, steps)
+    assert got is field, "not in place"
+    assert error_in_eps(got, expected) <= EPS_BOUND
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+@pytest.mark.parametrize("name", sorted(MEDIA))
+def test_every_medium_is_rk4_s_slope(isa, dtype, name):
+    """Each term of the slope, and a plan shared by the two methods.
+
+    Catches a potential read at another point than the field's, and a split
+    step left with RK4's terms or destinations.
+    """
+    potential, medium = MEDIA[name]
+    shape = (64, 256)
+    field, V, terms, program = rk4_problem(shape, dtype, potential)
+    split, _, wide, factors = problem(shape, dtype, potential, 1)
+    expected = rk4_reference(field, V, terms, medium, STEPS)
+    step = SpectralStep(shape, dtype, SHARES)
+    step.rk4(field, program, V, medium, STEPS)
+    assert error_in_eps(field, expected) <= EPS_BOUND
+    expected = reference(split, V, wide, Splitting.LIE, medium)
+    step.run(split, program_of(Splitting.LIE, factors), V, medium, STEPS)
+    assert error_in_eps(split, expected) <= EPS_BOUND
+
+
+def test_rk4_is_the_same_run_on_any_shares():
+    """To the bit. Catches two shares on one scratch, and a stage's sums raced."""
+    shape = (512, 128)
+    field, V, _, program = rk4_problem(shape, np.complex64, "real")
+    medium = (LOSSY, G, ISAT)
+    alone = SpectralStep(shape, np.complex64, 1).rk4(
+        field.copy(), program, V, medium, STEPS
+    )
+    for shares in (2, SHARES, 8):
+        step = SpectralStep(shape, np.complex64, shares)
+        got = step.rk4(field.copy(), program, V, medium, STEPS)
+        assert np.array_equal(got, alone), shares
+
+
+def test_an_rk4_run_refuses_what_it_would_overrun():
+    """A short term, a term of the other width, no step: the field untouched."""
+    shape = (64, 128)
+    field, _, _, program = rk4_problem(shape, np.complex64, "none")
+    before, step = field.copy(), SpectralStep(shape, np.complex64, 1)
+    rows, offsets = program.terms
+    bad = [((rows[:-1], offsets), 1), ((rows, offsets.astype(complex)), 1)]
+    for terms, steps in [*bad, (program.terms, 0)]:
+        with pytest.raises((RuntimeError, ValueError)):
+            step.rk4(field, RK4Program(terms, RK4_STEP), None, (0.0, G, np.inf), steps)
+    assert np.array_equal(field, before)
+
+
 REFUSED = {
     "another shape": lambda A, f: (A[:, :64], f, None),
     "another width": lambda A, f: (A.astype(np.complex128), f, None),
@@ -343,7 +443,7 @@ def per_member(values):
     return np.array(values)[:, None, None]
 
 
-def solve(case, dtype, splitting, callback=None):
+def solve(case, dtype, splitting, callback=None, method=Method.SPLIT_STEP):
     """Return the output of SOLVER_STEPS steps of a CASES solver."""
     V = None
     if case in ("real potential", "complex potential", "batch, potential"):
@@ -364,6 +464,7 @@ def solve(case, dtype, splitting, callback=None):
             SOLVER_STEPS * SOLVER_STEP,
             delta_z=SOLVER_STEP,
             splitting=splitting,
+            method=method,
             verbose=False,
             plot=False,
             callback=callback,
@@ -419,6 +520,53 @@ def test_a_callback_sees_the_whole_step(stepping, monkeypatch, splitting):
     assert len(seen["1"]) == len(seen["0"]) >= SOLVER_STEPS
     for got, expected in zip(seen["1"], seen["0"], strict=True):
         assert error_in_eps(got, expected) <= SOLVER_EPS_BOUND
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+@pytest.mark.parametrize("case", CASES)
+def test_the_solver_s_rk4_runs_natively_to_the_host_result(
+    stepping, monkeypatch, case, dtype
+):
+    """Every step in the stepper's runs, landing where complex128 does on the host.
+
+    Catches the operator's terms with 1/N twice or not at all.
+    """
+    rk4 = partial(solve, case, splitting=Splitting.LIE, method=Method.RK4)
+    monkeypatch.setenv("NLSE_CPU_BLOCKING", "0")
+    expected = rk4(dtype=np.complex128)
+    assert not CountingStepper.runs, "stepped natively with blocking off"
+    monkeypatch.setenv("NLSE_CPU_BLOCKING", "1")
+    got = rk4(dtype=dtype)
+    # A potential shortens RK4's steps; the None of a run declined does not add.
+    assert sum(CountingStepper.runs) >= SOLVER_STEPS, CountingStepper.runs
+    assert error_in_eps(got, expected) <= SOLVER_EPS_BOUND
+
+
+@pytest.mark.parametrize("change", ["cross term", "own operator"])
+def test_an_rk4_operator_of_no_two_terms_is_the_solver_s(stepping, monkeypatch, change):
+    """A cross term, or an operator set in a callback, steps on the host as written."""
+    simu = make(NLSE, "CPU", n=N)
+    built = simu._compute_propagator_rk4
+    if change == "cross term":
+        monkeypatch.setattr(
+            type(simu),
+            "_compute_propagator_rk4",
+            lambda self: built() * (1 + self.Kxx * self.Kyy / np.max(self.Kxx) ** 2),
+        )
+        field = np.ones((N, N), np.complex64)
+        simu.out_field(
+            field,
+            3 * SOLVER_STEP,
+            delta_z=SOLVER_STEP,
+            method=Method.RK4,
+            verbose=False,
+            plot=False,
+        )
+        assert not CountingStepper.runs, "the stepper took it"
+    else:
+        simu.propagator = np.zeros((N, N), np.complex64)
+        (linear,) = simu._rk4_linear_steps(SOLVER_STEP, simu.propagator)
+        assert linear.terms is None
 
 
 def declined_solver(case):

@@ -1,8 +1,8 @@
-// The split step on a power-of-two grid in the mixed domain
+// The split step and RK4 on a power-of-two grid in the mixed domain
 // (native/cpu/spectral.cpp): between its steps a run keeps the field
-// transformed along x, so a step is one pass over the columns and one over the
-// rows, on transforms of the library's own. A plan holds the state and every
-// buffer; one run at a time per plan.
+// transformed along x, so a split step, or an RK4 stage, is one pass over the
+// columns and one over the rows, on transforms of the library's own. A plan
+// holds the state and every buffer; one run at a time per plan.
 #pragma once
 
 #include <stddef.h>
@@ -58,6 +58,25 @@ NLSE_CPU_API void nlse_cpu_spectral_destroy(nlse_cpu_spectral_plan *plan);
 // plan, field or factor, a count out of range, or a missing length.
 NLSE_CPU_API int nlse_cpu_spectral_execute(nlse_cpu_spectral_plan *plan, void *field,
                                            const nlse_cpu_spectral_run *run);
+
+// n_steps classic RK4 steps of h on dA/dz = IFFT(D FFT(A)) + the slope of
+// nlse_cpu_rk4_nl_rhs(_v) at g12 = 0.
+typedef struct {
+    size_t n_steps;
+    double h;
+    // D(ky, kx) = rows + offsets in FFT order, ny and nx complex, each carrying
+    // the transforms' 1/(nx ny).
+    const void *rows, *offsets;
+    const void *potential;  // null for none
+    int complex_potential;
+    double alpha, g, isat;
+} nlse_cpu_spectral_rk4_run;
+
+// Runs `run` on the C-contiguous field, in place; the plan's first run
+// allocates three more fields. BAD_ARGUMENT for a null plan, field or term, or
+// no step; NO_MEMORY where they cannot be allocated.
+NLSE_CPU_API int nlse_cpu_spectral_rk4(nlse_cpu_spectral_plan *plan, void *field,
+                                       const nlse_cpu_spectral_rk4_run *run);
 
 #ifdef __cplusplus
 }

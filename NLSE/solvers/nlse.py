@@ -3785,7 +3785,7 @@ class NLSE(StepSize):
         A, method = steps.state[0], steps.method
         body = Splitting.LIE if merged else steps.splitting
         linear = (
-            partial(self._rk4_linear_steps, delta_z)
+            partial(self._rk4_linear_steps, delta_z, A)
             if method is Method.RK4
             else partial(self._linear_steps, body, delta_z, A)
         )
@@ -3852,19 +3852,23 @@ class NLSE(StepSize):
         """
         return None
 
-    def _rk4_linear_steps(self, delta_z: float) -> tuple:
+    def _rk4_linear_steps(self, delta_z: float, A: Any) -> tuple:
         """Return an RK4 step's linear operator, as ``Segment.linear`` gives it.
 
         The dispersion operator RK4 adds, not a propagator it multiplies by: no
-        factors, which hold for an exponential alone.
+        factors, which hold for an exponential alone, but the terms it sums.
 
         Args:
             delta_z (float): The step.
+            A (Any): The field, for its dtype.
 
         Returns:
             tuple of LinearStep: One, the propagator ``split_step_RK4`` reads.
         """
-        return (LinearStep(delta_z, *self._fused_propagator(self.propagator), None),)
+        own = self.propagator is self._dispersion_on_device(self._field_dtype(A))
+        terms = self._dispersion_axes if own else None
+        fused = self._fused_propagator(self.propagator)
+        return (LinearStep(delta_z, *fused, None, terms),)
 
     def _linear_steps(self, splitting: Splitting, delta_z: float, A: Any) -> tuple:
         """Return the linear sub-steps of one step, as ``Segment.linear`` gives them.

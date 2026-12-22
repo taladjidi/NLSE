@@ -18,6 +18,10 @@
   the three blocked passes keep the other lengths. @@C1@@
   (`docs/optimization-log.md`, "The CPU split step held in the mixed domain").
   `cpu_blocking.json` moves to version 11: each grid is measured once more.
+- **RK4 on the CPU runs whole in the native library on the same grids**, 232
+  bytes a point instead of 624 and no copy a slope, where each parameter has one
+  value a field (`libnlse_cpu` ABI 21). @@C2@@ (`docs/optimization-log.md`,
+  "RK4 in the mixed domain on the CPU"). Its plan holds three more fields.
 - **The phase-front page's scan runs its points side by side on Metal**
   (`SCAN_THREADS = 4`; serial on CPU, where four attempts oversubscribe
   FFTW's and alkalichi's thread pools, and on CuPy, whose workers have no

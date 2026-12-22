@@ -36,13 +36,13 @@ struct Block {
     std::size_t step(const Spectral<T> &run) const { return leg * run.stride; }
 };
 
-// The block's lines of the rows after row i of each leg.
-template <class T>
-void prefetch_rows(const Spectral<T> &run, const Block<T> &b, std::size_t i) {
+// The block's lines of the rows after row i of each leg of the arrays.
+template <class T, class... Arrays>
+void prefetch_rows(const Spectral<T> &run, const Block<T> &b, std::size_t i, Arrays... arrays) {
     for (std::size_t m = 0; m < 4; ++m) {
         const std::size_t next = b.start + (i + 1) * run.stride + m * b.step(run);
         for (std::size_t c = 0; c < b.row; c += LINE_BYTES / sizeof(T)) {
-            prefetch(run.state + next + c);
+            (prefetch(arrays + next + c), ...);
         }
     }
 }
@@ -60,6 +60,10 @@ void multiply(const Spectral<T> &run, const Block<T> &b, T *rows) {
             for (std::size_t c = 0; c < b.row; c += SPLIT<T>) {
                 put(x + c, get(x + c) * (row * get(columns + c)));
             }
+        } else if (run.columns == nullptr) {
+            for (std::size_t c = 0; c < b.row; c += SPLIT<T>) {
+                put(x + c, get(x + c) * (row + get(offsets + c)));
+            }
         } else {
             for (std::size_t c = 0; c < b.row; c += SPLIT<T>) {
                 put(x + c, get(x + c) * ((row + get(offsets + c)) * get(columns + c)));
@@ -74,7 +78,7 @@ template <class T>
 void filter(const Spectral<T> &run, const Block<T> &b, T *rows) {
     const T *own = run.twiddles + 2 * TWIDDLES * b.k;
     for (std::size_t i = 0; i < b.leg; ++i) {
-        prefetch_rows(run, b, i);
+        prefetch_rows(run, b, i, run.state);
         forward4<false>(run.state + b.start + i * run.stride, b.step(run), rows + i * b.row,
                         b.leg * b.row, b.width, own);
     }
@@ -100,14 +104,60 @@ void columns(const Spectral<T> &run, const Block<T> &b, T *rows) {
     }
 }
 
+// What a stage does with the linear slope of rows i of the four legs, packed in
+// `linear`.
+template <Stage STAGE, class T>
+void finish_stage(const Spectral<T> &run, const Block<T> &b, const T *linear, std::size_t i) {
+    using F = Vector<T>;
+    const F reach(run.reach), keep(run.keep), two(T(2));
+    T *const found = STAGE == Stage::Middle ? run.slopes : run.sum;
+    prefetch_rows(run, b, i, STAGE == Stage::First ? run.next : run.base, run.sum);
+    if (STAGE == Stage::Middle) prefetch_rows(run, b, i, run.slopes);
+    for (std::size_t m = 0; m < 4; ++m) {
+        for (std::size_t c = 0; c < b.row; c += SPLIT<T>) {
+            const std::size_t at = b.start + i * run.stride + m * b.step(run) + c;
+            const Complex<F> slope = get(linear + m * b.row + c) + get(found + at);
+            Complex<F> from = get(run.base + at);
+            if constexpr (STAGE == Stage::First) {
+                put(run.sum + at, slope);
+            } else if constexpr (STAGE == Stage::Middle) {
+                const Complex<F> sum = get(run.sum + at);
+                put(run.sum + at,
+                    Complex<F>{mad(two, slope.re, sum.re), mad(two, slope.im, sum.im)});
+            } else {
+                static_assert(STAGE == Stage::Last);
+                from = {keep * from.re, keep * from.im};
+            }
+            put(run.next + at,
+                Complex<F>{mad(reach, slope.re, from.re), mad(reach, slope.im, from.im)});
+        }
+    }
+}
+
+template <Stage STAGE, class T>
+void stage(const Spectral<T> &run, const Block<T> &b, T *rows) {
+    alignas(LINE_BYTES) T linear[4 * Block<T>::row];
+    filter(run, b, rows);
+    for (std::size_t i = 0; i < b.leg; ++i) {
+        unpack<false>(run, b, rows, i, linear, b.row);
+        finish_stage<STAGE>(run, b, linear, i);
+    }
+}
+
+// The potential from element `first` on, null for none.
+template <class T>
+const T *potential_at(const Spectral<T> &run, std::size_t first) {
+    return run.potential == nullptr
+               ? nullptr
+               : run.potential + (run.complex_potential ? 2 * first : first);
+}
+
 // The nonlinear steps of a turning row on `count` elements at `first`, in
 // place: x = scale N(x), or scale (N(x) - x) where the state takes increments.
 template <class T>
 void turn(const Spectral<T> &run, T *x, T *between, std::size_t first, std::size_t count,
           T scale) {
-    const T *potential = run.potential == nullptr
-                             ? nullptr
-                             : run.potential + (run.complex_potential ? 2 * first : first);
+    const T *potential = potential_at(run, first);
     const T *old = run.accumulate ? x : nullptr;
     const T *in = x;
     Scalars<T> s = run.scalars;
@@ -159,7 +209,8 @@ void write_field(T *p, const T *split, std::size_t count) {
 
 // Whether a pass transforms the rows forward last.
 template <RowPass PASS>
-constexpr bool FORWARD = PASS == RowPass::Enter || PASS == RowPass::Turn;
+constexpr bool FORWARD =
+    PASS == RowPass::Enter || PASS == RowPass::Turn || PASS == RowPass::Slope;
 
 // The outer butterflies of row y between its two transforms, `x` its vectors
 // in the transform's order: the last inverse level, what the pass does to the
@@ -184,6 +235,9 @@ void middle(const Spectral<T> &run, std::size_t y, std::size_t radix, T *x, T *l
                 read_field(field, leg, count, scale);
             } else if constexpr (PASS == RowPass::Turn) {
                 turn(run, leg, between, first, count * W, scale);
+            } else if constexpr (PASS == RowPass::Slope) {
+                run.kernels->slope_split(leg, leg, scale, potential_at(run, first),
+                                         run.complex_potential, run.scalars, count * W);
             } else {
                 write_field<PASS == RowPass::Add>(field, leg, count);
                 step_field(run, first, first + count * W);
@@ -199,7 +253,7 @@ void middle(const Spectral<T> &run, std::size_t y, std::size_t radix, T *x, T *l
 // Rows j, j + inner, ... of the state on their last levels back to the frequencies
 // along x, `x` theirs, x_step Ts apart: across the rows, then across lanes.
 template <class T>
-void open_rows(const Spectral<T> &run, std::size_t j, T *x, std::size_t x_step) {
+void open_rows(const Spectral<T> &run, std::size_t j, T *x, std::size_t x_step, bool writes) {
     constexpr std::size_t W = Vector<T>::lanes, GROUP = W * SPLIT<T>;
     const std::size_t step = run.ny / run.outer * run.stride, at = j * run.stride;
     alignas(LINE_BYTES) T group[LEGS * GROUP];
@@ -208,6 +262,7 @@ void open_rows(const Spectral<T> &run, std::size_t j, T *x, std::size_t x_step) 
             const std::size_t next = at + k * step + g + GROUPS_AHEAD * GROUP;
             for (std::size_t c = 0; c < GROUP; c += LINE_BYTES / sizeof(T)) {
                 prefetch(run.state + next + c);
+                if (writes) prefetch(run.into + next + c);
             }
         }
         inverse_last<false>(run.outer, run.state + at + g, step, group, GROUP, W, run.twiddles);
@@ -217,7 +272,7 @@ void open_rows(const Spectral<T> &run, std::size_t j, T *x, std::size_t x_step) 
     }
 }
 
-// Its adjoint, onto the state or, ADD, added to it.
+// Its adjoint, onto run.into or, ADD, added to it.
 template <bool ADD, class T>
 void close_rows(const Spectral<T> &run, std::size_t j, const T *x, std::size_t x_step) {
     constexpr std::size_t W = Vector<T>::lanes, GROUP = W * SPLIT<T>;
@@ -227,7 +282,7 @@ void close_rows(const Spectral<T> &run, std::size_t j, const T *x, std::size_t x
         for (std::size_t k = 0; k < run.outer; ++k) {
             forward_lanes(x + k * x_step + g, group + k * GROUP, run.lane_twiddles + g);
         }
-        forward_first<ADD>(run.outer, group, GROUP, run.state + at + g, step, W, run.twiddles);
+        forward_first<ADD>(run.outer, group, GROUP, run.into + at + g, step, W, run.twiddles);
     }
 }
 
@@ -238,7 +293,7 @@ void rows(const Spectral<T> &run, std::size_t j, T *scratch) {
     const std::size_t rest = vectors / radix, x_step = run.stride;
     T *const legs = scratch + run.outer * x_step;
     if constexpr (PASS != RowPass::Enter) {
-        open_rows(run, j, scratch, x_step);
+        open_rows(run, j, scratch, x_step, PASS == RowPass::Slope);
     }
     for (std::size_t k = 0; k < run.outer; ++k) {
         const std::size_t y = j + k * (run.ny / run.outer);
@@ -269,6 +324,19 @@ void spectral_columns(const Spectral<T> &run, std::size_t task, T *scratch) {
 }
 
 template <class T>
+void spectral_stage(const Spectral<T> &run, Stage kind, std::size_t task, T *scratch) {
+    const Block<T> b(run, task);
+    switch (kind) {
+    case Stage::First:
+        return stage<Stage::First>(run, b, scratch);
+    case Stage::Middle:
+        return stage<Stage::Middle>(run, b, scratch);
+    case Stage::Last:
+        return stage<Stage::Last>(run, b, scratch);
+    }
+}
+
+template <class T>
 void spectral_rows(const Spectral<T> &run, RowPass pass, std::size_t task, T *scratch) {
     switch (pass) {
     case RowPass::Enter:
@@ -279,11 +347,15 @@ void spectral_rows(const Spectral<T> &run, RowPass pass, std::size_t task, T *sc
         return rows<RowPass::Leave>(run, task, scratch);
     case RowPass::Add:
         return rows<RowPass::Add>(run, task, scratch);
+    case RowPass::Slope:
+        return rows<RowPass::Slope>(run, task, scratch);
     }
 }
 
 template void spectral_columns(const Spectral<float> &, std::size_t, float *);
 template void spectral_columns(const Spectral<double> &, std::size_t, double *);
+template void spectral_stage(const Spectral<float> &, Stage, std::size_t, float *);
+template void spectral_stage(const Spectral<double> &, Stage, std::size_t, double *);
 template void spectral_rows(const Spectral<float> &, RowPass, std::size_t, float *);
 template void spectral_rows(const Spectral<double> &, RowPass, std::size_t, double *);
 

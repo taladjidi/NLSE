@@ -85,6 +85,7 @@ struct Chi {
 template <class T>
 struct Spectral;           // spectral.h
 enum class RowPass : int;  // spectral.h
+enum class Stage : int;    // spectral.h
 
 // Field and potential are flat arrays of T: complex ones interleaved
 // (re, im), indexed by element; each call steps elements [start, stop), the
@@ -161,9 +162,14 @@ struct Table {
     // then `lanes` imaginary parts: out = scale (step(in) - old), old null for 0.
     void (*step_split)(const T *in, T *out, const T *old, T scale, const T *potential,
                        bool complex_potential, Scalars<T> scalars, std::size_t count);
+    // out = scale slope(in), RK4's nonlinear one, on elements as step_split's.
+    void (*slope_split)(const T *in, T *out, T scale, const T *potential,
+                        bool complex_potential, Scalars<T> scalars, std::size_t count);
     std::size_t lanes;  // Ts of this ISA's vector
-    // One task of a pass of spectral.h, over columns and over rows.
+    // One task of a pass of spectral.h: over columns, of a split step or of an
+    // RK4 stage, and over rows.
     void (*spectral_columns)(const Spectral<T> &run, std::size_t task, T *scratch);
+    void (*spectral_stage)(const Spectral<T> &run, Stage stage, std::size_t task, T *scratch);
     void (*spectral_rows)(const Spectral<T> &run, RowPass pass, std::size_t j, T *scratch);
 };
 
