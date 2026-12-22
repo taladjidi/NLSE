@@ -69,6 +69,7 @@ SEPARATE_BYTES = 112  # 2 transforms of 4c, propagator 3c, nonlinear 2c, + c: 14
 ACCUMULATED_BYTES = 128  # 2 transforms of 4c, increment 3c, add 3c, nonlinear 2c: 16c
 CALLBACK_BYTES = 72  # the 2 transforms, + c: 9c
 BLOCKED_BYTES = 56  # 3 passes, each reading and writing the field, + c: 7c
+MIXED_BYTES = 32  # a column and a row pass, each reading and writing: 4c
 FUSED_BYTES = 40  # CUPY's column and line passes, each reading and writing, + c: 5c
 # Metal: the nonlinear pass, 4 transforms of one axis and the propagator, + c:
 # 13c; convolved, the y transforms and the propagator are one pass and its
@@ -306,6 +307,7 @@ def test_a_case_that_fails_is_a_failed_run(monkeypatch, capsys):
         ("callbacks", CALLBACK_BYTES),
         ("accumulated", ACCUMULATED_BYTES),
         ("blocked", BLOCKED_BYTES),
+        ("mixed", MIXED_BYTES),
         ("fused", FUSED_BYTES),
         ("native", NATIVE_BYTES),
         ("convolution", CONVOLUTION_BYTES),
@@ -459,6 +461,7 @@ def test_the_cpu_path_is_blocked_when_the_tuner_gives_a_step(monkeypatch):
 @pytest.mark.parametrize(
     "backend,opened,ny,path",
     [
+        ("CPU", "SpectralStepper", 64, "mixed"),
         ("CUPY", "FusedAxisStepper", 64, "fused"),
         ("MLX", "MetalStepper", 64, "convolution"),
         ("MLX", "MetalStepper", 48, "native"),

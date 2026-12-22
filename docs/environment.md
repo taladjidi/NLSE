@@ -13,8 +13,8 @@ runs. The build's own variables (`NLSE_FFTW_URL`, `NLSE_FFTW_PREFIX`,
 | `NLSE_QUIET` | Set to `1` to silence NLSE's progress messages: tuning, FFTW planning, the CPU kernels' timing, a cuFFT fallback. Warnings (a backend replaced, a field moved to another backend) are Python warnings, filtered with `warnings`, and `verbose=True` prints its timing whatever this says |
 | `NLSE_CACHE_DIR` | The cache directory, instead of the platform's (below) |
 | `XDG_CACHE_HOME` | On Linux, the base of the cache directory when `NLSE_CACHE_DIR` is unset; `~/.cache` if unset |
-| `NLSE_CPU_BLOCKING` | Set to `0` to never block the CPU split step, nor the linear step of a coupled, batched, non-local or chi(I) run, and never measure them. Otherwise the first run on a 2D grid and dtype, of any of these, tunes it. An explicit `tune_cpu_step` call still measures |
-| `NLSE_FORCE_TUNING` | Set to `1` to measure the CPU blocked step and FFTW's plans, or the Metal step's or the CUDA fused-axis passes' settings, again, once per grid per process, and the native CPU kernels' task sizes at import, whatever the cache holds |
+| `NLSE_CPU_BLOCKING` | Set to `0` to never block the CPU split step, hold it in the mixed domain, nor block the linear step of a coupled, batched, non-local or chi(I) run, and never measure them. Otherwise the first run on a 2D grid and dtype, of any of these, tunes it. An explicit `tune_cpu_step` call still measures |
+| `NLSE_FORCE_TUNING` | Set to `1` to measure the CPU step and FFTW's plans, or the Metal step's or the CUDA fused-axis passes' settings, again, once per grid per process, and the native CPU kernels' task sizes at import, whatever the cache holds |
 | `NLSE_CPU_THREADS` | Threads of the native CPU kernels, read at import; by default the CPUs the process may run on. Not an integer from 1 to 2³¹ − 1: `ValueError` |
 | `NLSE_NATIVE_LIB_DIR` | A directory to load the native libraries (`libnlse_cpu`, `libnlse_metal`) from instead of the package's `_lib`: a build of one's own. It is the only directory searched; `_nlse_mlx` (macOS) is loaded from it too, and a library of another ABI version than this NLSE calls is refused |
 
@@ -42,7 +42,7 @@ created when first needed.
 Deleting a file measures again; so does `NLSE_FORCE_TUNING=1`.
 
 `cpu_blocking.json` is
-`{"version": "10", "entries": {key: entry}}`. The key is
+`{"version": "11", "entries": {key: entry}}`. The key is
 `system/machine/cpu/NYxNX/dtype/threads/isa/<FFTW version>`, for example
 `Darwin/arm64/Apple-M3-Max/4096x4096/complex64/16/neon/fftw-3.3.11-neon`, where
 `cpu` is the processor's name as the system gives it (`sysctl
@@ -52,14 +52,15 @@ Linux), `threads` the size of the native pool the blocked step runs on
 (`nlse_cpu_isa`), and the FFTW version names its SIMD flavours. An entry holds:
 
 - `rows`, `threads` (int or null): the block's rows and the threads it runs
-  on; null, with the three below, means the usual step.
+  on; both null, with the three below, means the usual step. On a grid of powers
+  of two, 64 or more, `threads` alone is set: the step in the mixed domain.
 - `pad_bytes` (int or null): the padding of each scratch row, 128 or 0.
 - `tile` (int or null): the rows of the field the column pass gathers at a
   time.
 - `streamed` (bool or null): whether the column pass writes back past the
   caches.
 - `unblocked_ms`, `blocked_ms` (float, the second null for the usual step):
-  the two steps' times.
+  the usual step's time and the tuned one's.
 - `control_drift` (float): how far the usual step's best time moved between
   the start and the end of the measurement; past 0.15 nothing is written.
 - `timestamp` (ISO 8601).

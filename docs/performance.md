@@ -114,6 +114,7 @@ its path, complex64, the increment's read included (`step_cost` in
 | callbacks | CUPY's cuFFT step with store callbacks | 72 | 3.06–3.61 |
 | fused | CUPY's fused-axis passes | 40 | 5.50–6.50 |
 | blocked | the CPU's three-pass blocked step | 56 | 3.93–4.64 |
+| mixed | the CPU's step in the mixed domain, grids of powers of two | 32 | 6.88–8.13 |
 
 Classic RK4 is charged its separate passes, 624 B and 872 to 1032 flops a
 point.
@@ -134,8 +135,11 @@ Max on 2026-12-03, before the increment
 ([optimization log](optimization-log.md#what-the-machine-allows)): a floor the
 host pays while the GPU works, not a cost inside the larger steps.
 
-Both CPUs take the blocked step at every size, 3.9–4.6 flops a byte, against
-a balance of 5.8–6.6 (M3 Max: 1.43–1.52 TFLOP/s over 231–246 GB/s) and 17
+The CPU rows of both machines predate the mixed-domain step, which grids of
+powers of two take since 2026-12-21
+([optimization log](optimization-log.md#the-cpu-split-step-held-in-the-mixed-domain-2026-12-21)
+has its times). In those rows both CPUs take the blocked step at every size,
+3.9–4.6 flops a byte, against a balance of 5.8–6.6 (M3 Max: 1.43–1.52 TFLOP/s over 231–246 GB/s) and 17
 (Ryzen 3 4100: 0.52 TFLOP/s over 31 GB/s). The M3 Max CPU is far from all
 three ceilings (largest 36%, memory bandwidth, at 1024²): the hardware allows
 that step about three times faster, so none of them is what limits it. The

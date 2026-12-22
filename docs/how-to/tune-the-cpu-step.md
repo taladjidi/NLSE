@@ -1,7 +1,7 @@
 # How to tune the CPU step
 
-The first run on a grid measures whether the CPU's blocked step is faster
-there, and keeps the answer; [Tuning the CPU step](../backends.md#tuning-the-cpu-step)
+The first run on a grid measures how the CPU steps fastest there, and keeps the
+answer; [Tuning the CPU step](../backends.md#tuning-the-cpu-step)
 says what is measured and how long it takes. To control when that happens:
 
 ## Measure ahead of time
@@ -16,7 +16,8 @@ for n in (1024, 2048, 4096):
 ```
 
 Each call returns the entry it keeps: `rows`, `threads`, `pad_bytes`, `tile`
-and `streamed` of the blocked step, or `None` where the usual step was faster, the
+and `streamed` of the blocked step (`threads` alone on a grid of powers of two,
+stepped in the mixed domain), or `None` where the usual step was faster, the
 transforms' `fft_threads`, with both timings and `control_drift`, how far
 the usual step's time moved between the measurement's start and end; or
 `None` while another process is measuring. An entry whose `control_drift`

@@ -108,7 +108,20 @@ there back into the field.
 
 ### Tuning the CPU step
 
-On CPU, a 2D split step can run in blocks sized to the processor's caches.
+On a 2D grid whose two lengths are powers of two, 64 or more, the CPU split
+step keeps the field transformed along x from one step to the next, so a step
+is two passes over the field where the unblocked one makes seven: the columns,
+forward, times the propagator and back; then the rows, back to space, stepped and
+forward again. A run opens and closes on a pass over the rows of its own. The
+transforms there are the library's own: they leave the frequencies out of order,
+which the propagator is put in too, so nothing is reordered
+([optimization log](optimization-log.md#the-cpu-split-step-held-in-the-mixed-domain-2026-12-21)).
+Only its thread count is measured, against the unblocked step it must beat by
+10%. It takes uncoupled fields, one or a batch, in a Kerr medium of one value a
+field; the linear step of the other runs goes through its passes too.
+
+On the other grids, a 2D split step can run in blocks sized to the processor's
+caches.
 
 :::{figure} img/performance/cpu-blocked-step.svg
 :alt: Above, the unblocked step with each stage its own pass over the whole field: row FFTs, column FFTs, the propagator, inverse column FFTs, inverse row FFTs and the nonlinear step, 16 B a point each but the propagator's and the nonlinear step's 24. Below, the blocked step's three passes, 16 B a point each but the last one's 24: the forward FFT of each row of a thread's share; a band of columns gathered into the thread's scratch block, transformed along y there and scattered back; the inverse FFT of a block of rows followed by its nonlinear step.

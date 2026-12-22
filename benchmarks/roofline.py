@@ -66,6 +66,10 @@ ACCUMULATE_PASS = 3
 # Array-sized reads and writes of a whole blocked CPU step: three passes, each
 # reading and writing the field once (NLSE/kernels/cpu_blocked.py).
 BLOCKED_STEP_PASSES = 6
+# Array-sized reads and writes of a CPU step inside a run in the mixed domain: its
+# two passes, the increment added in place (NLSE/kernels/cpu_spectral.py). The
+# run's opening and closing passes are not counted.
+MIXED_STEP_PASSES = 4
 # Array-sized reads and writes of a CUPY fused-axis step before the increment's
 # read: the column pass and the line pass, each reading and writing the field
 # (kernels/cupy_fused_axis.py).
@@ -174,6 +178,7 @@ def step_cost(method, splitting, n, itemsize, path):
             # CUPY complex64 on cuFFT without callbacks: the add is a pass of its own.
             "accumulated": 2 * f + 3 * c + ACCUMULATE_PASS * c + nl_b,
             "blocked": BLOCKED_STEP_PASSES * c + added,
+            "mixed": MIXED_STEP_PASSES * c,
             "fused": FUSED_AXIS_PASSES * c + added,
             "native": METAL_STEP_PASSES * c + added,
             "convolution": METAL_CONVOLUTION_PASSES * c + added,
@@ -719,7 +724,8 @@ def step_path(simu, method):
         method (Method): How the step integrates.
 
     Returns:
-        str: "blocked" where the CPU takes its three-pass step, "fused" where
+        str: "blocked" where the CPU takes its three-pass step, "mixed" where it
+            ran in the mixed domain, "fused" where
             CUPY's fused-axis passes stepped the last run, "callbacks" where its
             cuFFT store callbacks carry the propagator (forward transform) and
             the nonlinear step (inverse transform), "accumulated" for its
@@ -738,6 +744,8 @@ def step_path(simu, method):
     if method is not Method.SPLIT_STEP:
         return "separate"
     match simu._backend.name, simu._stepper.last:
+        case _, "SpectralStepper":
+            return "mixed"
         case "CPU", _:
             blocked = simu.plans[0].blocked_step() is not None
             return "blocked" if blocked else "separate"

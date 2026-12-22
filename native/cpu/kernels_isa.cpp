@@ -3,7 +3,9 @@
 #include <cmath>
 
 #include "kernels.h"
+#include "kernels_group.h"
 #include "kernels_math.h"
+#include "spectral.h"
 
 #define NLSE_STRING(x) #x
 #define NLSE_NAME(x) NLSE_STRING(x)
@@ -33,6 +35,11 @@ template <>
 struct Vec<double> {
     using type = F64;
 };
+// What the nonlinear step and slope take together: two vectors cost 1.34 to
+// 3.5 ns a point where one costs 1.65 to 4.1 (complex64, Ryzen 4100); four lose
+// up to 2x on an M3 Max.
+template <class T>
+using Vecs = Twin<typename Vec<T>::type>;
 
 // LOSS_SOLVED_LIMIT at T, rounded down: a lane's |u| is at most this exactly
 // where solved() takes that u.
@@ -43,17 +50,37 @@ T solved_limit() {
                                                           : limit;
 }
 
+// loss_factor's P, and the amplitude the solved step adds, sqrt(1 - P u) - 1.
+template <class F>
+struct Loss {
+    F P, d;
+};
+
+// sqrt(1 - x) rounds with a bias near 1: d = sqrt(1 - x) - 1 times the rotated
+// field is added instead, d small and the one rounding near |A| the final add.
+template <class F>
+Loss<F> solve_loss(F sat, F u) {
+    using T = typename F::Scalar;
+    F P = loss_factor(sat, u);
+    return {P, -(P * u) / (F(T(1)) + sqrt(nmad(P, u, F(T(1)))))};
+}
+
 // The step's constants as vectors, and those derived from them once a span;
-// limit is solved_limit's, read by the grid medium's per-lane branch.
+// limit is solved_limit's, read by the grid medium's per-lane branch, and loss
+// the solved step's where nothing saturates it, read by LossOf::Span.
 template <class F>
 struct Coefficients {
     F dz, alpha, neg_alpha, g, dz_g, inv_isat, u, g12, inv_isat2, limit;
+    Loss<F> loss;
 };
+
 
 template <class T>
 Coefficients<typename Vec<T>::type> broadcast(const Scalars<T> &s) {
-    return {s.dz,         s.alpha, -s.alpha,          s.g,  s.dz * s.g, T(1) / s.isat,
-            T(2) * s.alpha * s.dz, s.g12, T(1) / s.isat2, solved_limit<T>()};
+    using F = typename Vec<T>::type;
+    F u(T(2) * s.alpha * s.dz);
+    return {s.dz, s.alpha, -s.alpha,       s.g,               s.dz * s.g,        T(1) / s.isat,
+            u,    s.g12,   T(1) / s.isat2, solved_limit<T>(), solve_loss(F(T(1)), u)};
 }
 
 // A grid medium's coefficients (kernels.h Medium), read lane by lane at the
@@ -68,20 +95,24 @@ struct Graded {
 constexpr std::size_t MEDIUM_TERMS = 5;
 
 template <class F>
-const Coefficients<F> &coefficients_at(const Coefficients<F> &c, std::size_t) {
-    return c;
+Coefficients<F> coefficients_at(const Coefficients<typename Vec<typename F::Scalar>::type> &c,
+                                std::size_t) {
+    auto all = [](auto x) { return spread<F>(x); };
+    return {all(c.dz),  all(c.alpha),     all(c.neg_alpha), all(c.g),
+            all(c.dz_g), all(c.inv_isat), all(c.u),         all(c.g12),
+            all(c.inv_isat2), all(c.limit), {all(c.loss.P), all(c.loss.d)}};
 }
 
 // As broadcast, rounded alike: the same operations on the same values.
-template <class T>
-Coefficients<typename Vec<T>::type> coefficients_at(const Graded<T> &c, std::size_t i) {
-    using F = typename Vec<T>::type;
+template <class F>
+Coefficients<F> coefficients_at(const Graded<typename F::Scalar> &c, std::size_t i) {
+    using T = typename F::Scalar;
     const Medium<T> &m = c.medium;
-    F dz(c.dz), alpha = load(m.alpha + i), g = load(m.g + i);
-    F g12 = m.g12 == nullptr ? F(T(0)) : load(m.g12 + i);
-    F inv_isat2 = m.isat2 == nullptr ? F(T(0)) : F(T(1)) / load(m.isat2 + i);
-    return {dz,    alpha, -alpha, g, dz * g, F(T(1)) / load(m.isat + i), F(T(2)) * alpha * dz,
-            g12, inv_isat2, F(c.limit)};
+    F dz(c.dz), alpha = load_as<F>(m.alpha + i), g = load_as<F>(m.g + i);
+    F g12 = m.g12 == nullptr ? F(T(0)) : load_as<F>(m.g12 + i);
+    F inv_isat2 = m.isat2 == nullptr ? F(T(0)) : F(T(1)) / load_as<F>(m.isat2 + i);
+    return {dz,    alpha, -alpha, g, dz * g, F(T(1)) / load_as<F>(m.isat + i),
+            F(T(2)) * alpha * dz, g12, inv_isat2, F(c.limit), {}};
 }
 
 template <class F>
@@ -108,14 +139,6 @@ enum class Potential { None, Real, Complex };
 // Ts of the potential per element.
 constexpr std::size_t width(Potential p) { return p == Potential::Complex ? 2 : 1; }
 
-// alpha = 0: a rotation, not an exponential.
-struct Lossless {
-    template <class F>
-    static void apply(F &re, F &im, const Point<F> &p, const Coefficients<F> &c) {
-        rotate(re, im, c.dz_g * p.sq * saturation(p.sq, c));
-    }
-};
-
 // |2 alpha dz| > LOSS_SOLVED_LIMIT: |A|^2 frozen through the step.
 struct Frozen {
     template <class F>
@@ -126,24 +149,45 @@ struct Frozen {
     }
 };
 
-// Lossy and solved: see loss_factor.
+// How the solved step finds its Loss: one for every point where nothing
+// saturates it, none at alpha = 0, and each point its own otherwise.
+enum class LossOf { None, Span, Point };
+
+// |2 alpha dz| <= LOSS_SOLVED_LIMIT: a rotation, by dz V too, and the loss
+// solved along it. alpha = 0 or V = 0 gives the bits of the step without it.
+template <LossOf L, Potential V>
 struct Solved {
     template <class F>
     static void apply(F &re, F &im, const Point<F> &p, const Coefficients<F> &c) {
         using T = typename F::Scalar;
-        F P = loss_factor(saturation(p.sq, c), c.u);
-        // sqrt(1 - x) rounds with a bias near 1: add d = sqrt(1 - x) - 1 times the rotated field instead,
-        // d small and the one rounding near |A| the final add.
-        F x = P * c.u;
-        F d = -x / (F(T(1)) + sqrt(nmad(P, c.u, F(T(1)))));
-        rotate(re, im, c.dz_g * p.sq * P);
-        re = mad(re, d, re);
-        im = mad(im, d, im);
+        Loss<F> loss{F(T(1)), F(T(0))};
+        if constexpr (L == LossOf::None) {
+            loss.P = saturation(p.sq, c);
+        } else if constexpr (L == LossOf::Span) {
+            loss = c.loss;
+        } else {
+            static_assert(L == LossOf::Point);
+            loss = solve_loss(saturation(p.sq, c), c.u);
+        }
+        // dz V rounded apart costs up to ~2x the error at |dz V| >> |dz g |A|^2|.
+        F phase = c.dz_g * p.sq * loss.P;
+        if constexpr (V != Potential::None) {
+            phase = mad(c.dz_g * p.sq, loss.P, c.dz * p.vr);
+        }
+        if constexpr (V == Potential::Complex) {
+            mul_cexp(re, im, F(T(1)), c.dz * -p.vi, phase);
+        } else {
+            rotate(re, im, phase);
+        }
+        if constexpr (L != LossOf::None) {
+            re = mad(re, loss.d, re);
+            im = mad(im, loss.d, im);
+        }
     }
 };
 
 // A grid medium's step: each lane in SolvedStep's form or FrozenStep's by its
-// own u, as branch picks for one u (Lossless's bits are Solved's at u = 0); a
+// own u, as branch picks for one u (LossOf::None's bits are Point's at u = 0); a
 // NaN u is not solved(), so frozen there too.
 template <class SolvedStep, class FrozenStep>
 struct PerLane {
@@ -171,27 +215,6 @@ struct FrozenV {
         F sat = saturation(p.sq, c);
         F decay = ComplexV ? nmad(c.alpha, sat, -p.vi) : c.neg_alpha * sat;
         mul_cexp(re, im, F(T(1)), c.dz * decay, c.dz * mad(c.g * p.sq, sat, p.vr));
-    }
-};
-
-template <bool ComplexV>
-struct SolvedV {
-    template <class F>
-    static void apply(F &re, F &im, const Point<F> &p, const Coefficients<F> &c) {
-        using T = typename F::Scalar;
-        F P = loss_factor(saturation(p.sq, c), c.u);
-        F x = P * c.u;
-        F d = -x / (F(T(1)) + sqrt(nmad(P, c.u, F(T(1)))));
-        // Rounded as Lossless and Solved, so that V = 0 gives their bits; dz V
-        // rounded apart costs up to ~2x the error at |dz V| >> |dz g |A|^2|.
-        F phase = mad(c.dz_g * p.sq, P, c.dz * p.vr);
-        if constexpr (ComplexV) {
-            mul_cexp(re, im, F(T(1)), c.dz * -p.vi, phase);
-        } else {
-            rotate(re, im, phase);
-        }
-        re = mad(re, d, re);
-        im = mad(im, d, im);
     }
 };
 
@@ -269,17 +292,17 @@ Point<F> load_point(const Reads<T> &r, std::size_t i, F re, F im) {
     Point<F> p{S == Source::Field ? intensity(re, im) : F(T(0)), F(T(0)), F(T(0)),
                F(T(0))};
     if constexpr (S == Source::Pair) {
-        p.sq = load(r.sq + i);
-        p.sq2 = load(r.sq2 + i);
+        p.sq = load_as<F>(r.sq + i);
+        p.sq2 = load_as<F>(r.sq2 + i);
     } else if constexpr (S == Source::Given) {
-        p.sq = load(r.sq + i);
+        p.sq = load_as<F>(r.sq + i);
     } else {
         static_assert(S == Source::Field);
     }
     if constexpr (P == Potential::Complex) {
         load_complex(r.potential + 2 * i, p.vr, p.vi);
     } else if constexpr (P == Potential::Real) {
-        p.vr = load(r.potential + i);
+        p.vr = load_as<F>(r.potential + i);
     } else {
         static_assert(P == Potential::None);  // vr and vi stay 0
     }
@@ -332,58 +355,103 @@ Graded<T> copy_coefficients(const Graded<T> &c, std::size_t i, std::size_t n,
     return {medium, c.dz, c.limit};
 }
 
-// One vector of the step at element i.
-template <class Step, Source S, Potential P, class T, class C>
-void step_at(T *field, const Reads<T> &r, std::size_t i, const C &c) {
-    using F = typename Vec<T>::type;
+// Where a step reads and writes its elements: the field, in place, whose last
+// partial vector goes through a zero-padded copy.
+template <class T>
+struct InPlace {
+    static constexpr bool WHOLE_VECTORS = false;
+    T *field;
+    template <class F>
+    void read(std::size_t i, F &re, F &im) const {
+        load_complex(field + 2 * i, re, im);
+    }
+    template <class F>
+    void write(std::size_t i, F re, F im) const {
+        store_complex(field + 2 * i, re, im);
+    }
+};
+
+// Or split vectors, whole ones: in, to out = scale (step(in) - old), old taken
+// as 0 where DIFFERENCE is false. out may be in or old.
+template <class T, bool DIFFERENCE>
+struct Split {
+    static constexpr bool WHOLE_VECTORS = true;
+    const T *in;
+    T *out;
+    const T *old;
+    T scale;
+    template <class F>
+    void read(std::size_t i, F &re, F &im) const {
+        load_split(in + 2 * i, re, im);
+    }
+    template <class F>
+    void write(std::size_t i, F re, F im) const {
+        if constexpr (DIFFERENCE) {
+            F old_re, old_im;
+            load_split(old + 2 * i, old_re, old_im);
+            store_split(out + 2 * i, F(scale) * (re - old_re), F(scale) * (im - old_im));
+        } else {
+            store_split(out + 2 * i, F(scale) * re, F(scale) * im);
+        }
+    }
+};
+
+// The step on the elements of F from element i.
+template <class F, class Step, Source S, Potential P, class Elements, class T, class C>
+void step_at(const Elements &elements, const Reads<T> &r, std::size_t i, const C &c) {
     F re, im;
-    load_complex(field + 2 * i, re, im);
+    elements.read(i, re, im);
     Point<F> p = load_point<S, P>(r, i, re, im);
-    Step::apply(re, im, p, coefficients_at(c, i));
-    store_complex(field + 2 * i, re, im);
+    Step::apply(re, im, p, coefficients_at<F>(c, i));
+    elements.write(i, re, im);
 }
 
-// The vector body over whole vectors, then the last partial one through
-// zero-padded copies: every element takes the same instructions wherever it is.
+// The vector body over whole groups, whole vectors, then the last partial one
+// through zero-padded copies: every element takes the same instructions wherever it is.
 // c: broadcast's Coefficients, or a grid medium's Graded.
-template <class Step, Source S, Potential P, class T, class C>
-void run_with(T *field, const Reads<T> &r, const C &c, std::size_t start,
+template <class Step, Source S, Potential P, class Elements, class T, class C>
+void run_with(const Elements &elements, const Reads<T> &r, const C &c, std::size_t start,
               std::size_t stop) {
     using F = typename Vec<T>::type;
     constexpr std::size_t W = F::lanes;
+    using G = Vecs<T>;
     std::size_t i = start;
-    for (; i + W <= stop; i += W) {
-        step_at<Step, S, P>(field, r, i, c);
+    for (; i + G::lanes <= stop; i += G::lanes) {
+        step_at<G, Step, S, P>(elements, r, i, c);
     }
-    if (i < stop) {
-        std::size_t n = stop - i;
-        T part[2 * W] = {}, sq_part[W] = {}, sq2_part[W] = {}, v_part[2 * W] = {};
-        T medium_parts[MEDIUM_TERMS][W] = {};
-        copy(part, field + 2 * i, 2 * n);
-        Reads<T> parts = copy_reads<S, P>(r, i, n, sq_part, sq2_part, v_part);
-        auto c_parts = copy_coefficients(c, i, n, medium_parts);
-        step_at<Step, S, P>(part, parts, 0, c_parts);
-        copy(field + 2 * i, part, 2 * n);
+    for (; i + W <= stop; i += W) {
+        step_at<F, Step, S, P>(elements, r, i, c);
+    }
+    if constexpr (!Elements::WHOLE_VECTORS) {
+        if (i < stop) {
+            std::size_t n = stop - i;
+            T part[2 * W] = {}, sq_part[W] = {}, sq2_part[W] = {}, v_part[2 * W] = {};
+            T medium_parts[MEDIUM_TERMS][W] = {};
+            copy(part, elements.field + 2 * i, 2 * n);
+            Reads<T> parts = copy_reads<S, P>(r, i, n, sq_part, sq2_part, v_part);
+            auto c_parts = copy_coefficients(c, i, n, medium_parts);
+            step_at<F, Step, S, P>(InPlace<T>{part}, parts, 0, c_parts);
+            copy(elements.field + 2 * i, part, 2 * n);
+        }
     }
 }
 
-template <class Step, Source S, Potential P, class T>
-void run(T *field, const Reads<T> &r, const Scalars<T> &s, std::size_t start,
+template <class Step, Source S, Potential P, class Elements, class T>
+void run(const Elements &elements, const Reads<T> &r, const Scalars<T> &s, std::size_t start,
          std::size_t stop) {
-    run_with<Step, S, P>(field, r, broadcast(s), start, stop);
+    run_with<Step, S, P>(elements, r, broadcast(s), start, stop);
 }
 
 // RK4's nonlinear slope: k += (-alpha s + i (inter s + V)) A, the coupled
 // saturation and interaction serving one component too (sq2 = 0, inv_isat2 =
 // 0 add nothing). Read at element i, k may be the field.
-template <Source S, Potential P, class T, class C>
+template <class F, Source S, Potential P, class T, class C>
 void slope_at(T *k, const T *field, const Reads<T> &r, std::size_t i, const C &coefficients) {
-    using F = typename Vec<T>::type;
     F re, im, kr, ki;
     load_complex(field + 2 * i, re, im);
     load_complex(k + 2 * i, kr, ki);
     Point<F> p = load_point<S, P>(r, i, re, im);
-    const Coefficients<F> &c = coefficients_at(coefficients, i);
+    Coefficients<F> c = coefficients_at<F>(coefficients, i);
     F sat = coupled_saturation(p, c);
     F wr = nmad(c.alpha, sat, -p.vi);
     F wi = mad(coupled_interaction(p, c), sat, p.vr);
@@ -396,9 +464,13 @@ void run_slope(T *k, const T *field, const Reads<T> &r, const C &c, std::size_t 
                std::size_t stop) {
     using F = typename Vec<T>::type;
     constexpr std::size_t W = F::lanes;
+    using G = Vecs<T>;
     std::size_t i = start;
+    for (; i + G::lanes <= stop; i += G::lanes) {
+        slope_at<G, S, P>(k, field, r, i, c);
+    }
     for (; i + W <= stop; i += W) {
-        slope_at<S, P>(k, field, r, i, c);
+        slope_at<F, S, P>(k, field, r, i, c);
     }
     if (i < stop) {
         std::size_t n = stop - i;
@@ -409,7 +481,7 @@ void run_slope(T *k, const T *field, const Reads<T> &r, const C &c, std::size_t 
         copy(part, field + 2 * i, 2 * n);
         Reads<T> parts = copy_reads<S, P>(r, i, n, sq_part, sq2_part, v_part);
         auto c_parts = copy_coefficients(c, i, n, medium_parts);
-        slope_at<S, P>(k_part, part, parts, 0, c_parts);
+        slope_at<F, S, P>(k_part, part, parts, 0, c_parts);
         copy(k + 2 * i, k_part, 2 * n);
     }
 }
@@ -604,56 +676,78 @@ bool solved(const Scalars<T> &s) {
     return static_cast<double>(u < 0 ? -u : u) <= LOSS_SOLVED_LIMIT;
 }
 
-// The branch the scalars and the potential call for: a potential takes the
-// solved form even lossless (u = 0).
-template <Source S, class T>
-void branch(T *field, const Reads<T> &r, bool complex_potential, const Scalars<T> &s,
-            std::size_t start, std::size_t stop) {
-    bool lossy_solved = solved(s);
-    if (r.potential == nullptr && s.alpha == 0) {
-        run<Lossless, S, Potential::None>(field, r, s, start, stop);
-    } else if (r.potential == nullptr && lossy_solved) {
-        run<Solved, S, Potential::None>(field, r, s, start, stop);
-    } else if (r.potential == nullptr) {
-        run<Frozen, S, Potential::None>(field, r, s, start, stop);
-    } else if (complex_potential && lossy_solved) {
-        run<SolvedV<true>, S, Potential::Complex>(field, r, s, start, stop);
+template <LossOf L, Source S, class Elements, class T>
+void run_solved(const Elements &elements, const Reads<T> &r, bool complex_potential, const Scalars<T> &s,
+                std::size_t start, std::size_t stop) {
+    if (r.potential == nullptr) {
+        run<Solved<L, Potential::None>, S, Potential::None>(elements, r, s, start, stop);
     } else if (complex_potential) {
-        run<FrozenV<true>, S, Potential::Complex>(field, r, s, start, stop);
-    } else if (lossy_solved) {
-        run<SolvedV<false>, S, Potential::Real>(field, r, s, start, stop);
+        run<Solved<L, Potential::Complex>, S, Potential::Complex>(elements, r, s, start, stop);
     } else {
-        run<FrozenV<false>, S, Potential::Real>(field, r, s, start, stop);
+        run<Solved<L, Potential::Real>, S, Potential::Real>(elements, r, s, start, stop);
+    }
+}
+
+// The branch the scalars and the potential call for.
+template <Source S, class Elements, class T>
+void branch(const Elements &elements, const Reads<T> &r, bool complex_potential, const Scalars<T> &s,
+            std::size_t start, std::size_t stop) {
+    if (solved(s) && std::isinf(s.isat)) {
+        run_solved<LossOf::Span, S>(elements, r, complex_potential, s, start, stop);
+    } else if (s.alpha == 0) {
+        run_solved<LossOf::None, S>(elements, r, complex_potential, s, start, stop);
+    } else if (solved(s)) {
+        run_solved<LossOf::Point, S>(elements, r, complex_potential, s, start, stop);
+    } else if (r.potential == nullptr) {
+        run<Frozen, S, Potential::None>(elements, r, s, start, stop);
+    } else if (complex_potential) {
+        run<FrozenV<true>, S, Potential::Complex>(elements, r, s, start, stop);
+    } else {
+        run<FrozenV<false>, S, Potential::Real>(elements, r, s, start, stop);
     }
 }
 
 template <class T>
 void step(T *field, const T *potential, bool complex_potential, Scalars<T> s,
           std::size_t start, std::size_t stop) {
-    branch<Source::Field>(field, Reads<T>{nullptr, nullptr, potential}, complex_potential, s,
-                          start, stop);
+    branch<Source::Field>(InPlace<T>{field}, Reads<T>{nullptr, nullptr, potential},
+                          complex_potential, s, start, stop);
+}
+
+template <class T>
+void step_split(const T *in, T *out, const T *old, T scale, const T *potential,
+                bool complex_potential, Scalars<T> s, std::size_t count) {
+    const Reads<T> r{nullptr, nullptr, potential};
+    if (old == nullptr) {
+        branch<Source::Field>(Split<T, false>{in, out, old, scale}, r, complex_potential, s, 0,
+                              count);
+    } else {
+        branch<Source::Field>(Split<T, true>{in, out, old, scale}, r, complex_potential, s, 0,
+                              count);
+    }
 }
 
 template <class T>
 void step_given(T *field, const T *sq, const T *potential, bool complex_potential,
                 Scalars<T> s, std::size_t start, std::size_t stop) {
-    branch<Source::Given>(field, Reads<T>{sq, nullptr, potential}, complex_potential, s, start,
-                          stop);
+    branch<Source::Given>(InPlace<T>{field}, Reads<T>{sq, nullptr, potential},
+                          complex_potential, s, start, stop);
 }
 
 template <class T>
 void step_coupled(T *field, const T *sq, const T *sq2, const T *potential,
                   bool complex_potential, Scalars<T> s, std::size_t start,
                   std::size_t stop) {
+    const InPlace<T> elements{field};
     Reads<T> r{sq, sq2, potential};
     if (potential == nullptr && s.alpha == 0) {
-        run<CoupledLossless, Source::Pair, Potential::None>(field, r, s, start, stop);
+        run<CoupledLossless, Source::Pair, Potential::None>(elements, r, s, start, stop);
     } else if (potential == nullptr) {
-        run<CoupledFrozen, Source::Pair, Potential::None>(field, r, s, start, stop);
+        run<CoupledFrozen, Source::Pair, Potential::None>(elements, r, s, start, stop);
     } else if (complex_potential) {
-        run<CoupledFrozen, Source::Pair, Potential::Complex>(field, r, s, start, stop);
+        run<CoupledFrozen, Source::Pair, Potential::Complex>(elements, r, s, start, stop);
     } else {
-        run<CoupledFrozen, Source::Pair, Potential::Real>(field, r, s, start, stop);
+        run<CoupledFrozen, Source::Pair, Potential::Real>(elements, r, s, start, stop);
     }
 }
 
@@ -690,22 +784,23 @@ void grid_step(T *field, const T *sq, const T *sq2, const T *potential,
                bool complex_potential, Medium<T> medium, T dz, std::size_t start,
                std::size_t stop) {
     Reads<T> r{sq, sq2, potential};
+    const InPlace<T> elements{field};
     Graded<T> c{medium, dz, solved_limit<T>()};
     if (sq2 != nullptr && potential == nullptr) {
-        run_with<CoupledPerLane, Source::Pair, Potential::None>(field, r, c, start, stop);
+        run_with<CoupledPerLane, Source::Pair, Potential::None>(elements, r, c, start, stop);
     } else if (sq2 != nullptr && complex_potential) {
-        run_with<CoupledFrozen, Source::Pair, Potential::Complex>(field, r, c, start, stop);
+        run_with<CoupledFrozen, Source::Pair, Potential::Complex>(elements, r, c, start, stop);
     } else if (sq2 != nullptr) {
-        run_with<CoupledFrozen, Source::Pair, Potential::Real>(field, r, c, start, stop);
+        run_with<CoupledFrozen, Source::Pair, Potential::Real>(elements, r, c, start, stop);
     } else if (potential == nullptr) {
-        run_with<PerLane<Solved, Frozen>, Source::Given, Potential::None>(field, r, c,
-                                                                          start, stop);
+        run_with<PerLane<Solved<LossOf::Point, Potential::None>, Frozen>, Source::Given,
+                 Potential::None>(elements, r, c, start, stop);
     } else if (complex_potential) {
-        run_with<PerLane<SolvedV<true>, FrozenV<true>>, Source::Given, Potential::Complex>(
-            field, r, c, start, stop);
+        run_with<PerLane<Solved<LossOf::Point, Potential::Complex>, FrozenV<true>>,
+                 Source::Given, Potential::Complex>(elements, r, c, start, stop);
     } else {
-        run_with<PerLane<SolvedV<false>, FrozenV<false>>, Source::Given, Potential::Real>(
-            field, r, c, start, stop);
+        run_with<PerLane<Solved<LossOf::Point, Potential::Real>, FrozenV<false>>,
+                 Source::Given, Potential::Real>(elements, r, c, start, stop);
     }
 }
 
@@ -977,11 +1072,13 @@ extern const Isa isa = {
     {step<float>, step_given<float>, step_coupled<float>, square_mod<float>,
      rabi<float>, reservoir<float>, axpy<float>, slope<float>, propagate<float>,
      propagate_offset<float>, gather_columns<float>, scatter_columns<float>,
-     chi_medium<float>, grid_step<float>, grid_slope<float>, radial_rows<float>},
+     chi_medium<float>, grid_step<float>, grid_slope<float>, radial_rows<float>,
+     step_split<float>, F32::lanes, spectral_columns<float>, spectral_rows<float>},
     {step<double>, step_given<double>, step_coupled<double>, square_mod<double>,
      rabi<double>, reservoir<double>, axpy<double>, slope<double>, propagate<double>,
      propagate_offset<double>, gather_columns<double>, scatter_columns<double>,
-     chi_medium<double>, grid_step<double>, grid_slope<double>, radial_rows<double>},
+     chi_medium<double>, grid_step<double>, grid_slope<double>, radial_rows<double>,
+     step_split<double>, F64::lanes, spectral_columns<double>, spectral_rows<double>},
     fma_probe,
 };
 
