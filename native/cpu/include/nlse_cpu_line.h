@@ -1,9 +1,7 @@
-// Split steps of a batch of lines of a power of two points (native/cpu/line.cpp):
-// a thread takes one line, with its own constants, through every step of the run
-// on transforms of the library's own, so a line that fits a core's cache stays
-// in it. A coupled member is a pair of lines, one a component, stepped together.
-// A plan holds the transform's tables and the threads' scratch; one run at
-// a time per plan.
+// Split steps of a batch of power-of-two lines (native/cpu/line.cpp): a thread takes
+// a line (a coupled pair together), with its constants, through the whole run on the
+// library's own transforms, so a line that fits a core's cache stays in it.
+// A plan holds the transform's tables and the threads' scratch: one run at a time.
 #pragma once
 
 #include <stddef.h>
