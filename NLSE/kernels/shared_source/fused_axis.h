@@ -456,6 +456,14 @@ INLINE float2 medium_step_at(struct Medium *medium, float2 a, const float a_sq, 
 INLINE float2 medium_step(struct Medium *medium, float2 a, float dz, UINDEX idx) {
   return medium_step_at(medium, a, a.x * a.x + a.y * a.y, dz, idx);
 }
+#if AXIS_ == AXIS_RK4
+// dA/dz of the medium's step, as the backends' square_mod_rk4_stage.
+INLINE float2 medium_slope(struct Medium *medium, float2 a, UINDEX idx) {
+  const float sq = a.x * a.x + a.y * a.y, sat = 1.f / (1.f + sq / KERR(Isat));
+  const float r = -(KERR(alpha) * sat), i = KERR(g) * sq * sat + (medium->V == 0 ? 0.f : medium->V[idx]);
+  return make_float2(r * a.x - i * a.y, r * a.y + i * a.x);
+}
+#endif
 #endif
 
 #if AXIS_
@@ -466,6 +474,7 @@ INLINE float2 medium_step(struct Medium *medium, float2 a, float dz, UINDEX idx)
 #define intensity_pass intensity_col
 #define smooth_pass smooth_col
 #define nonlocal_pass nonlocal_col
+#define rk4_pass rk4_col
 #define UNIT_ ((size_t)MEMBER)
 #define SIZE_ ((size_t)N_ * across)
 #define LANE_ (GROUP_ID * C_ + LOCAL_ID % C_)  // 32 bits, as col_pass's
@@ -477,6 +486,7 @@ INLINE float2 medium_step(struct Medium *medium, float2 a, float dz, UINDEX idx)
 #define intensity_pass intensity_line
 #define smooth_pass smooth_line
 #define nonlocal_pass nonlocal_line
+#define rk4_pass rk4_line
 #define UNIT_ ((size_t)GROUP_ID)
 #define SIZE_ N_
 #define LANE_ 0
@@ -527,6 +537,72 @@ PASS(C_ * T_) axis_pass(
   for (int m = 0; m < E_; ++m) dst[first + (size_t)(j + m * T_) * STRIDE_] = a[m];
 #if NL_ && MEDIUM_ == MEDIUM_CHI
   PEAK_RAISE(peak, PEAK_FLOAT(medium.largest));
+#endif
+}
+
+#elif AXIS_ == AXIS_RK4
+// a + w b.
+INLINE float2 axpy(const float2 a, const float w, const float2 b) {
+  return make_float2(a.x + w * b.x, a.y + w * b.y);
+}
+
+// An RK4 step in four passes of alternating axes, D this axis's term of the linear
+// operator. A pass ends stage STAGE_ with its term, k = p + D x, and, but for a run's
+// LAST_, opens the next with p = N(x) + D x. STAGE_ 0 only opens, a run's first. u is
+// the step's field, y the stage's, s the sum of slopes, p the open slope.
+PASS(C_ * T_) rk4_pass(
+    GLOBAL float2 *RESTRICT u, GLOBAL float2 *RESTRICT y, GLOBAL float2 *RESTRICT s, GLOBAL float2 *RESTRICT p,
+    GLOBAL const float2 *RESTRICT tw, GLOBAL const float2 *RESTRICT D, const int planes, const int across,
+    GLOBAL const float *RESTRICT V, const INDEX v_units, const float dz, MEDIUM_PARAMS) {
+  GROUP_ARRAY(smem, SPAD_ * C_ * PLANES_);
+  const int j = LOCAL_ID / C_, plane = (GRID_ % planes) * N_;
+  const size_t first = UNIT_ * SIZE_ + LANE_;
+  float2 x[E_];
+#if !LAST_
+  float2 b[E_];
+#endif
+#pragma unroll
+  for (int m = 0; m < E_; ++m) {
+    const size_t i = first + (size_t)(j + m * T_) * STRIDE_;
+#if STAGE_ <= 1
+    b[m] = x[m] = u[i];
+#elif STAGE_ == 2
+    x[m] = axpy(u[i], 0.5f * dz, s[i]);
+#else
+    x[m] = y[i];
+#endif
+  }
+#if STAGE_
+  round_trip(x, j, tw, smem, C_, LOCAL_ID % C_, SPAD_ * C_, D + plane);
+#pragma unroll
+  for (int m = 0; m < E_; ++m) {
+    const size_t i = first + (size_t)(j + m * T_) * STRIDE_;
+    const float2 k = cadd(p[i], x[m]);
+#if STAGE_ == 1
+    s[i] = k;
+    x[m] = axpy(b[m], 0.5f * dz, k);
+#elif STAGE_ == 2
+    s[i] = axpy(s[i], 2.f, k);
+    y[i] = x[m] = axpy(u[i], 0.5f * dz, k);
+#elif STAGE_ == 3
+    // u takes the sum of slopes but the last, so stage 4 reads no s
+    const float2 a = u[i];
+    u[i] = axpy(a, dz / 6.f, axpy(s[i], 2.f, k));
+    y[i] = x[m] = axpy(a, dz, k);
+#else
+    u[i] = x[m] = axpy(u[i], dz / 6.f, k);
+#endif
+  }
+#endif
+#if !LAST_
+  const UINDEX v0 = (UNIT_ % v_units) * SIZE_ + LANE_;
+  struct Medium medium = medium_at(V, v0, UNIT_, SIZE_, LANE_, MEDIUM_ARGS);
+#define SLOT(m) b[m] = medium_slope(&medium, x[m], v0 + (UINDEX)(j + (m) * T_) * STRIDE_);
+  EACH_SLOT_
+#undef SLOT
+  round_trip(x, j, tw, smem, C_, LOCAL_ID % C_, SPAD_ * C_, D + plane);
+#pragma unroll
+  for (int m = 0; m < E_; ++m) p[first + (size_t)(j + m * T_) * STRIDE_] = cadd(b[m], x[m]);
 #endif
 }
 

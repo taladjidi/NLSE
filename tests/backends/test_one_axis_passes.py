@@ -8,7 +8,7 @@ import functools
 import numpy as np
 import pytest
 from helpers import WAIST, WINDOW, as_numpy, gaussian_beam, make
-from NLSE import NLSE, ChiTable, Splitting
+from NLSE import NLSE, ChiTable, Method, Splitting, progress
 from NLSE.backends import fused_axis, get_backend, list_available_backends
 from NLSE.kernels.fused_axis import LENGTHS, KerrMedium, PassShape, Smoothing
 from scipy.constants import c, epsilon_0
@@ -55,10 +55,11 @@ CASES = (
     "a chi table",
     "a chi table a member",
 )
-NONLOCAL_CASES = tuple(case for case in CASES if "chi" not in case)
+KERR_CASES = tuple(case for case in CASES if "chi" not in case)
 SMOOTHED = 60e-6  # m, the non-local response's length: 5 points of the grid
 RIPPLE = 0.6  # of the mean, the modulation of the intensity the passes smooth
-RUN = fused_axis.OneAxisStepper._run  # before a test counts it
+STEPPERS = (fused_axis.OneAxisStepper, fused_axis.Rk4Stepper)
+RK4 = {"method": Method.RK4}
 
 
 def relative_l2(got, expected):
@@ -67,26 +68,29 @@ def relative_l2(got, expected):
 
 
 def built(device, shape):
-    """Return a shape's passes on a device."""
+    """Return a shape's passes on a device, None past its limits."""
     if device.library == "cuFFT":
         from NLSE.kernels import cupy_fused_axis
 
         return cupy_fused_axis.kernels(shape.n, shape.slots, shape.tile)
     else:
-        return device.built(shape)
+        from NLSE.kernels import cl_fused_axis
+
+        fits = cl_fused_axis.fits(device.backend.queue.device, shape)
+        return device.built(shape) if fits else None
 
 
-def fixed_passes(device, shape, axes, *, potential, stepped):
-    """Stand for the tuner: SLOTS points a thread, TILE columns a group."""
+def fixed_passes(device, shape, axes, *, potential, stepped, slots=SLOTS, tile=TILE):
+    """Stand for the tuner: so many points a thread and columns a group."""
     ny, nx = shape[-2:]
-    line = PassShape(nx, SLOTS, stepped.lines, pad_shift=0)
-    return built(device, line), built(device, PassShape(ny, SLOTS, TILE, pad_shift=0))
+    line = PassShape(nx, slots, stepped.lines, pad_shift=0)
+    return built(device, line), built(device, PassShape(ny, slots, tile, pad_shift=0))
 
 
-def counted_run(stepper, field, n_steps, opening, closing, *, runs):
+def counted_run(stepper, field, n_steps, opening, closing, *, runs, run):
     """Take a run of the one-axis passes, noting its steps."""
     runs.append(n_steps)
-    RUN(stepper, field, n_steps, opening, closing)
+    run(stepper, field, n_steps, opening, closing)
 
 
 @pytest.fixture(params=BACKENDS)
@@ -102,8 +106,11 @@ def runs(backend, monkeypatch):
     device = get_backend(backend)._fused_axis
     monkeypatch.setattr(device, "one_axis", True)
     monkeypatch.setattr(device, "passes", functools.partial(fixed_passes, device))
-    counting = functools.partialmethod(counted_run, runs=taken)
-    monkeypatch.setattr(fused_axis.OneAxisStepper, "_run", counting)
+    # a run without callbacks takes its steps at once, not a first one timed
+    monkeypatch.setattr(progress, "FIRST_RUN_STEPS", 2 * STEPS)
+    for stepper in STEPPERS:
+        counting = functools.partialmethod(counted_run, runs=taken, run=stepper._run)
+        monkeypatch.setattr(stepper, "_run", counting)
     return taken
 
 
@@ -126,9 +133,11 @@ def plane_wave(simu):
 
 
 def stepped(simu, field, z=STEPS * DZ, **options):
-    """Return the host field a solver gives at z."""
+    """Return the host field a solver gives at z, in steps of its delta_z."""
     field = field.astype(np.complex64)
-    return as_numpy(simu, simu.out_field(field, z, **{**QUIET, **options}))
+    return as_numpy(
+        simu, simu.out_field(field, z, **{**QUIET, "delta_z": simu.delta_z, **options})
+    )
 
 
 def case_of(case, backend, nl_length=0.0):
@@ -194,7 +203,7 @@ def test_a_pass_is_a_step_of_one_axis(n, slots, tile, column, backend):
     turns = np.exp(1j * rng.uniform(0, 6, (2, 2, n))) - 1
     before, after = (turns / n).astype(np.complex64)
     device_field = xp.from_numpy(field)
-    medium = KerrMedium(None, xp.from_numpy(np.float32([[0.0, 0.0, np.inf]])))
+    medium = KerrMedium(None, np.float32([[0.0, 0.0, np.inf]]))
     passes.axis_pass(
         device_field,
         device_field,
@@ -292,7 +301,7 @@ def test_a_cut_last_step_ends_on_its_length(backend, runs, monkeypatch):
     z = (STEPS + 0.5) * DZ
     simu, field = case_of("a grid", backend)
     out = stepped(simu, field, z)
-    assert sum(runs) == STEPS + 1
+    assert runs == [STEPS]  # the cut one on the solver's own step
     library, _ = case_of("a grid", backend)
     monkeypatch.setattr(type(library._backend), "open_segment", decline)
     assert relative_l2(out, stepped(library, field, z)) < RUN_RTOL
@@ -303,7 +312,7 @@ def test_the_input_is_only_read(backend, runs):
     simu, field = case_of("a grid", backend)
     given = simu._backend.from_numpy(field.astype(np.complex64))
     before = as_numpy(simu, given).copy()
-    simu.out_field(given, STEPS * DZ, **QUIET)
+    simu.out_field(given, STEPS * DZ, delta_z=DZ, **QUIET)
     assert runs == [STEPS]
     assert np.array_equal(as_numpy(simu, given), before)
 
@@ -311,9 +320,8 @@ def test_the_input_is_only_read(backend, runs):
 def test_a_propagator_past_the_increments_keeps_the_library_s_step(backend, runs):
     """A propagator the user set has no increment an axis: other passes step it."""
     simu, field = case_of("a grid", backend)
-    simu.propagator = simu._backend.from_numpy(np.ones((N, N), np.complex64))
-    out = stepped(simu, field)
-    assert runs == []
+    out = stepped(simu, field, callback=doubled)
+    assert runs == [1]
     assert np.isfinite(out).all()
 
 
@@ -353,7 +361,7 @@ def test_a_medium_reads_the_smoothed_intensity(n, slots, tile, column, backend):
 
 @pytest.mark.filterwarnings("ignore:splitting=Splitting.YOSHIDA on a complex64")
 @pytest.mark.parametrize("splitting", list(Splitting))
-@pytest.mark.parametrize("case", ("unsaturated", *NONLOCAL_CASES))
+@pytest.mark.parametrize("case", ("unsaturated", *KERR_CASES))
 def test_a_non_local_medium_gives_the_library_s_field(
     case, splitting, backend, runs, monkeypatch
 ):
@@ -394,4 +402,94 @@ def test_a_response_of_its_own_keeps_the_library_s_step(backend, runs):
     simu.delta_z, simu.nl_length = DZ, SMOOTHED
     _, field = case_of("a grid", backend)
     assert np.isfinite(stepped(simu, field)).all()
+    assert runs == []
+
+
+def by_the_library(case, backend, monkeypatch, z=STEPS * DZ, **options):
+    """Return the field a case's RK4 run gives on the backend's own transforms."""
+    simu, field = case_of(case, backend)
+    monkeypatch.setattr(type(simu._backend), "open_segment", decline)
+    return stepped(simu, field, z, **RK4, **options)
+
+
+@pytest.mark.parametrize("case", ("unsaturated", *KERR_CASES))
+def test_rk4_gives_the_library_s_field(case, backend, runs, monkeypatch):
+    """Each medium, batch and grid takes the stages the vendor's transforms take."""
+    simu, field = case_of(case, backend)
+    out = stepped(simu, field, **RK4)
+    assert runs == [STEPS], "the passes did not step it"
+    assert relative_l2(out, by_the_library(case, backend, monkeypatch)) < RUN_RTOL
+
+
+@pytest.mark.parametrize(("slots", "tile"), SHAPES)
+@pytest.mark.parametrize("case", ["wide", "tall"])
+def test_rk4_steps_in_every_shape(case, slots, tile, backend, runs, monkeypatch):
+    """However a group shares the transforms out, along either axis."""
+    simu, field = case_of(case, backend)
+    device = simu._backend._fused_axis
+    ny, nx = simu.NY, simu.NX
+    if None in (
+        built(device, PassShape(ny, slots, tile, pad_shift=0)),
+        built(device, PassShape(nx, slots, pad_shift=0)),
+    ):
+        pytest.skip("past this device's limits")
+    shaped = functools.partial(fixed_passes, device, slots=slots, tile=tile)
+    monkeypatch.setattr(device, "passes", shaped)
+    out = stepped(simu, field, **RK4)
+    assert runs == [STEPS]
+    assert relative_l2(out, by_the_library(case, backend, monkeypatch)) < RUN_RTOL
+
+
+def test_rk4_turns_a_plane_wave_by_its_closed_form(backend, runs):
+    """As the split step's, to RK4's (0.09 rad)^5 / 120 a step."""
+    simu = solver(backend, alpha=0.0, Isat=np.inf, NX=2 * N)
+    simu.delta_z = DZ / 2
+    wave, k_sq = plane_wave(simu)
+    out = stepped(simu, wave, normalize=False, **RK4)
+    assert runs == [2 * STEPS]
+    intensity = 0.5 * c * epsilon_0 * AMPLITUDE**2
+    turn = (simu.k * simu.n2 * intensity - k_sq / (2 * simu.k)) * STEPS * DZ
+    assert relative_l2(out, wave * np.exp(1j * turn)) < RUN_RTOL
+
+
+def halved(simu, A, z, i):
+    """A callback that halves the step after the first."""
+    return DZ / 2 if i == 0 else None
+
+
+def doubled(simu, A, z, i):
+    """A callback that assigns another operator after the first step."""
+    if i == 0:
+        simu.propagator = 2 * simu.propagator
+
+
+@pytest.mark.parametrize(
+    ("callback", "taken"),
+    [(None, [STEPS]), (look, [1] * STEPS), (halved, [1] * 2 * STEPS), (doubled, [1])],
+    ids=["none", "looks", "halves the step", "assigns the operator"],
+)
+def test_an_rk4_run_follows_its_callbacks(callback, taken, backend, runs, monkeypatch):
+    """A length no step divides, steps one by one, and what a callback changes."""
+    z = (STEPS + 0.5) * DZ
+    simu, field = case_of("a well", backend)
+    out = stepped(simu, field, z, callback=callback, **RK4)
+    assert runs == taken
+    expected = by_the_library("a well", backend, monkeypatch, z, callback=callback)
+    assert relative_l2(out, expected) < RUN_RTOL
+
+
+def test_rk4_holds_no_operator_nor_stage_of_the_library_s(backend, runs):
+    """The passes' own three fields are what a run takes beside the field."""
+    simu, field = case_of("a grid", backend)
+    stepped(simu, field, **RK4)
+    assert runs == [STEPS]
+    assert not hasattr(simu, "_rk4_k")
+    sent = (*simu._propagator_rk4_cache_key(), np.dtype(np.complex64).str)
+    assert sent not in simu._dispersion_cache
+
+
+def test_rk4_in_a_non_local_medium_keeps_the_library_s_step(backend, runs):
+    """No pass smooths a stage's intensity."""
+    simu, field = case_of("a grid", backend, SMOOTHED)
+    assert np.isfinite(stepped(simu, field, **RK4)).all()
     assert runs == []

@@ -38,6 +38,8 @@ HALF_STEP = 0.5
 HALF_OMEGA = 0.5
 # The axes a run's one-axis passes take in turn: AxisStep's lines, then its columns.
 PASS_AXES = 2
+# The stages of an RK4 step.
+RK4_STAGES = 4
 # Warning stacklevels (frames, the warning's own included), to the line in
 # NLSE/solvers/: nlse.py's, past open_segment and the backend's method.
 OPEN_STACKLEVEL = 4
@@ -138,6 +140,8 @@ def open_segment(device: FusedAxisDevice, segment: Segment) -> Any:
             return None
         _line, _column, ops, *_ = args
         match segment.coupling, ops[0]:
+            case _, fa.AxisStep() if segment.method is Method.RK4:
+                stepper = Rk4Stepper
             case _, fa.AxisStep() if segment.nl_response is not None:
                 stepper = NonlocalStepper
             case _, fa.AxisStep():
@@ -211,8 +215,11 @@ class FusedAxisStepper:
         closing = (*joins[:-1], self._join(after * lengths[-1], -half))
         # one of the two is 0: a merged run's body is Lie
         opening = half + before * lengths[0]
-        key = (segment.delta_z, segment.merged)
-        self._runs[key] = (linear, joins, closing, opening)
+        self._keep(segment, (linear, joins, closing, opening))
+
+    def _keep(self, segment: Segment, run: tuple) -> None:
+        """Cache what ``retarget`` takes for the step size of ``segment``."""
+        self._runs[(segment.delta_z, segment.merged)] = run
         while len(self._runs) > RUN_CACHE_SIZE:
             del self._runs[next(iter(self._runs))]
 
@@ -464,6 +471,52 @@ class NonlocalStepper(OneAxisStepper):
                 again=not last,
             )
             read = out
+
+
+class Rk4Stepper(OneAxisStepper):
+    """RK4 steps of a field on a grid, in passes of one axis each.
+
+    Four a step, each ending a stage's slope with its axis's term of the linear
+    operator and beginning the next stage's, and one more to begin a run.
+    """
+
+    def __init__(self, device: FusedAxisDevice, segment: Segment, args: tuple) -> None:
+        """Open the segment, as ``FusedAxisStepper`` does."""
+        super().__init__(device, segment, args)
+        shape = segment.field.shape
+        scratch = (device.empty(shape) for _ in fa.Rk4Fields._fields[1:])
+        self._fields = fa.Rk4Fields(self._out, *scratch)
+
+    def _remember(self, segment: Segment, args: tuple) -> None:
+        """Cache the operator and the step of ``segment``: RK4 does not split."""
+        _line, _column, linear, lengths, _medium = args
+        self._keep(segment, (linear, lengths, lengths, 0.0))
+
+    def _run(self, field: Any, n_steps: int, opening: bool, closing: bool) -> None:
+        """Run the passes of ``n_steps`` steps into this stepper's output."""
+        if opening and field is not self._out:
+            self._device.copy(field, self._out)
+        self._stage(0)
+        self._device.backend.execute_loop(self._step, n_steps - 1)
+        self._step(ends=True)
+
+    def _step(self, *, ends: bool = False) -> None:
+        """Take the four passes of a step, ``ends`` for a run's last."""
+        for stage in range(1, RK4_STAGES + 1):
+            self._stage(stage, last=ends and stage == RK4_STAGES)
+
+    def _stage(self, stage: int, *, last: bool = False) -> None:
+        """End a stage, 0 for none, and begin the next unless it is the run's last."""
+        column = stage % PASS_AXES
+        (self._column if column else self._line).rk4_pass(
+            self._fields,
+            self._medium,
+            self._linear[0][column],
+            column=bool(column),
+            stage=stage,
+            dz=self._joins[0],
+            last=last,
+        )
 
 
 def _uniform_decay(medium: Any) -> bool:
@@ -799,7 +852,8 @@ def _fused_axis_args(
         ops = None
         if device.one_axis and len(grid) == fa.GRID_AXES:
             ops = _axis_ops(linear(), segment.field.shape, device)
-        if ops is None and segment.nl_response is None:
+        local = segment.nl_response is None and segment.method is Method.SPLIT_STEP
+        if ops is None and local:
             ops = _device_ops(linear(), grid, device, stepped=stepped)
     if ops is None:
         return None
@@ -822,19 +876,18 @@ def _stepped(segment: Segment, linear: Callable[[], tuple]) -> fa.Stepped:
 def _eligible(segment: Segment, device: FusedAxisDevice) -> bool:
     """Whether the passes step a segment's kind.
 
-    A split-step segment (Lie, Strang or Yoshida, not RK4) of a complex64 device
-    field, 1 or 2 transformed axes of lengths in ``LENGTHS``, and no potential or a
-    real one that broadcasts to the field (``_map_over_batch``), in a local medium or
-    one ``_smooths_by_axis`` takes; or a coupled Kerr pair of the same, local, which
-    alone may be driven.
+    A split-step segment (Lie, Strang or Yoshida), or an RK4 one ``Rk4Stepper``
+    takes, of a complex64 device field, 1 or 2 transformed axes of lengths in
+    ``LENGTHS``, and no potential or a real one that broadcasts to the field
+    (``_map_over_batch``), in a local medium or one ``_smooths_by_axis`` takes; or a
+    coupled Kerr pair of the same, split and local, which alone may be driven.
     """
     A, axes = segment.field, segment.transform_axes
     return (
         segment.n_steps > 0
         and (segment.drive is None or segment.coupling is not None)
         and (segment.coupling is None or _is_kerr_pair(segment))
-        and segment.method is Method.SPLIT_STEP
-        and segment.splitting in NONLINEAR_SHARES
+        and _scheme_served(segment, device)
         and (segment.nl_response is None or _smooths_by_axis(segment, device))
         and 1 <= axes <= fa.GRID_AXES
         and device.holds(A)
@@ -849,6 +902,24 @@ def _eligible(segment: Segment, device: FusedAxisDevice) -> bool:
             is not None
         )
     )
+
+
+def _scheme_served(segment: Segment, device: FusedAxisDevice) -> bool:
+    """Whether the passes take a segment's integration scheme.
+
+    RK4 for one field of Kerr media, local, on a grid, where the device steps one
+    axis a pass.
+    """
+    if segment.method is Method.RK4:
+        return (
+            device.one_axis
+            and segment.coupling is None
+            and segment.chi is None
+            and segment.nl_response is None
+            and segment.transform_axes == fa.GRID_AXES
+        )
+    else:
+        return segment.splitting in NONLINEAR_SHARES
 
 
 def _smooths_by_axis(segment: Segment, device: FusedAxisDevice) -> bool:

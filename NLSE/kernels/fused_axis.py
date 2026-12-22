@@ -85,8 +85,8 @@ class PassShape(NamedTuple):
         Args:
             **others (int): ``COLUMN_``, ``PART_``, ``MEDIUM_``, ``PAIR_``,
                 ``POLARITON_``, ``OPENS_`` or ``AXIS_`` and its ``IN_``, ``NL_``,
-                ``OUT_`` and ``AGAIN_``, where not a line_pass's of a uniform Kerr
-                medium.
+                ``OUT_``, ``AGAIN_``, ``STAGE_`` and ``LAST_``, where not a
+                line_pass's of a uniform Kerr medium.
         """
         stages, combined = [], 1
         for radix in radices(self.n, self.slots):
@@ -117,6 +117,8 @@ class PassShape(NamedTuple):
             "NL_": 0,
             "OUT_": 0,
             "AGAIN_": 0,
+            "STAGE_": 0,
+            "LAST_": 0,
             "PAIR_CONSTANTS_": PAIR_CONSTANTS,
             **others,
         }
@@ -279,6 +281,22 @@ class Smoothing(NamedTuple):
     columns: Any
 
 
+class Rk4Fields(NamedTuple):
+    """The fields an RK4 step's passes read and write, complex64, of one shape.
+
+    Attributes:
+        field (array): The step's, in real space.
+        stage (array): The field the open stage evaluates its slope at.
+        total (array): The stages' slopes, summed.
+        slope (array): The open stage's slope, one axis's term short.
+    """
+
+    field: Any
+    stage: Any
+    total: Any
+    slope: Any
+
+
 class AxisSpan(NamedTuple):
     """How the passes of one axis go over a field of grids.
 
@@ -361,6 +379,8 @@ class FusedAxisPasses(abc.ABC):
             "smooth_line": shape._replace(tile=Stepped.FIELD.lines),
             "nonlocal_col": shape,
             "nonlocal_line": shape._replace(tile=Stepped.FIELD.lines),
+            "rk4_col": shape,
+            "rk4_line": shape._replace(tile=Stepped.FIELD.lines),
             "line_pass": shape._replace(tile=Stepped.FIELD.lines),
             "pair_pass": shape._replace(tile=Stepped.PAIR.lines),
             "polariton_pass": shape._replace(tile=Stepped.POLARITON.lines),
@@ -648,6 +668,60 @@ class FusedAxisPasses(abc.ABC):
                 np.int32(1 if after is None else after.size // self.n),
                 np.int32(span.across),
                 np.int32(smoothing.half),
+                V,
+                np.int64(1 if V is None else V.size // span.size),
+                np.float32(dz),
+                *medium_args,
+            ),
+        )
+
+    def rk4_pass(
+        self,
+        fields: Rk4Fields,
+        nonlinear: Any,
+        operator: Any,
+        *,
+        column: bool,
+        stage: int,
+        dz: float,
+        last: bool = False,
+    ) -> None:
+        """End an RK4 stage along one axis, and begin the next one.
+
+        A stage's slope takes a pass along each axis, in either order, so the passes
+        of a run take the axes in turn.
+
+        Args:
+            fields (Rk4Fields): The step's, all written.
+            nonlinear (KerrMedium or GridKerrMedium): The medium.
+            operator (array): The axis's term of the linear operator, 1/n in it,
+                complex64, its grids' rows end to end as ``AxisStep``'s.
+            column (bool): As ``axis_pass``'s.
+            stage (int): The one it ends, 1 to 4; 0 only begins a run's first.
+            dz (float): The step.
+            last (bool): Whether the run ends with this stage.
+        """
+        name = "rk4_col" if column else "rk4_line"
+        span = self._span(fields.field, column)
+        medium, medium_args = medium_launch(nonlinear, span.units, span.size)
+        V = nonlinear.V
+        self._launch(
+            name,
+            self._kernel(
+                name,
+                AXIS_=int(AxisPass.RK4),
+                COLUMN_=int(column),
+                MEDIUM_=int(medium),
+                STAGE_=stage,
+                LAST_=int(last),
+            ),
+            span.groups,
+            (
+                *fields,
+                self.tw,
+                operator,
+                np.int32(operator.size // self.n),
+                np.int32(span.across),
                 V,
                 np.int64(1 if V is None else V.size // span.size),
                 np.float32(dz),

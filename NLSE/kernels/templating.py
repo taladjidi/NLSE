@@ -738,6 +738,7 @@ class AxisPass(enum.IntEnum):
     INTENSITY = 2  # intensity_pass, a non-local step's first
     SMOOTH = 3  # smooth_pass, its second, on the other axis
     NONLOCAL = 4  # nonlocal_pass, its third
+    RK4 = 5  # rk4_pass, a stage of an RK4 step
 
 
 def fused_axis_source(dialect: str, defines: dict) -> str:

@@ -78,7 +78,8 @@ class StepPropagator:
         points (int or None): N where the kernels' inverse transform leaves out its
             1/N (``Propagator._unnormalized_points``), None where it divides.
         built_for (tuple or None): ``(dtype, delta_z, cache key)`` of the solver's
-            own build, the key None for a subclass's; None for an array assigned.
+            own build, the key None for a subclass's, the step None for RK4's
+            operator, which has none; None for an array assigned.
     """
 
     def __init__(
@@ -323,9 +324,12 @@ class Propagator:
         is: computing it narrow and widening it afterwards would carry
         single-precision values in a double-precision array.
         """
-        grids = [
-            -1j * functools.reduce(np.add.outer, axes) for axes in self._axis_rates()
-        ]
+        return self._operator_of(self._axis_rates())
+
+    @staticmethod
+    def _operator_of(rates: tuple) -> np.ndarray:
+        """Return the dispersion operator of ``_axis_rates``' rates, on the grid."""
+        grids = [-1j * functools.reduce(np.add.outer, axes) for axes in rates]
         return np.asarray(grids[0]) if len(grids) == 1 else np.array(grids)
 
     def _operator_on_grid(self) -> np.ndarray:
@@ -686,6 +690,35 @@ class Propagator:
             self._operator_on_grid().astype(dtype, order="C")
         )
 
+    def _operator_sent(self, rates: tuple, dtype: np.dtype) -> Any:
+        """Build the operator of ``_axis_rates``' rates and send it, at dtype."""
+        return self._backend.from_numpy(self._operator_of(rates).astype(dtype))
+
+    def _operator_step(self, dtype: np.dtype) -> StepPropagator:
+        """Return the dispersion operator as RK4 steps with it.
+
+        Its grid is ``_dispersion_on_device``'s, built when read from the solver as it
+        is now: the passes of one axis each read its terms (``_axis_operator``).
+
+        Args:
+            dtype (np.dtype): Complex dtype of the field the operator will multiply.
+        """
+        key = self._propagator_rk4_cache_key()
+        built_for = (np.dtype(dtype), None, key)
+        if not self._is_own("_compute_propagator_rk4"):
+            return self._wrapped(self._dispersion_on_device(dtype), built_for)
+        rates = self._axis_rates()
+        lead = () if len(rates) == 1 else (len(rates),)
+        shape = (*lead, *map(len, rates[0]))
+        build = functools.partial(
+            self._dispersion_cached,
+            (*key, np.dtype(dtype).str),
+            self._operator_sent,
+            rates,
+            dtype,
+        )
+        return StepPropagator(build, shape, self._unnormalized_points(shape), built_for)
+
     def _as_step(self, propagator: Any) -> StepPropagator:
         """Return the step of what a step method is handed.
 
@@ -737,9 +770,10 @@ class Propagator:
         """Return ``(dtype, delta_z)`` of a step the solver would build the same now.
 
         None for one it did not build, and once a k or a grid changed: the factors,
-        computed from the solver as it is, would be those of another propagator.
+        computed from the solver as it is, would be those of another propagator. None
+        too for RK4's operator, which is no step's.
         """
-        if step.built_for is None:
+        if step.built_for is None or step.built_for[1] is None:
             return None
         *built, cache_key = step.built_for
         return tuple(built) if self._propagator_cache_key(*built) == cache_key else None
@@ -865,6 +899,48 @@ class Propagator:
             if not all(np.abs(p).max() <= INCREMENT_FACTOR_BOUND for p in increments):
                 return None
         return tuple(map(self._backend.from_numpy, increments))
+
+    def _axis_operator(self, step: StepPropagator) -> tuple | None:
+        """Return RK4's operator as one term per axis of a plane, if known.
+
+        ``D = f + g``, f along the first axis and g along the second, so
+        ``IFFT(p FFT(A))`` along each axis with p = ``f / NY`` and ``g / NX`` sum to
+        ``D A``.
+
+        Args:
+            step (StepPropagator): The operator RK4 is handed, ``_operator_step``'s.
+
+        Returns:
+            tuple or None: ``(along_y, along_x)`` as ``_axis_increments`` gives them;
+                None for an operator assigned, one of another k or grid, or one with a
+                cross term.
+        """
+        if step.built_for is None or len(self._last_axes) != FUSED_TRANSFORM_AXES:
+            return None
+        dtype, delta_z, key = step.built_for
+        if delta_z is not None or key != self._propagator_rk4_cache_key():
+            return None
+        split = self._dispersion_planes()
+        if split is None:
+            return None
+        else:
+            return self._cached(
+                step.factors, ("axes",), self._terms_by_axis, split[1], dtype
+            )
+
+    def _terms_by_axis(self, planes: tuple, dtype: np.dtype) -> tuple:
+        """Return ``_axis_operator``'s terms, in complex128, then rounded once.
+
+        Args:
+            planes (tuple): ``_dispersion_planes``'s planes.
+            dtype (np.dtype): Complex dtype of the field.
+        """
+        return tuple(
+            self._backend.from_numpy(
+                np.concatenate([term / term.size for term in terms]).astype(dtype)
+            )
+            for terms in zip(*planes, strict=True)
+        )
 
     @contextlib.contextmanager
     def _trial_state_kept(self) -> Generator[None, None, None]:
