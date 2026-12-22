@@ -4510,18 +4510,22 @@ increment to the transformed field, the nonlinear one included. Coming back to
 space it adds the field the change of its transform since it left
 (`A + IFFT(U - FFT(A))`), a row transform more in the last pass: there and back
 alone, a complex64 field loses 3e-8 of its norm, always the same way, which a
-callback every second step added up to -7.3e-5 over 4000 steps (128²). @@DRIFT@@ Against
-complex128, its error is up to 1.5 times the blocked step's on a lossless Lie
-run of tens of steps, 2.2 times at 100 steps, and stays under the tests' bound of
-50 eps of the width times max |A|; complex128 agrees to 1e-14.
+callback every second step added up to -7.3e-5 over 4000 steps (128²). Added so,
+the norm of a lossless Kerr beam moves by +1.4e-5 to +1.6e-5 over those 4000 steps
+in runs of 2, 8 or 64, against -1.7e-5 with the unblocked step (`out_field`, Lie,
+the same on both machines): 4e-9 a step, float32's rounding. Against complex128, its error is up to 1.5 times the blocked step's on a
+lossless Lie run of tens of steps, 2.2 times at 100 steps, and stays under the tests'
+bound of 50 eps of the width times max |A|; complex128 agrees to 1e-14.
 
 The tuner measures the thread count and the unblocked step
 (`cpu_blocking.json`, version 11: one more measure a grid), not the three FFTW
 passes: they never win where both can run. On the Ryzen, at the threads each
 tuner picked, they take 3.90, 15.7 and 68.1 ms at 1024², 2048² and 4096²,
-the new passes 1.82, 8.26 and 37.3. @@KINDS@@ FFTW and the three
-blocked passes keep the other lengths. The linear step of coupled, non-local and
-chi(I) runs goes through the same passes, one step at a time.
+the new passes 1.82, 8.26 and 37.3. A run opens and closes with a pass of its own, so
+short ones gain less: 2.75 and 12.1 ms a step at 1024² and 2048² in runs of one
+step, 2.11 and 9.59 in runs of 4 (4 threads, best median of 5 rounds, load 5 to 8).
+FFTW and the three blocked passes keep the other lengths. The linear step of
+coupled, non-local and chi(I) runs goes through the same passes, one step at a time.
 
 @@TABLE1@@
 
