@@ -89,7 +89,7 @@ def track_vortices(simu, A, z, i, save_every, found, smoothing, floor=0.1):
 
 
 found = []
-simu.out_field(E_in, L, callback=track_vortices, callback_args=(50, found, 50e-6))
+simu.out_field(E_in, L, callback=track_vortices, callback_args=(20, found, 50e-6))
 z, positions, charges, planes = found[-1]
 groups = classify_vortices(positions, charges)
 print(f"{len(charges)} vortices at y = {positions[0, 1] * 1e6:+.0f} um")
