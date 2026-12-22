@@ -98,9 +98,10 @@ class PassShape(NamedTuple):
 
         Args:
             **others (int): ``COLUMN_``, ``PART_``, ``MEDIUM_``, ``PAIR_``,
-                ``POLARITON_``, ``OPENS_``, ``HAS_V_`` or ``AXIS_`` and its ``IN_``,
-                ``NL_``, ``OUT_``, ``AGAIN_``, ``STAGE_`` and ``LAST_``, where not a
-                line_pass's of a uniform Kerr medium without potential.
+                ``POLARITON_``, ``OPENS_``, ``HAS_V_``, ``HAS_LOSS_``,
+                ``HAS_SAT_`` or ``AXIS_`` and its ``IN_``, ``NL_``, ``OUT_``,
+                ``AGAIN_``, ``STAGE_`` and ``LAST_``, where not a line_pass's of a
+                uniform Kerr medium with loss and saturation, without potential.
         """
         stages, combined = [], 1
         for radix in radices(self.n, self.slots):
@@ -127,6 +128,8 @@ class PassShape(NamedTuple):
             "POLARITON_": 0,
             "OPENS_": 0,
             "HAS_V_": 0,
+            "HAS_LOSS_": 1,
+            "HAS_SAT_": 1,
             "AXIS_": int(AxisPass.NONE),
             "IN_": 0,
             "NL_": 0,
@@ -145,6 +148,25 @@ def radices(n: int, slots: int) -> tuple:
     return (slots,) * whole + ((1 << rest,) if rest else ())
 
 
+class MediumTerms(NamedTuple):
+    """Which terms a medium's passes are built with.
+
+    True: the term is read at run time, and the build is right for any value.
+
+    Attributes:
+        loss (bool): False where alpha is 0 for every member.
+        saturation (bool): False where Isat is infinite for every member.
+    """
+
+    loss: bool = True
+    saturation: bool = True
+
+
+def medium_terms(alpha: np.ndarray, Isat: np.ndarray) -> MediumTerms:
+    """Return the terms of a medium of host constants; a NaN counts as a term."""
+    return MediumTerms(bool(np.any(alpha != 0)), bool(np.any(Isat != np.inf)))
+
+
 class KerrMedium(NamedTuple):
     """A Kerr medium as line_pass takes it: V, and each member's constants.
 
@@ -155,10 +177,12 @@ class KerrMedium(NamedTuple):
             each member, the field's lines split evenly among its rows,
             float32. One row stays on the host, where the batch shares them,
             and line_pass takes them as arguments.
+        terms (MediumTerms): What the passes are built with.
     """
 
     V: Any
     constants: Any
+    terms: MediumTerms = MediumTerms()
 
 
 class ChiMedium(NamedTuple):
@@ -180,6 +204,7 @@ class ChiMedium(NamedTuple):
     offset: float
     step: float
     peak: Any
+    terms = MediumTerms()  # not a field: a table's values are on the device
 
 
 class GridKerrMedium(NamedTuple):
@@ -197,6 +222,7 @@ class GridKerrMedium(NamedTuple):
     alpha: Any
     g: Any
     Isat: Any
+    terms = MediumTerms()  # not a field: the maps' values are on the device
 
 
 class PairMedium(NamedTuple):
@@ -206,11 +232,13 @@ class PairMedium(NamedTuple):
         V (array or None): The first component's potential, as the others'.
         V2 (array or None): The second's; both or neither.
         constants (array): ``(members, PAIR_CONSTANTS)`` float32, a row per pair.
+        terms (MediumTerms): What the passes are built with.
     """
 
     V: Any
     V2: Any
     constants: Any
+    terms: MediumTerms = MediumTerms()
 
 
 class PairJoin(NamedTuple):
@@ -379,6 +407,15 @@ class AxisSpan(NamedTuple):
     across: int
     units: int
     size: int
+
+
+def medium_defines(medium: Any) -> dict:
+    """Return the defines a medium's potential and terms set."""
+    return {
+        "HAS_V_": int(medium.V is not None),
+        "HAS_LOSS_": int(medium.terms.loss),
+        "HAS_SAT_": int(medium.terms.saturation),
+    }
 
 
 def medium_launch(nonlinear: Any, units: int, size: int) -> tuple:
@@ -588,7 +625,7 @@ class FusedAxisPasses(abc.ABC):
                 "line_pass",
                 PART_=grid,
                 MEDIUM_=int(medium),
-                HAS_V_=int(V is not None),
+                **medium_defines(nonlinear),
             ),
             (lines, 1),
             (src, dst, self.tw, *linear, V, self._lines_of(V), *joins, *medium_args),
@@ -635,7 +672,7 @@ class FusedAxisPasses(abc.ABC):
                 IN_=int(before is not None),
                 NL_=int(dz != 0.0),
                 OUT_=int(after is not None),
-                HAS_V_=int(V is not None),
+                **medium_defines(nonlinear),
             ),
             span.groups,
             (
@@ -773,7 +810,7 @@ class FusedAxisPasses(abc.ABC):
                 MEDIUM_=int(medium),
                 OUT_=int(after is not None),
                 AGAIN_=int(again),
-                HAS_V_=int(V is not None),
+                **medium_defines(nonlinear),
             ),
             span.groups,
             (
@@ -831,7 +868,7 @@ class FusedAxisPasses(abc.ABC):
                 MEDIUM_=int(medium),
                 STAGE_=stage,
                 LAST_=int(last),
-                HAS_V_=int(V is not None),
+                **medium_defines(nonlinear),
             ),
             span.groups,
             (
@@ -898,7 +935,7 @@ class FusedAxisPasses(abc.ABC):
                 "pair_pass",
                 PART_=int(linear[1] is not None),
                 PAIR_=1,
-                HAS_V_=int(medium.V is not None),
+                **medium_defines(medium),
             ),
             (pairs, 1),
             (
@@ -950,7 +987,7 @@ class FusedAxisPasses(abc.ABC):
                 "polariton_pass",
                 POLARITON_=1,
                 OPENS_=int(opens),
-                HAS_V_=int(medium.V is not None),
+                **medium_defines(medium),
             ),
             (lines, 1),
             (

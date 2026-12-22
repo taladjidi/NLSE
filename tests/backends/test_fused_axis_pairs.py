@@ -21,6 +21,7 @@ from helpers import (
 from NLSE import CNLSE, DDGPE, CNLSE_1d, Splitting
 from NLSE.backends import fused_axis, get_backend, list_available_backends
 from NLSE.backends.backend import Coupling, Drive, LinearStep, Method, Segment
+from NLSE.kernels import fused_axis as fused_kernels
 
 N = 256  # the shortest of LENGTHS
 STEPS = 5
@@ -818,3 +819,58 @@ def test_a_coupled_run_matches_the_fft_path(
         field = np.stack([field] * MEMBERS)
     passes, fft = solver_runs(gpu, make_solver, field, splitting, monkeypatch)
     assert relative_l2(passes, fft) < FFT_PATH_RTOL
+
+
+def noted_kernel(passes, name, *, kernel, builds, **defines):
+    """Return the passes' kernel, noting the terms of a medium's build."""
+    if "HAS_LOSS_" in defines:
+        builds.add((defines["HAS_LOSS_"], defines["HAS_SAT_"]))
+    return kernel(passes, name, **defines)
+
+
+def full_terms(alpha, Isat):
+    """Stand for medium_terms: both terms, whatever the medium's constants."""
+    return fused_kernels.MediumTerms()
+
+
+# A pair's medium, and the (loss, saturation) of its build.
+BARE_PAIRS = {
+    "lossless": ({}, (0, 1)),
+    "unsaturated": ({"alpha": 20.0, "Isat": np.inf}, (1, 0)),
+    "neither": ({"Isat": np.inf}, (0, 0)),
+}
+
+
+@pytest.mark.parametrize("wells", [False, True], ids=["no V", "V"])
+@pytest.mark.parametrize("medium", BARE_PAIRS)
+@SPLITTINGS
+def test_a_pair_s_build_without_a_term_gives_the_full_build_s_field(
+    splitting, medium, wells, gpu, no_failure, monkeypatch
+):
+    """A term left out of the build is one that changes nothing."""
+    changes, terms = BARE_PAIRS[medium]
+    make_solver = functools.partial(pair_solver, wells=wells, omega=RABI, **changes)
+    r2 = radius_squared(make_solver(gpu.name), 2)
+    beam = np.exp(-r2 / 2e-3**2)
+    field = np.stack([beam, beam**2]).astype(np.complex64)
+    builds = set()
+    noted = functools.partialmethod(
+        noted_kernel, kernel=fused_kernels.FusedAxisPasses._kernel, builds=builds
+    )
+    monkeypatch.setattr(fused_kernels.FusedAxisPasses, "_kernel", noted)
+    outs = []
+    for expected in (terms, (1, 1)):
+        simu = make_solver(gpu.name)
+        out = simu.out_field(
+            field,
+            STEPS * DZ,
+            delta_z=DZ,
+            splitting=splitting,
+            plot=False,
+            verbose=False,
+        )
+        outs.append(np.asarray(gpu.to_numpy(out)))
+        assert builds == {expected}
+        builds.clear()
+        monkeypatch.setattr(fused_kernels, "medium_terms", full_terms)
+    assert relative_l2(*outs) < FFT_PATH_RTOL

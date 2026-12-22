@@ -31,6 +31,7 @@ from NLSE.backends import (
     list_available_backends,
     pass_tuning,
 )
+from NLSE.kernels import fused_axis as fused_kernels
 from NLSE.kernels.fused_axis import LENGTHS, KerrMedium, PassShape, Smoothing
 from scipy.constants import c, epsilon_0
 from scipy.special import lambertw
@@ -780,3 +781,68 @@ def test_what_no_pass_takes_of_a_volume_keeps_the_library_s_step(
         shape = (len(MEMBERS), *shape)
     assert np.isfinite(stepped(simu, np.ones(shape), **run)).all()
     assert runs == []
+
+
+def noted_kernel(passes, name, *, kernel, builds, **defines):
+    """Return the passes' kernel, noting the terms of a medium's build."""
+    if "HAS_LOSS_" in defines:
+        builds.add((defines["HAS_LOSS_"], defines["HAS_SAT_"]))
+    return kernel(passes, name, **defines)
+
+
+def full_terms(alpha, Isat):
+    """Stand for medium_terms: both terms, whatever the medium's constants."""
+    return fused_kernels.MediumTerms()
+
+
+# The terms a case leaves out, as (loss, saturation) of its build.
+BARE_MEDIA = {
+    "lossless": ({"alpha": 0.0}, (0, 1)),
+    "unsaturated": ({"I_sat": np.inf}, (1, 0)),
+    "neither": ({"alpha": 0.0, "I_sat": np.inf}, (0, 0)),
+}
+BARE_RUNS = {
+    "Lie": (0.0, {"splitting": Splitting.LIE}),
+    "Strang": (0.0, {"splitting": Splitting.STRANG}),
+    "RK4": (0.0, RK4),
+    "non-local": (SMOOTHED, {}),
+}
+
+
+@pytest.mark.parametrize("run", BARE_RUNS)
+@pytest.mark.parametrize("case", ["a grid", "a well"])
+@pytest.mark.parametrize("medium", BARE_MEDIA)
+def test_a_build_without_a_term_gives_the_full_build_s_field(
+    medium, case, run, backend, runs, monkeypatch
+):
+    """A term left out of the build is one that changes nothing."""
+    changes, terms = BARE_MEDIA[medium]
+    nl_length, options = BARE_RUNS[run]
+    builds = set()
+    noted = functools.partialmethod(
+        noted_kernel, kernel=fused_kernels.FusedAxisPasses._kernel, builds=builds
+    )
+    monkeypatch.setattr(fused_kernels.FusedAxisPasses, "_kernel", noted)
+    outs = []
+    for expected in (terms, (1, 1)):
+        simu, field = case_of(case, backend, nl_length)
+        for name, value in changes.items():
+            setattr(simu, name, value)
+        outs.append(stepped(simu, field, **options))
+        assert builds == {expected}
+        builds.clear()
+        monkeypatch.setattr(fused_kernels, "medium_terms", full_terms)
+    assert runs == [STEPS, STEPS], "the passes did not step it"
+    assert relative_l2(*outs) < RUN_RTOL
+
+
+def test_a_saturable_wave_turns_by_its_closed_form(backend, runs):
+    """Without loss, a plane wave turns by k n2 I z / (1 + I / Isat)."""
+    simu = solver(backend, alpha=0.0, NX=2 * N)
+    wave, k_sq = plane_wave(simu)
+    intensity = 0.5 * c * epsilon_0 * AMPLITUDE**2
+    simu.I_sat = intensity  # saturated by half, so a saturation left out shows
+    out = stepped(simu, wave, normalize=False)
+    assert runs == [STEPS]
+    turn = (simu.k * simu.n2 * intensity / 2 - k_sq / (2 * simu.k)) * STEPS * DZ
+    assert relative_l2(out, wave * np.exp(1j * turn)) < RUN_RTOL

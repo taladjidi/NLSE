@@ -16,7 +16,8 @@
 // turn through one plane), MIN_GROUPS_ (CUDA's launch bound), and for
 // line_pass and pair_pass PART_ (1: a grid's lines), for line_pass MEDIUM_ and
 // KERR_CONSTANTS_, for every pass with a medium, pairs too, HAS_V_ (1: its launch has
-// a potential, 0: none, and V's pointers are null), for the pairs' PAIR_CONSTANTS_
+// a potential, 0: none, and V's pointers are null), HAS_LOSS_ (0: alpha is 0 for every
+// member) and HAS_SAT_ (0: Isat is infinite for every one), for the pairs' PAIR_CONSTANTS_
 // (floats a pair's row holds), and for polariton_pass OPENS_ (1: the one that opens a
 // run). AXIS_ picks a pass of one axis (templating.AxisPass), _col where COLUMN_, else
 // _line, of a MEDIUM_: AXIS_STEP is axis_pass; a non-local step is AXIS_INTENSITY,
@@ -229,7 +230,22 @@ INLINE struct Pair pair_at(
 
 // N(h) of the pair at the line's point p.
 INLINE void pair_medium(const struct Pair *pair, float2 *a1, float2 *a2, const float h, const int p) {
+#if !HAS_LOSS_
+  const float s1 = a1->x * a1->x + a1->y * a1->y, s2 = a2->x * a2->x + a2->y * a2->y;
+#if HAS_SAT_
+  const float sat = 1.f / (1.f + s1 / pair->Isat1 + s2 / pair->Isat2);
+#else
+  const float sat = 1.f;
+#endif
+  float phase1 = (pair->g11 * s1 + pair->g12 * s2) * sat;
+  float phase2 = (pair->g22 * s2 + pair->g21 * s1) * sat;
 #if HAS_V_
+  phase1 += pair->V1[p];
+  phase2 += pair->V2[p];
+#endif
+  *a1 = nlse_rotate(*a1, phase1 * h);
+  *a2 = nlse_rotate(*a2, phase2 * h);
+#elif HAS_V_
   nlse_coupled_element_v(a1, a2, pair->V1, pair->V2, p, h, pair->alpha1, pair->alpha2, pair->g11,
                          pair->g12, pair->g21, pair->g22, pair->Isat1, pair->Isat2);
 #else
@@ -508,7 +524,14 @@ INLINE struct Medium medium_at(GLOBAL const float *V, const UINDEX v0, const siz
 }
 // The step of a, its index and its saturation read at a_sq.
 INLINE float2 medium_step_at(struct Medium *medium, float2 a, const float a_sq, float dz, UINDEX idx) {
-#if HAS_V_
+#if !HAS_LOSS_
+#if HAS_SAT_
+  const float sat = 1.f / (1.f + a_sq / KERR(Isat));
+#else
+  const float sat = 1.f;
+#endif
+  return nlse_rotate(a, (KERR(g) * a_sq * sat + V_AT(idx)) * dz);
+#elif HAS_V_
   return nlse_nonlinear_element_v(a, a_sq, medium->V, idx, dz, KERR(alpha), KERR(g), KERR(Isat));
 #else
   return nlse_nonlinear_element(a, a_sq, idx, dz, KERR(alpha), KERR(g), KERR(Isat));
@@ -520,9 +543,19 @@ INLINE float2 medium_step(struct Medium *medium, float2 a, float dz, UINDEX idx)
 #if AXIS_ == AXIS_RK4
 // dA/dz of the medium's step, as the backends' square_mod_rk4_stage.
 INLINE float2 medium_slope(struct Medium *medium, float2 a, UINDEX idx) {
-  const float sq = a.x * a.x + a.y * a.y, sat = 1.f / (1.f + sq / KERR(Isat));
-  const float r = -(KERR(alpha) * sat), i = KERR(g) * sq * sat + V_AT(idx);
+  const float sq = a.x * a.x + a.y * a.y;
+#if HAS_SAT_
+  const float sat = 1.f / (1.f + sq / KERR(Isat));
+#else
+  const float sat = 1.f;
+#endif
+  const float i = KERR(g) * sq * sat + V_AT(idx);
+#if HAS_LOSS_
+  const float r = -(KERR(alpha) * sat);
   return make_float2(r * a.x - i * a.y, r * a.y + i * a.x);
+#else
+  return make_float2(-i * a.y, i * a.x);
+#endif
 }
 #endif
 #endif

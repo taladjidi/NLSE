@@ -1180,7 +1180,8 @@ def _medium(
         if constants is None:
             return None
         rows = np.asarray(constants, np.float32).reshape(-1, fa.KERR_CONSTANTS)
-        return fa.KerrMedium(flat_V, rows)
+        terms = fa.medium_terms(rows[:, 0], rows[:, 2])
+        return fa.KerrMedium(flat_V, rows, terms)
 
 
 def _pair_constants(segment: Segment, pair: Coupling) -> tuple:
@@ -1224,7 +1225,10 @@ def _pair_medium(
         return None
     flat = (None if m is None else device.flat(m, np.float32) for m in maps)
     rows = np.stack([_per_pair(segment, c) for c in constants], axis=-1)
-    return fa.PairMedium(*flat, rows.astype(np.float32))
+    rows = rows.astype(np.float32)
+    # alpha of each component first, Isat of each last (_pair_constants)
+    terms = fa.medium_terms(rows[:, : fa.COMPONENTS], rows[:, -fa.COMPONENTS :])
+    return fa.PairMedium(*flat, rows, terms)
 
 
 def _map_over_batch(m: Any, shape: tuple, axes: int, device: FusedAxisDevice) -> Any:

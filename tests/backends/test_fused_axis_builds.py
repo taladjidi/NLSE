@@ -113,3 +113,45 @@ def test_a_potential_and_none_take_two_builds(launch):
     for potential in (V, None, V):
         launch(passes, potential)
     assert [built["HAS_V_"] for built in passes.builds] == [1, 0]
+
+
+# (loss, saturation) of a medium's terms
+TERMS = [fa.MediumTerms(a, b) for a in (True, False) for b in (True, False)]
+
+
+@pytest.mark.parametrize("launch", MEDIUM_PASSES)
+@pytest.mark.parametrize("terms", TERMS, ids=str)
+def test_the_build_follows_the_medium_s_terms(launch, terms, monkeypatch):
+    """Catches a pass that leaves the terms out of its build, or swaps them."""
+    for medium in (fa.KerrMedium, fa.PairMedium):
+        defaults = medium._field_defaults | {"terms": terms}
+        monkeypatch.setattr(medium.__new__, "__defaults__", tuple(defaults.values()))
+    passes = RecordingPasses()
+    launch(passes, None)
+    [(kernel, _)] = passes.launches
+    built = (kernel["HAS_LOSS_"], kernel["HAS_SAT_"])
+    assert built == (terms.loss, terms.saturation)
+
+
+def test_a_medium_of_unsaid_terms_is_built_with_both():
+    """A tuner's medium, and a map's, keep the terms read at run time."""
+    media = (kerr(None), pair(None), fa.GridKerrMedium(None, None, None, None))
+    for medium in media:
+        defines = fa.medium_defines(medium)
+        assert (defines["HAS_LOSS_"], defines["HAS_SAT_"]) == (1, 1)
+
+
+@pytest.mark.parametrize(
+    ("alpha", "Isat", "expected"),
+    [
+        ([0.0, 0.0], [np.inf, np.inf], (False, False)),
+        ([0.0, 1.0, 0.0], [np.inf] * 3, (True, False)),
+        ([0.0] * 3, [np.inf, 1.0, np.inf], (False, True)),
+        ([np.nan], [np.inf], (True, False)),
+        ([0.0], [np.nan], (False, True)),
+    ],
+    ids=["none", "one lossy", "one saturated", "NaN alpha", "NaN Isat"],
+)
+def test_a_term_is_left_out_where_no_member_has_it(alpha, Isat, expected):
+    """Catches a term left out of a build one member needs it in."""
+    assert fa.medium_terms(np.array(alpha), np.array(Isat)) == expected
