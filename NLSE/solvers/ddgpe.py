@@ -718,12 +718,13 @@ class DDGPE(CNLSE):
         Its factors say that the exciton's propagator is flat, where the backend
         takes them and the dispersion operator is.
         """
-        if self._backend.takes_component_factors and self._built_now(step) is not None:
+        built = self._built_now(step) is not None
+        if self._backend.takes_component_factors and built:
             exciton = self._flat_exciton()
         else:
             exciton = None
         factors = None if exciton is None else ((np.expm1(exciton * delta_z),), None)
-        return LinearStep(delta_z, step, step.unnorm, factors)
+        return LinearStep(delta_z, step, step.unnorm, factors, built=built)
 
     def _dispersion_operator(self) -> np.ndarray:
         """Return the DDGPE polariton dispersion eigenvalues.

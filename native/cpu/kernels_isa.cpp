@@ -637,11 +637,10 @@ void square_mod(const T *field, T *sq, std::size_t start, std::size_t stop) {
     }
 }
 
-// a1 = c a1 - i s a2 and a2 = c a2 - i s a1 at once, in double at either
-// width: rounded to float, c and s leave the unit circle by up to 2**-24 and
-// every step moves the total power the same way. The compiler vectorizes it.
-// LANES: the elements between an element's two parts, 1 interleaved, else a split
-// vector's.
+// a1 = c a1 - i s a2 and a2 = c a2 - i s a1 at once, vectorized, in double at
+// either width: in float, c and s leave the unit circle by up to 2**-24 and every
+// step moves the total power the same way. LANES: the elements between an
+// element's two parts, 1 interleaved, else a split vector's.
 template <std::size_t LANES, class T>
 void rabi_elements(T *__restrict a1, T *__restrict a2, double c, double s, std::size_t start,
                    std::size_t stop) {

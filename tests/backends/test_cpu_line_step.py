@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from helpers import WAIST, WINDOW, Ahead, make
-from NLSE import CNLSE_1d, Method, NLSE_1d, Splitting
+from NLSE import CNLSE_1d, Method, NLSE_1d, NLSE_radial, Splitting
 from NLSE.backends import cpu_tuning
 from NLSE.backends.backend import NONLINEAR_SHARES
 from NLSE.backends.cpu import CPUBackend, SpectralStepper
@@ -165,6 +165,13 @@ def test_a_batch_is_its_members_alone_to_the_bit(dtype):
         assert np.array_equal(got, expected), shares
 
 
+def run_pairs(propagator, part, lines, shares):
+    """Return a copy of the pairs ``part`` after STEPS Strang steps."""
+    step = LineStep(part.shape[-1], part.dtype, lines, shares, components=2)
+    program = program_of(Splitting.STRANG, (step.ordered(propagator),))
+    return step.run(part.copy(), program, STEPS)
+
+
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
 def test_a_batch_of_pairs_is_its_pairs_alone_to_the_bit(dtype):
     """On any number of threads, each pair on its own media and angle."""
@@ -176,14 +183,13 @@ def test_a_batch_of_pairs_is_its_pairs_alone_to_the_bit(dtype):
         for i in range(2 * count)
     ]
 
-    def run(part, own_lines, shares):
-        step = LineStep(nx, dtype, own_lines, shares, components=2)
-        program = program_of(Splitting.STRANG, (step.ordered(propagator),))
-        return step.run(part.copy(), program, STEPS)
-
-    alone = [run(field[i : i + 2], lines[i : i + 2], 1) for i in range(0, 2 * count, 2)]
+    alone = [
+        run_pairs(propagator, field[i : i + 2], lines[i : i + 2], 1)
+        for i in range(0, 2 * count, 2)
+    ]
     for shares in (1, 2, SHARES, 8):
-        assert np.array_equal(run(field, lines, shares), np.concatenate(alone)), shares
+        got = run_pairs(propagator, field, lines, shares)
+        assert np.array_equal(got, np.concatenate(alone)), shares
 
 
 def test_a_pair_refuses_two_kinds_of_potential():
@@ -375,23 +381,77 @@ RUNS = {
 }
 
 
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
 @pytest.mark.parametrize("splitting", list(SUBSTEPS))
 @pytest.mark.parametrize("run", sorted(RUNS))
 @pytest.mark.parametrize("case", ["batch, potential", PAIRS[-1]])
 @pytest.mark.filterwarnings("ignore:splitting=")
 def test_a_run_changed_on_its_way_is_the_solver_s(
-    counting, monkeypatch, case, run, splitting
+    counting, monkeypatch, case, run, splitting, dtype
 ):
     """Steps a callback asks for, a field it edits, runs of five steps, z < 0.
 
     Catches a program kept for another step and a half step taken twice.
     """
-    args = (case, np.complex128, splitting)
+    args = (case, dtype, splitting)
     expected = on_the_host(monkeypatch, solve, *args, **RUNS[run])
     got = solve(*args, **RUNS[run])
     assert sum(CountingStepper.runs) >= SOLVER_STEPS, CountingStepper.runs
-    bound = SOLVER_BOUND[np.complex128] * np.abs(expected).max()
+    bound = SOLVER_BOUND[dtype] * len(SUBSTEPS[splitting]) * np.abs(expected).max()
     assert np.abs(got - expected).max() <= bound
+
+
+class Refilled(NLSE_1d):
+    """A solver returning one buffer of its own, refilled at each build."""
+
+    sign = 1
+    buffer: np.ndarray | None = None
+
+    def _build_propagator(self, dtype, delta_z):
+        built = super()._build_propagator(dtype, self.sign * delta_z)
+        if self.buffer is None:
+            self.buffer = np.empty_like(built)
+        self.buffer[...] = built
+        return self.buffer
+
+
+def flip_steps(simu, A, z, i):
+    """Turn the hook's sign, ask for half the step, then the whole one again."""
+    simu.sign = -1
+    return SOLVER_STEP / (2 if i < 2 else 1)
+
+
+def solve_flipped(cls):
+    """Return the output of a ``cls`` solver's run under ``flip_steps``."""
+    x = np.linspace(-WINDOW / 2, WINDOW / 2, N)
+    return make(cls, "CPU", n=N).out_field(
+        np.exp(-((x / WAIST) ** 2)).astype(np.complex64),
+        SOLVER_STEPS * SOLVER_STEP,
+        delta_z=SOLVER_STEP,
+        verbose=False,
+        plot=False,
+        callback=flip_steps,
+    )
+
+
+def test_a_refilled_propagator_is_the_solver_s(counting, monkeypatch):
+    """Catches a copy of the buffer kept for a step size seen before."""
+    expected = on_the_host(monkeypatch, solve_flipped, Refilled)
+    assert np.array_equal(solve_flipped(Refilled), expected)
+    assert not CountingStepper.runs
+    solve_flipped(NLSE_1d)
+    assert CountingStepper.runs
+
+
+class Norms(Ahead):
+    """An Ahead that records the field's norm at each call."""
+
+    def __init__(self, steps):
+        super().__init__(steps)
+        self.norms = []
+
+    def __call__(self, simu, A, z, i):
+        self.norms.append(np.linalg.norm(np.asarray(A).astype(np.complex128)))
 
 
 def test_a_long_lossless_line_keeps_its_norm(counting):
@@ -399,12 +459,7 @@ def test_a_long_lossless_line_keeps_its_norm(counting):
     simu = make(NLSE_1d, "CPU", n=LONG_N, alpha=0)
     x = np.linspace(-WINDOW / 2, WINDOW / 2, LONG_N)
     field = np.exp(-((x / WAIST) ** 2)).astype(np.complex64)
-    norms = []
-
-    def note(simu, A, z, i):
-        norms.append(np.linalg.norm(np.asarray(A).astype(np.complex128)))
-
-    note.steps_ahead = lambda simu, z, i: LONG_STEPS // 10
+    note = Norms(LONG_STEPS // 10)
     simu.out_field(
         field,
         LONG_STEPS * SOLVER_STEP,
@@ -414,16 +469,18 @@ def test_a_long_lossless_line_keeps_its_norm(counting):
         callback=note,
     )
     assert sum(CountingStepper.runs) >= LONG_STEPS
-    assert norms[-1] / norms[0] == pytest.approx(1, abs=NORM_ATOL)
+    assert note.norms[-1] / note.norms[0] == pytest.approx(1, abs=NORM_ATOL)
 
 
 @pytest.mark.parametrize(
-    "case", ["rk4", "nonlocal", "not a power of two", "loss along the line"]
+    "case",
+    ["rk4", "nonlocal", "not a power of two", "loss along the line", "radial"],
 )
 def test_a_segment_it_cannot_step_is_the_solver_s(counting, case):
     """Stepped on the host as written, the stepper never asked."""
     n = NOT_HELD if case == "not a power of two" else N
-    simu = make(NLSE_1d, "CPU", n=n, nl_length=NL_LENGTH if case == "nonlocal" else 0)
+    cls = NLSE_radial if case == "radial" else NLSE_1d
+    simu = make(cls, "CPU", n=n, nl_length=NL_LENGTH if case == "nonlocal" else 0)
     if case == "loss along the line":
         simu.alpha = np.full(n, 20.0)
     simu.out_field(
@@ -490,15 +547,17 @@ def test_fewer_lines_than_threads_run_as_their_race_says(
     assert bool(CountingStepper.runs) is chosen
 
 
+def noted_race(raced, backend, shape, dtype, threads):
+    """Stand in for ``_measure``: note ``shape`` in ``raced``, keep the plain step."""
+    raced.append(shape)
+    return cpu_tuning._entry(None, 1.0, None, 1, 0.0)
+
+
 def test_a_race_is_kept_by_points_members_and_components(racing, monkeypatch):
     """Catches one batch's answer given to another, or to a 2D grid."""
     raced = []
 
-    def noted(backend, shape, dtype, threads):
-        raced.append(shape)
-        return cpu_tuning._entry(None, 1.0, None, 1, 0.0)
-
-    monkeypatch.setattr(cpu_tuning, "_measure", noted)
+    monkeypatch.setattr(cpu_tuning, "_measure", partial(noted_race, raced))
     dtype = np.dtype(np.complex64)
     lines = [(1, 1, N), (2, 1, N), (1, 2, N), (1, 1, 2 * N)]
     for shape in lines + lines:
