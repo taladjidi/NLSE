@@ -2346,9 +2346,17 @@ def test_a_plan_s_release_frees_its_blocked_step_s_buffer():
     assert step.increment is None
 
 
+def holds_increment(plan):
+    """Return whether a plan, or the blocked step an earlier run left it, holds one."""
+    step = plan._blocked
+    return plan._increment is not None or (
+        step is not None and step.increment is not None
+    )
+
+
 def note_plan_buffer(simu, A, z, i, held):
     """Append to held whether the plan of the run has its increment mapped."""
-    held.append(simu.plans[0]._increment is not None)
+    held.append(holds_increment(simu.plans[0]))
 
 
 def test_an_unblocked_run_gives_the_plan_s_buffer_back():
@@ -2369,7 +2377,7 @@ def test_an_unblocked_run_gives_the_plan_s_buffer_back():
         callback_args=(held,),
     )
     assert held and all(held), "no increment held during the run"
-    assert simu.plans[0]._increment is None, "the plan kept its buffer"
+    assert not holds_increment(simu.plans[0]), "the plan kept its buffer"
 
 
 def note_locked(step, seen, build, *arguments):
