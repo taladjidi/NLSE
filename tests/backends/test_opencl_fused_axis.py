@@ -31,6 +31,7 @@ if CL._fused_axis is None:
 
 DEVICE = CL.queue.device
 PLANES, PAD_SHIFTS = map(sorted, map(set, zip(*OpenCLFusedAxis.layouts, strict=True)))
+FEW_SLOTS = 4  # points a thread up to which a line is tested unpadded
 N = 256  # the shortest of LENGTHS
 NON_SQUARE = ((N, 2 * N), (2 * N, N))  # (NY, NX)
 LINES = 4  # lines of a batch of them
@@ -105,7 +106,7 @@ def served(monkeypatch):
 @pytest.mark.parametrize("n", LENGTHS)
 def test_line_pass_is_the_transform(n, slots, planes):
     """line_pass's two transforms are numpy's, the inverse unnormalized."""
-    line = passes_of(PassShape(n, slots, 1, planes, PAD_SHIFTS[slots > 4]))
+    line = passes_of(PassShape(n, slots, 1, planes, PAD_SHIFTS[slots > FEW_SLOTS]))
     x = random_field((LINES, n))
     src, out = CL.from_numpy(x), CL.allocate_field(x.shape, x.dtype)
     line.line_pass(src, out, None, KerrMedium(None, VACUUM), fwd_first=True)
@@ -445,7 +446,7 @@ def refuse_build(passes, name, defines):
     raise cl.RuntimeError("refused")
 
 
-def refuse_choice(shape, axes, device, *, potential, stepped):
+def refuse_choice(kind, device):
     """Stand for a tuner whose every launch failed."""
     raise cl.RuntimeError("refused")
 
@@ -453,8 +454,8 @@ def refuse_choice(shape, axes, device, *, potential, stepped):
 @pytest.mark.parametrize(
     ("target", "name", "stand_in", "caller"),
     [
-        (pass_tuning, "choice", refuse_choice, nlse_module),
-        (cl_fused_axis.OpenCLPasses, "_build", refuse_build, run_module),
+        (pass_tuning, "choice", refuse_choice, nlse_module.__file__),
+        (cl_fused_axis.OpenCLPasses, "_build", refuse_build, run_module.__file__),
     ],
     ids=["at the open", "in a run"],
 )
@@ -469,4 +470,4 @@ def test_a_failure_s_warning_points_at_the_solver(
     simu, field = solver_case("a grid")
     with pytest.warns(UserWarning, match="fused-axis passes failed") as record:
         run(simu, field)
-    assert Path(record[0].filename) == Path(caller.__file__)
+    assert Path(record[0].filename) == Path(caller)

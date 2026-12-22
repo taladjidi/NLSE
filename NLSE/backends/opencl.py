@@ -21,6 +21,7 @@ import pyopencl as cl
 import pyopencl.clmath as clmath
 from pyopencl import array as cla
 from pyvkfft.opencl import VkFFTApp
+from pyvkfft.version import __version__ as PYVKFFT_VERSION, vkfft_version
 
 from ..kernels.cl import LAUNCH_LOCK
 from ..kernels.cl_fused_axis import OpenCLPasses, fits
@@ -102,6 +103,7 @@ class OpenCLFusedAxis(FusedAxisDevice):
     # RuntimeError: a build refused or that failed before; OSError: the tuner's
     # cache failed; cl.Error: the driver did, out of memory included.
     errors = (cl.Error, RuntimeError, OSError)
+    out_of_memory = (cl.MemoryError,)
     label = "OpenCL"
     tuning_path = staticmethod(get_cl_tuning_cache_path)
     tiles = (8, 4, 2, 1)
@@ -158,9 +160,12 @@ class OpenCLFusedAxis(FusedAxisDevice):
         return cla.concatenate(arrays, queue=self._queue)
 
     def identity(self) -> str:
-        """Return the platform, the device and its driver's version."""
+        """Return the platform, the device, and its driver's and VkFFT's versions."""
         device = self._queue.device
-        return f"{device.platform.name} {device.name} driver {device.driver_version}"
+        return (
+            f"{device.platform.name} {device.name} driver {device.driver_version} "
+            f"VkFFT {vkfft_version()} pyvkfft {PYVKFFT_VERSION}"
+        )
 
     def fits(self, shape: PassShape) -> bool:
         """Whether a group of the shape is within the device's limits."""
@@ -177,12 +182,14 @@ class OpenCLFusedAxis(FusedAxisDevice):
         self._queue.finish()
         return time.perf_counter() - start
 
-    def library_step(self, field: Any, V: Any, axes: int, plan: Any) -> Callable:
+    def library_step(
+        self, field: Any, V: Any, P: Any, plan: Any, *, fused: bool
+    ) -> Callable:
         """Return a field's Lie step on VkFFT's path."""
         return functools.partial(
             self.backend.kernels.split_step_fused,
             field,
-            self.backend.allocate_field(field.shape[-axes:], np.complex64),
+            P,
             V,
             TUNE_DZ,
             *TUNE_MEDIUM,

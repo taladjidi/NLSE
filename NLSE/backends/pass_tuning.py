@@ -17,7 +17,6 @@ helpers of ``tuning_cache``. ``NLSE_FORCE_TUNING=1`` measures again.
 
 import dataclasses
 import enum
-import functools
 import itertools
 import math
 import os
@@ -26,10 +25,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from ..kernels.fused_axis import GRID_AXES, PassShape, Stepped
+from ..kernels.fused_axis import GRID_AXES, PassShape
 from ..utils import CACHE_DIR_ENV, say
 from . import tuning_cache
-from .steady_step import SteadyStep
+from .steady_step import SteadyStep, StepKind
 
 if TYPE_CHECKING:
     from .fused_axis import FusedAxisDevice
@@ -49,10 +48,15 @@ TUNE_ROUNDS = 2
 # the share of the library's time to stay under, past the rounds' noise.
 FINAL_SECONDS = 0.1
 FINAL_SHARE = 0.95
+# s to wait for another process's measurement: three times the longest of a grid
+# (20 s, OpenCL on an RTX 3050 with the driver's build cache empty).
+LOCK_WAIT = 60.0
 
 # Choices settled in this process, by cache directory and key: measured, even
 # uncached or forced, or read from the cache, once a process.
 _SETTLED: dict = {}
+# Cache files whose lock was waited for in vain in this process.
+_WAITED: set = set()
 
 
 class Step(enum.Enum):
@@ -69,92 +73,78 @@ class Choice:
     step: Step
     line: PassShape | None = None
     column: PassShape | None = None  # None for a batch of lines too
+    # False where the library's step could not be timed: kept out of the cache.
+    raced: bool = dataclasses.field(default=True, compare=False)
 
 
 LIBRARY = Choice(Step.LIBRARY)
 
 
-def choice(
-    shape: tuple,
-    axes: int,
-    device: "FusedAxisDevice",
-    *,
-    potential: bool,
-    stepped: Stepped,
-) -> Choice | None:
-    """Return the fastest step of a field's shape.
+def choice(kind: StepKind, device: "FusedAxisDevice") -> Choice | None:
+    """Return the fastest step of a kind.
+
+    A failed measurement settles on the library's for this process, except one
+    out of memory: the next run may have it.
 
     Args:
-        shape (tuple): The field's, its last ``axes`` (1 or 2) transformed.
-        axes (int): Transformed axes.
+        kind (StepKind): What is stepped.
         device (FusedAxisDevice): Whose steps are timed.
-        potential (bool): Whether the run applies a potential.
-        stepped (Stepped): What the passes step.
 
     Returns:
         Choice or None: None while another process measures: the library steps then.
     """
-    kind = {"potential": potential, "stepped": stepped}
-    key = _cache_key(device, shape, axes, **kind)
-    settled = (os.environ.get(CACHE_DIR_ENV), key)
+    settled = (os.environ.get(CACHE_DIR_ENV), _cache_key(kind, device))
     if settled in _SETTLED:
         return _SETTLED[settled]
     path = tuning_cache.cache_path(device.tuning_path, device.label)
-    cached = (
-        {}
-        if tuning_cache.forced_tuning() or path is None
-        else tuning_cache.read_entries(path, CACHE_VERSION, _cache_name(device))
-    )
-    best = _usable(cached.get(key), shape, axes, device, stepped)
+    best = _cached(path, kind, device)
     if best is None:
-        measure = functools.partial(_measured, shape, axes, device, **kind)
         try:
-            best = _measure_and_store(measure, path, key, device)
-        except device.errors:
-            _SETTLED[settled] = LIBRARY  # this process does not measure again
+            best = _measured_in_turn(path, kind, device)
+        except device.errors as e:
+            if not isinstance(e, device.out_of_memory):
+                _SETTLED[settled] = LIBRARY
             raise
     if best is not None:
         _SETTLED[settled] = best
     return best
 
 
-def _cache_name(device: "FusedAxisDevice") -> str:
+def _cache_name(label: str) -> str:
     """Return what the messages call a device's cache."""
-    return f"{device.label} tuning"
+    return f"{label} tuning"
 
 
-def _cache_key(
-    device: "FusedAxisDevice",
-    shape: tuple,
-    axes: int,
-    *,
-    potential: bool,
-    stepped: Stepped,
-) -> str:
-    """Return what an entry is a statement about: shape, axes, device and driver.
+def _cache_key(kind: StepKind, device: "FusedAxisDevice") -> str:
+    """Return what an entry is a statement about: the step and the device.
 
     The axes tell a plane of lines from a batch of lines of the same shape;
-    " V" a run with a potential, which reads it every step; ``stepped`` the passes.
+    " V" a run with a potential, which reads it every step; ``stepped`` the
+    passes; " fused" the library's step raced, where it has two.
     """
-    medium = (" V" if potential else "") + stepped.value
-    return f"{'x'.join(map(str, shape))} {axes}D{medium} {device.identity()}"
+    words = (" V" if kind.potential else "") + kind.stepped.value
+    words += " fused" if kind.fused else ""
+    return f"{'x'.join(map(str, kind.shape))} {kind.axes}D{words} {device.identity()}"
 
 
-def _usable(
-    entry: Any,
-    shape: tuple,
-    axes: int,
-    device: "FusedAxisDevice",
-    stepped: Stepped,
+def _cached(
+    path: Path | None, kind: StepKind, device: "FusedAxisDevice"
 ) -> Choice | None:
+    """Return the choice the cache file holds; None where it has none, or is not asked."""
+    if path is None or tuning_cache.forced_tuning():
+        return None
+    name = _cache_name(device.label)
+    entries = tuning_cache.read_entries(path, CACHE_VERSION, name)
+    return _usable(entries.get(_cache_key(kind, device)), kind, device)
+
+
+def _usable(entry: Any, kind: StepKind, device: "FusedAxisDevice") -> Choice | None:
     """Return a cached entry's choice if ``_entry`` could have made it, fresh.
 
     Args:
         entry (Any): What the cache holds under a key.
-        shape (tuple): The field's.
-        axes (int): Transformed axes.
+        kind (StepKind): What is stepped.
         device (FusedAxisDevice): Whose limits the shapes must be within.
-        stepped (Stepped): What the passes step.
 
     Returns:
         Choice or None: None where the entry is missing, malformed or stale.
@@ -165,11 +155,13 @@ def _usable(
         return LIBRARY
     if entry.get("step") != Step.PASSES.value:
         return None
-    line = _shape_of(entry.get("line"), shape[-1], (stepped.lines,), device)
+    grid = kind.axes == GRID_AXES
+    lines = (kind.stepped.lines,)
+    line = _shape_of(entry.get("line"), kind.shape[-1], lines, device)
     column = None
-    if axes == GRID_AXES:
-        column = _shape_of(entry.get("column"), shape[-2], device.tiles, device)
-    if line is None or (axes == GRID_AXES and column is None):
+    if grid:
+        column = _shape_of(entry.get("column"), kind.shape[-2], device.tiles, device)
+    if line is None or (grid and column is None):
         return None
     return Choice(Step.PASSES, line, column)
 
@@ -202,77 +194,84 @@ def _entry(best: Choice) -> dict:
     }
 
 
-def _measure_and_store(
-    measure: Callable[[], Choice],
-    path: Path | None,
-    key: str,
-    device: "FusedAxisDevice",
+def _measured_in_turn(
+    path: Path | None, kind: StepKind, device: "FusedAxisDevice"
 ) -> Choice | None:
-    """Measure under the lock, and cache what was chosen.
+    """Measure under the lock, unless its last holder cached the choice.
+
+    Waiting leaves the device to the process that measures. A wait that ran
+    out is not made again: a run asks at each segment it opens.
 
     Args:
-        measure (Callable[[], Choice]): Measures.
         path (Path or None):
             The cache file; None where it cannot be made, and nothing is cached.
-        key (str): From ``_cache_key``.
-        device (FusedAxisDevice): For the messages.
+        kind (StepKind): What is stepped.
+        device (FusedAxisDevice): Whose steps are timed.
 
     Returns:
         Choice or None: None without measuring while another process holds the
-            lock.
+            lock past ``LOCK_WAIT``.
     """
     if path is None:
-        return measure()
-    with tuning_cache.measuring(path.with_suffix(".lock"), device.label) as held:
+        return _measured(kind, device)
+    label, wait = device.label, 0.0 if path in _WAITED else LOCK_WAIT
+    with tuning_cache.measuring(path.with_suffix(".lock"), label, wait=wait) as held:
         if not held:
-            say(
-                f"Another process is tuning the {device.label} passes: "
-                f"{device.library} steps this run."
-            )
+            if path not in _WAITED:
+                say(f"It is tuning still: {device.library} steps meanwhile.")
+                _WAITED.add(path)
             return None
-        best = measure()
-        added = {key: _entry(best)}
-        name = _cache_name(device)
-        tuning_cache.store(path, added, CACHE_VERSION, name, device.label)
+        best = _cached(path, kind, device)
+        if best is None:
+            best = _measured(kind, device)
+            if best.raced:
+                added = {_cache_key(kind, device): _entry(best)}
+                name = _cache_name(label)
+                tuning_cache.store(path, added, CACHE_VERSION, name, label)
     return best
 
 
-def _measured(
-    shape: tuple,
-    axes: int,
-    device: "FusedAxisDevice",
-    *,
-    potential: bool,
-    stepped: Stepped,
-) -> Choice:
-    """Measure a shape, saying so before and after."""
+def _measured(kind: StepKind, device: "FusedAxisDevice") -> Choice:
+    """Measure a kind of step, saying so before and after."""
+    shape, lines = kind.shape, (kind.stepped.lines,)
     name = "x".join(map(str, shape))
     say(f"Tuning the {device.label} passes for {name}, once for this device...")
-    steady = SteadyStep(device, shape, axes, potential=potential, stepped=stepped)
-    grid = axes == GRID_AXES
-    line = _fastest(shape[-1], (stepped.lines,), device, steady.line)
+    steady = SteadyStep(device, kind)
+    grid = kind.axes == GRID_AXES
+    line = _fastest(shape[-1], lines, device, steady.line)
     column = _fastest(shape[-2], device.tiles, device, steady.column) if grid else None
     steps = {}  # what is raced against the library's step
     if line is not None and not (grid and column is None):
         passes = (device.built(line), column and device.built(column))
         steps[Choice(Step.PASSES, line, column)] = steady.passes(*passes)
     best = _winner(steps, steady, device) if steps else LIBRARY
-    say(f"{device.label} step on {name}: {best}.")
+    if best.step is Step.PASSES:
+        winner = "the fused-axis passes"
+    else:
+        winner = f"{device.library}'s step"
+    say(f"{device.label} step on {name}: {winner}.")
     return best
 
 
 def _winner(steps: dict, steady: SteadyStep, device: "FusedAxisDevice") -> Choice:
     """Return the fastest of the steps where it clearly beats the library's.
 
+    The library's plans and buffers come on top of the passes': where the device
+    has no room for them, or fails, the first of the steps, not ``raced``.
+
     Args:
         steps (dict): The launch of each ``Choice`` raced.
         steady (SteadyStep): The step they take, for the library's.
         device (FusedAxisDevice): Whose steps they are.
     """
-    plans = steady.plans()
+    plans = []
     try:
+        plans = steady.plans()
         raced = {**steps, LIBRARY: steady.on_library(plans[0])}
         times = _best_times(raced, device, FINAL_SECONDS)
+    except device.errors as e:
+        say(f"{device.library}'s step was not timed ({type(e).__name__}: {e}).")
+        return dataclasses.replace(next(iter(steps)), raced=False)
     finally:
         device.backend.release_run_buffers(plans)
     limit = FINAL_SHARE * times.pop(LIBRARY)
@@ -312,7 +311,8 @@ def _fastest(
             return None
     best = _race(widest, device)
     tiled = [best._replace(tile=tile) for tile in tiles]
-    return _race(dict(_running(tiled, device, step_of, refused)), device)
+    running = dict(_running(tiled, device, step_of, refused))
+    return _race(running, device) if running else best
 
 
 def _running(

@@ -27,6 +27,7 @@ from .backend import (
     Method,
     Segment,
 )
+from .steady_step import StepKind
 
 # What this module has warned about, each once a process, and the key of a
 # failed fused-axis pass.
@@ -54,6 +55,7 @@ class FusedAxisDevice(abc.ABC):
         library (str): The transform library of that path.
         errors (tuple of type): What a pass raises that failed to build, launch
             or allocate, where the backend's own path still steps.
+        out_of_memory (tuple of type): Those of ``errors`` a later run may not meet.
         label (str): What the tuner's messages call the device's API.
         tuning_path (Callable[[], Path]): The ``utils`` getter of its tuning cache.
         tiles (tuple of int): Columns a col_pass group may take, widest first.
@@ -62,6 +64,7 @@ class FusedAxisDevice(abc.ABC):
 
     library: str
     errors: tuple
+    out_of_memory: tuple
     label: str
     tuning_path: Callable[[], Path]
     tiles: tuple
@@ -104,7 +107,7 @@ class FusedAxisDevice(abc.ABC):
 
     @abc.abstractmethod
     def identity(self) -> str:
-        """Return what a measurement holds for: the device and its driver."""
+        """Return what a measurement holds for: device, driver and library versions."""
 
     @abc.abstractmethod
     def fits(self, shape: fa.PassShape) -> bool:
@@ -122,7 +125,9 @@ class FusedAxisDevice(abc.ABC):
         """
 
     @abc.abstractmethod
-    def library_step(self, field: Any, V: Any, axes: int, plan: Any) -> Callable:
+    def library_step(
+        self, field: Any, V: Any, P: Any, plan: Any, *, fused: bool
+    ) -> Callable:
         """Return a field's Lie step as the solver takes it on the backend's path.
 
         In ``steady_step.TUNE_MEDIUM``, over ``TUNE_DZ``.
@@ -130,27 +135,28 @@ class FusedAxisDevice(abc.ABC):
         Args:
             field (Any): Stepped in place.
             V (Any): The potential, of the field's shape, or None.
-            axes (int): Transformed axes, 1 or 2.
+            P (Any): The increment, on the grid.
             plan (Any): The backend's, of the field.
+            fused (bool): As ``library_fuses`` says.
         """
 
-    def passes(
-        self, shape: tuple, axes: int, *, potential: bool, stepped: fa.Stepped
-    ) -> tuple | None:
+    def library_fuses(self, segment: Segment) -> bool:
+        """Whether the backend's own path steps a segment as ``StepKind.fused`` says.
+
+        False here: a backend with one kind of step races that one.
+        """
+        return False
+
+    def passes(self, kind: StepKind) -> tuple | None:
         """Return a shape's ``(line passes, column passes or None)``, or None.
 
         None where the backend's own path stepped it faster, no pass fits, or
-        another process is measuring.
+        another process is measuring still.
 
         Args:
-            shape (tuple): The field's.
-            axes (int): Transformed axes, 1 or 2.
-            potential (bool): Whether the run applies a potential.
-            stepped (fa.Stepped): What the passes step.
+            kind (StepKind): What is stepped.
         """
-        best = pass_tuning.choice(
-            shape, axes, self, potential=potential, stepped=stepped
-        )
+        best = pass_tuning.choice(kind, self)
         if best is None or best.line is None:
             return None
         else:
@@ -676,12 +682,14 @@ def _fused_axis_args(
     stepped = _stepped(segment, linear)
     if segment.drive is not None and stepped is not fa.Stepped.POLARITON:
         return None  # the others add no drive
-    passes = device.passes(
+    kind = StepKind(
         segment.field.shape,
         segment.transform_axes,
         potential=medium.V is not None,
         stepped=stepped,
+        fused=device.library_fuses(segment),
     )
+    passes = device.passes(kind)
     if passes is None:
         return None
     # One field's asked last: it may build the propagators.

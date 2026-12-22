@@ -49,12 +49,12 @@ MLX_FAILURE = "[METAL] Command buffer execution failed: injected."
 TUNER_SLOTS = 8
 
 
-def fixed_choice(shape, axes, device, *, potential, stepped):
+def fixed_choice(kind, device):
     """Stand for the tuner: the passes serve, TUNER_SLOTS points a thread, no tile."""
     column = None
-    if axes == GRID_AXES:
-        column = PassShape(shape[-2], TUNER_SLOTS, pad_shift=0)
-    line = PassShape(shape[-1], TUNER_SLOTS, stepped.lines, pad_shift=0)
+    if kind.axes == GRID_AXES:
+        column = PassShape(kind.shape[-2], TUNER_SLOTS, pad_shift=0)
+    line = PassShape(kind.shape[-1], TUNER_SLOTS, kind.stepped.lines, pad_shift=0)
     return pass_tuning.Choice(pass_tuning.Step.PASSES, line, column)
 
 

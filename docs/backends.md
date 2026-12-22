@@ -189,7 +189,7 @@ col_pass gives a block 4, 2 or 1 columns, the fastest as measured. Drawn with N 
 E = 4.
 :::
 
-The points each thread holds, and the columns a col_pass block takes, are measured once per device name, grid shape, number of transformed axes, potential or none, one field, a `CNLSE` pair or a `DDGPE` pair, and CUDA runtime. The fastest passes are then raced against the step on cuFFT's path, and the winner is kept in `cuda_tuning.json` ([Cache files](environment.md#cache-files)) and for the rest of the process. A process that finds another one measuring steps on cuFFT meanwhile. The first run on a new length also waits while NVRTC compiles the passes ([how long](performance.md#one-time-costs)), once per CuPy kernel cache. A pass that fails to compile or launch leaves the run to cuFFT, after one warning a process.
+The points each thread holds, and the columns a col_pass block takes, are measured once per device name, grid shape, number of transformed axes, potential or none, one field, a `CNLSE` pair or a `DDGPE` pair, cuFFT's step, and versions of the driver, the CUDA runtime, cuFFT and CuPy. The fastest passes are then raced against the step the run would take on cuFFT's path, its nonlinear step in a store callback or in a kernel of its own (a line's, a chi(I) or gridded medium's, a parameter sweep's, a potential shared by a batch's), and the winner is kept in `cuda_tuning.json` ([Cache files](environment.md#cache-files)) and for the rest of the process. Where cuFFT's step fails or finds no memory beside the passes, they serve for the rest of the process and nothing is cached. A process that finds another one measuring waits up to 60 s for it and takes what it cached; past that, it steps on cuFFT and does not wait again. The first run on a new length also waits while NVRTC compiles the passes ([how long](performance.md#one-time-costs)), once per CuPy kernel cache. A pass that fails to compile or launch leaves the run to cuFFT, after one warning a process.
 
 ### OpenCL
 
@@ -208,8 +208,8 @@ is built with follows from what the device reports, its local memory and
 work-group size: the points a work-item holds, the columns a group takes,
 whether the real and imaginary parts cross local memory at once or in turn
 (half the local memory, twice the barriers), and the padding of a line. The
-tuner is CUPY's (`backends/pass_tuning.py`): it measures these once per device
-and driver, races the fastest against VkFFT's step, and keeps the winner in
+tuner is CUPY's (`backends/pass_tuning.py`): it measures these once per device,
+driver and VkFFT version, races the fastest against VkFFT's step, and keeps the winner in
 `cl_tuning.json` ([Cache files](environment.md#cache-files)). A `CNLSE` pair takes two lines in one
 group, so its longest lines need twice the local memory of a field's: with the
 32 KiB of an M3 Max, a pair 4096 points wide keeps VkFFT's path. So does

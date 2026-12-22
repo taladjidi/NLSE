@@ -58,6 +58,29 @@ _SHARED_KERNELS = {}
 _KERNEL_NAMES: list = []
 
 
+def callback_steps(A, V_scaled, constants):
+    """Whether cuFFT's store callback can take a field's nonlinear step.
+
+    It reads the field and the potential by one flat offset, the potential at the
+    field's width, and constants that are numbers.
+
+    Args:
+        A (cp.ndarray): Field.
+        V_scaled (cp.ndarray or None): Pre-scaled potential, or None.
+        constants (tuple): ``(alpha, g, Isat)``.
+
+    Returns:
+        bool: False where the step stays a kernel's.
+    """
+    if batch_depth(constants, A.shape) or not A.flags.c_contiguous:
+        return False
+    return V_scaled is None or (
+        V_scaled.shape == A.shape
+        and V_scaled.flags.c_contiguous
+        and V_scaled.dtype in (A.dtype, np.finfo(A.dtype).dtype)
+    )
+
+
 def _kernel_names():
     """Return every kernel name the expanded template declares."""
     if not _KERNEL_NAMES:
@@ -905,10 +928,10 @@ class CUDAKernels:
             bool: Whether it happened. ``False`` leaves ``A`` untouched, and the
                 caller owes both steps.
         """
-        if batch_depth((alpha, g, Isat), A.shape):
+        if not callback_steps(A, V_scaled, (alpha, g, Isat)):
             return False
         alpha, g, Isat = (scalar_value(v) for v in (alpha, g, Isat))
-        if not plan.ifft_nonlinear_ready(A, V_scaled):
+        if not plan.ifft_nonlinear_ready(A.shape, A.dtype, V_scaled):
             return False
         built = None if factors is None else factors()
         out = plan.increment if A.dtype == np.complex64 else A

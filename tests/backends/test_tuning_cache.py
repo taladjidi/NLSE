@@ -1,5 +1,6 @@
 """tuning_cache.measuring: the lock it takes is released on every way out."""
 
+import functools
 import warnings
 
 import pytest
@@ -8,6 +9,7 @@ from NLSE.backends import tuning_cache
 LOCK = "step.lock"  # a lock file's name, beside the cache it guards
 LABEL = "Test"  # the step tuned, as warn_unwritable names it
 OTHER_HOLDER = "another process"  # a fresh lock's content, not this thread's token
+WAIT = 5.0  # s, more than the stand-in clock's one look at the lock
 MISSING_DIR = "missing"  # a directory never made: no lock can be made in it
 
 
@@ -43,6 +45,33 @@ def test_another_holders_lock_yields_false_and_stays(tmp_path):
     lock = tmp_path / LOCK
     lock.write_text(OTHER_HOLDER)
     with tuning_cache.measuring(lock, LABEL) as held:
+        assert not held
+    assert lock.read_text() == OTHER_HOLDER
+
+
+def test_a_waiting_process_measures_once_the_lock_is_released(
+    tmp_path, monkeypatch, capsys
+):
+    """It says once that it waits, then holds a lock of its own."""
+    lock = tmp_path / LOCK
+    lock.write_text(OTHER_HOLDER)
+    released = functools.partial(release, lock)
+    monkeypatch.setattr(tuning_cache.time, "sleep", released)
+    with tuning_cache.measuring(lock, LABEL, wait=WAIT) as held:
+        assert held and lock.read_text() != OTHER_HOLDER
+    assert capsys.readouterr().out.count("waiting") == 1
+
+
+def release(lock, _seconds):
+    """Stand for a sleep in which the other holder is done."""
+    lock.unlink()
+
+
+def test_a_wait_is_bounded(tmp_path):
+    """A lock still held past the wait is left to its holder."""
+    lock = tmp_path / LOCK
+    lock.write_text(OTHER_HOLDER)
+    with tuning_cache.measuring(lock, LABEL, wait=tuning_cache.LOCK_POLL) as held:
         assert not held
     assert lock.read_text() == OTHER_HOLDER
 

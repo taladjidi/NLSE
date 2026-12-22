@@ -36,6 +36,8 @@ CACHE_LIFETIME = timedelta(days=30)
 # longest tuning measured (4096x4096 complex128 CPU step from an empty cache:
 # 168 s on a Ryzen 3 4100).
 LOCK_STALE_AFTER = 420.0
+# s between two looks at a lock waited for: a glance costs a file's stat.
+LOCK_POLL = 0.5
 
 
 def forced_tuning() -> bool:
@@ -204,19 +206,29 @@ def _is_stale(lock: Path) -> bool:
 
 
 @contextmanager
-def measuring(lock: Path, label: str, *, warn: bool = True) -> Generator[bool]:
+def measuring(
+    lock: Path, label: str, *, warn: bool = True, wait: float = 0.0
+) -> Generator[bool]:
     """Hold the lock while the block measures, if ``may_measure`` gives it.
 
     Args:
         lock (Path): The lock file, beside the cache.
         label (str): The step tuned, as ``warn_unwritable`` takes it.
         warn (bool): As ``may_measure`` takes it.
+        wait (float): Seconds to wait for another process to release the lock.
 
     Yields:
         bool: Whether this process may measure; the lock, if it made one, is
             released as the block ends. False while another process holds it.
     """
-    if not may_measure(lock, label, warn=warn):
+    held = may_measure(lock, label, warn=warn)
+    if not held and wait > 0:
+        say(f"Another process is tuning the {label} step: waiting up to {wait:g} s.")
+        deadline = time.monotonic() + wait
+        while not held and time.monotonic() < deadline:
+            time.sleep(LOCK_POLL)
+            held = may_measure(lock, label, warn=warn)
+    if not held:
         yield False
     else:
         try:

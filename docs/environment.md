@@ -92,9 +92,11 @@ import's own under `NLSE_FORCE_TUNING=1`. A process that finds
 lifetime: it measures at import only, and does not try again.
 
 `cuda_tuning.json` and `cl_tuning.json` are `{"version": "5", "entries": {key:
-entry}}`, the key `<shape> <axes>D[ V][ pair| polariton] <device>`: the field's
+entry}}`, the key `<shape> <axes>D[ V][ pair| polariton][ fused] <device>`: the field's
 shape, the transformed axes, ` V` when the run has a potential, what a coupled
-run is, and the device: `<name> CUDA <runtime>`, or `<platform> <name> driver
+run is, ` fused` where cuFFT's step takes the nonlinear step in a store callback,
+and the device: `<name> driver <version> CUDA <runtime> cuFFT <version> CuPy
+<version>`, or `<platform> <name> driver <version> VkFFT <version> pyvkfft
 <version>` for OpenCL. An entry is `{"step": "passes" | "library", "line": shape
 | null, "column": shape | null, "timestamp": ISO 8601}`. `step` names the
 fastest: the fused-axis passes, or the backend's own step on cuFFT or VkFFT,
@@ -103,7 +105,8 @@ group, planes, pad shift]`: planes is 2 where the real and imaginary parts cross
 local memory at once, 1 in turn; the pad shift is s for one float of padding
 every 2^s, 0 for none. `column` is null for a batch of lines too. A shape past
 the device's limits, a file of another version or an entry older than 30 days is
-measured again.
+measured again. A process that finds `cuda_tuning.lock` or `cl_tuning.lock` held
+waits up to 60 s, once, then reads the file again.
 
 `metal_tuning.json` is `{"version": "5", "entries": {key: entry}}`, the key
 `<device> <grid> VkFFT <version>`: the GPU's name, the grid of the Metal step

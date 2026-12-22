@@ -3135,6 +3135,7 @@ class NLSE(Propagator, StepSize):
             drive=self._segment_drive(start, n_steps, delta_z),
             chi=None if self.chi is None else self._chi_arguments(A),
             hankel=self._native_hankel(A),
+            fuses_nonlinear=self._fuses_nonlinear_into_transform(),
         )
 
     def _native_hankel(self, A: Any) -> tuple | None:

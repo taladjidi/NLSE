@@ -24,13 +24,13 @@ if "CUPY" not in list_available_backends():
 import cupy as cp
 from NLSE.backends import cupy_backend, fused_axis, pass_tuning
 from NLSE.backends.cupy_backend import CUPYBackend
+from NLSE.backends.steady_step import StepKind
 from NLSE.kernels import cupy_fused_axis
 from NLSE.kernels.fused_axis import (
     LENGTHS,
     FusedAxisMedium,
     KerrMedium,
     PassShape,
-    Stepped,
 )
 
 LINES = 4  # lines of a 1D batch: any count is served
@@ -1197,7 +1197,7 @@ def test_a_late_build_that_fails_is_built_once(late, monkeypatch):
     assert len(attempts) == len(set(attempts)), attempts
 
 
-def cufft_wins(shape, axes, device, *, potential, stepped):
+def cufft_wins(kind, device):
     """Stand for a tuner that found cuFFT's path faster."""
     return pass_tuning.LIBRARY
 
@@ -1205,8 +1205,8 @@ def cufft_wins(shape, axes, device, *, potential, stepped):
 def test_the_tuner_frees_cufft_s_buffer(tmp_path, monkeypatch):
     """The race leaves no field-sized buffer on the plan the solver takes next."""
     monkeypatch.setenv("NLSE_CACHE_DIR", str(tmp_path))
-    kind = {"potential": False, "stepped": Stepped.FIELD}
-    assert pass_tuning.choice((N, N), 2, CUPY._fused_axis, **kind) is not None
+    kind = StepKind((N, N), 2, fused=True)
+    assert pass_tuning.choice(kind, CUPY._fused_axis) is not None
     plan = CUPY.build_fft((N, N), (-2, -1), np.complex64)[0]
     assert plan._increment is None
 
@@ -1214,6 +1214,27 @@ def test_the_tuner_frees_cufft_s_buffer(tmp_path, monkeypatch):
 def out_of_memory(*args, **kwargs):
     """Fail as a pass whose output the device has no room for."""
     raise cp.cuda.memory.OutOfMemoryError(OOM_BYTES, 0, 0)
+
+
+def test_a_callback_short_of_memory_is_tried_again_in_the_next_run(monkeypatch):
+    """The run does its work apart; the race of the tuner does not count."""
+    CUPY.clear_fft_plans()  # another test's may hold the callback
+    plan = CUPY.build_fft((N, N), (-2, -1), np.complex64)[0]
+    field = random_field((N, N))
+    with monkeypatch.context() as short:
+        short.setattr(cupy_backend._CuFFTPlan, "_build_callback_plan", out_of_memory)
+        assert not plan.ifft_nonlinear_ready(field.shape, field.dtype, None)
+        assert plan._starved and not plan._refused
+        P = cp.zeros((N, N), np.complex64)
+        race = CUPY._fused_axis.library_step(field, None, P, plan, fused=True)
+        with pytest.raises(RuntimeError, match="no memory"):
+            race()
+    again = plan.ifft_nonlinear_ready(field.shape, field.dtype, None)
+    assert not again, "tried again within the run"
+    CUPY.release_run_buffers([plan])
+    ready = plan.ifft_nonlinear_ready(field.shape, field.dtype, None)
+    assert not plan._starved
+    assert ready or plan._refused  # a cuFFT that links no callback
 
 
 def attempted(kernels, name, defines, *, attempts):

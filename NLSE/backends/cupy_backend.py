@@ -31,7 +31,7 @@ from .backend import (
     Timing,
 )
 from .fused_axis import FusedAxisDevice, FusedAxisStepper, open_segment
-from .steady_step import TUNE_DZ, TUNE_MEDIUM
+from .steady_step import TUNE_DZ, TUNE_MEDIUM, StepKind, in_turn
 
 if not __CUPY_AVAILABLE__:
     raise ImportError("CuPy is not available - cannot import CUPYBackend")
@@ -41,7 +41,8 @@ import cupyx.scipy.fft as _cufft
 from cupyx.scipy.fftpack import get_fft_plan
 
 from ..kernels import cupy_fused_axis as fa
-from ..kernels.fused_axis import GRID_AXES, PassShape, Stepped
+from ..kernels.cupy_kernels import callback_steps
+from ..kernels.fused_axis import GRID_AXES, PassShape
 
 MS_PER_S = 1e3  # CUDA events time in milliseconds
 # Rewrites a store callback's block. A launch rather than a host-to-device
@@ -81,6 +82,7 @@ class _CuFFTPlan:
         "_plan",
         "_refused",
         "_shape",
+        "_starved",
     )
 
     def __init__(self, a: Any, axes: tuple) -> None:
@@ -98,6 +100,8 @@ class _CuFFTPlan:
         # Callbacks tried once and found wanting. Per symbol, so that one cuFFT
         # refuses costs its own pass and leaves the others fused.
         self._refused: set = set()
+        # Those that lacked memory, tried again in the next run.
+        self._starved: set = set()
         self._increment: Any = None
 
     @property
@@ -116,6 +120,15 @@ class _CuFFTPlan:
                 increment = cp.empty(self._shape, self._dtype)
             self._increment = increment
         return increment
+
+    def require_callbacks(self) -> None:
+        """Raise RuntimeError if a callback lacked memory in this run: its work was apart."""
+        if self._starved:
+            raise RuntimeError(f"no memory for cuFFT's {sorted(self._starved)}")
+
+    def retry_starved(self) -> None:
+        """Let the next step try again the callbacks that lacked memory."""
+        self._starved.clear()
 
     def release_increment(self) -> None:
         """Hand the increment's buffer back to the pool; a later step makes another.
@@ -231,30 +244,23 @@ class _CuFFTPlan:
         self._transform(INCREMENT_CALLBACK, words, a, a, cp.cuda.cufft.CUFFT_INVERSE)
         return True
 
-    def ifft_nonlinear_ready(self, a: Any, V: Any) -> bool:
+    def ifft_nonlinear_ready(self, shape: tuple, dtype: Any, V: Any) -> bool:
         """Whether ``ifft_nonlinear`` can take this field and potential.
 
         Builds the plan it needs on the first call that can.
 
         Args:
-            a (cp.ndarray): Field about to be transformed.
-            V (cp.ndarray or None): Pre-scaled potential, at the field's width.
+            shape (tuple): Of the field about to be transformed, which
+                ``callback_steps`` takes with its potential.
+            dtype (np.dtype): The field's.
+            V (cp.ndarray or None): Pre-scaled potential.
 
         Returns:
             bool: True if ``ifft_nonlinear`` may be called with them.
 
         """
-        if a.shape != self._shape or a.dtype != self._dtype:
+        if shape != self._shape or dtype != self._dtype:
             return False
-        # The callback reads the field and the potential by one flat offset.
-        if not a.flags.c_contiguous:
-            return False
-        if V is not None:
-            if V.shape != a.shape or not V.flags.c_contiguous:
-                return False
-            # The callback reads the potential at the field's width.
-            if V.dtype not in (self._dtype, np.finfo(self._dtype).dtype):
-                return False
         return self._callback_plan(self._nonlinear_symbol(V))
 
     def _nonlinear_symbol(self, V: Any) -> str:
@@ -355,7 +361,7 @@ class _CuFFTPlan:
             bool: Whether ``self._fused`` holds a plan for it.
 
         """
-        if self._off or symbol in self._refused:
+        if self._off or symbol in self._refused or symbol in self._starved:
             return False
         if symbol in self._fused:
             return True
@@ -366,6 +372,10 @@ class _CuFFTPlan:
             return False
         try:
             self._fused[symbol] = self._build_callback_plan(symbol)
+        except cp.cuda.memory.OutOfMemoryError:
+            self._starved.add(symbol)
+            say(f"NLSE: no memory for cuFFT's {symbol} store callback in this run.")
+            return False
         except Exception as exc:
             self._refused.add(symbol)
             say(
@@ -554,10 +564,14 @@ class CUPYBackend(Backend):
     def release_run_buffers(self, plans: list) -> None:
         """Free the increment buffer of each of a finished run's plans.
 
+        A callback that lacked memory in this run is tried again in the next.
+
         Waits for the device first: a run stopped inside ``execute_loop`` leaves
         launches queued on the buffer, and the pool would hand it out again.
         Frees them even where the wait raises (a run's sticky CUDA error).
         """
+        for plan in plans:
+            plan.retry_starved()
         held = [plan for plan in plans if plan._increment is not None]
         if not held:
             return
@@ -711,6 +725,7 @@ class CuPyFusedAxis(FusedAxisDevice):
         OSError,
         cp.cuda.memory.OutOfMemoryError,
     )
+    out_of_memory = (cp.cuda.memory.OutOfMemoryError,)
     label = "CUDA"
     tuning_path = staticmethod(get_cuda_tuning_cache_path)
     tiles = (4, 2, 1)
@@ -752,7 +767,7 @@ class CuPyFusedAxis(FusedAxisDevice):
         return cp.concatenate(arrays)
 
     def identity(self) -> str:
-        """Return the current device's name and the CUDA runtime's version."""
+        """Return the current device's name, and its driver's and libraries' versions."""
         return _identity(cp.cuda.Device().id)
 
     def fits(self, shape: PassShape) -> bool:
@@ -784,59 +799,75 @@ class CuPyFusedAxis(FusedAxisDevice):
         stop.synchronize()
         return cp.cuda.get_elapsed_time(start, stop) / MS_PER_S
 
-    def library_step(self, field: Any, V: Any, axes: int, plan: Any) -> Callable:
-        """Return a field's Lie step on cuFFT's path."""
-        grid = field.shape[-axes:]
-        factors = None
-        if axes == GRID_AXES:
-            sizes = (field.size // grid[-1], grid[-1], grid[-1])
-            arrays = tuple(cp.zeros(n, cp.complex64) for n in sizes)
-            factors = functools.partial(tuple, arrays)
-        P = cp.zeros(grid, cp.complex64)
-        return functools.partial(
-            _cufft_step, self.backend.kernels, field, V, P, plan, factors
+    def library_fuses(self, segment: Segment) -> bool:
+        """Whether cuFFT's store callback takes a field's nonlinear step.
+
+        By the solver's predicate, then the kernel's own.
+        """
+        constants = (segment.alpha_half, segment.g, segment.Isat)
+        return (
+            segment.coupling is None
+            and segment.fuses_nonlinear
+            and callback_steps(segment.field, segment.V_scaled, constants)
         )
 
-    def passes(
-        self, shape: tuple, axes: int, *, potential: bool, stepped: Stepped
-    ) -> tuple | None:
+    def library_step(
+        self, field: Any, V: Any, P: Any, plan: Any, *, fused: bool
+    ) -> Callable:
+        """Return a field's Lie step on cuFFT's path, its nonlinear step fused or not."""
+        kernels, medium = self.backend.kernels, (TUNE_DZ, *TUNE_MEDIUM)
+        linear = functools.partial(
+            kernels.linear_increment_step, field, P, plan, unnorm_ifft=True
+        )
+        if V is None:
+            nonlinear = functools.partial(kernels.square_mod_nl_prop, field, *medium)
+        else:
+            nonlinear = functools.partial(
+                kernels.square_mod_nl_prop_v, field, V, *medium
+            )
+        step = apart = functools.partial(in_turn, linear, nonlinear)
+        if fused:
+            # The increment's rows, columns and offsets, a grid's.
+            n = field.shape[-1]
+            factors = tuple(cp.zeros(m, cp.complex64) for m in (field.size // n, n, n))
+            taken = functools.partial(
+                kernels.linear_nonlinear_step,
+                field,
+                P,
+                plan,
+                V,
+                *medium,
+                factors=functools.partial(tuple, factors),
+            )
+            step = functools.partial(_first_taken, taken, apart)
+        return functools.partial(in_turn, step, plan.require_callbacks)
+
+    def passes(self, kind: StepKind) -> tuple | None:
         """Return a shape's passes as ``FusedAxisDevice.passes`` does.
 
         None too where its grids outnumber a launch's.
         """
-        if axes == GRID_AXES and math.prod(shape[:-GRID_AXES]) > _max_grids():
+        grids = math.prod(kind.shape[:-GRID_AXES])
+        if kind.axes == GRID_AXES and grids > _max_grids():
             return None
-        return super().passes(shape, axes, potential=potential, stepped=stepped)
+        return super().passes(kind)
 
 
-def _cufft_step(
-    kernels: Any, field: Any, V: Any, P: Any, plan: Any, factors: Callable | None
-) -> None:
-    """Step a field as the solver does on cuFFT's path (``NLSE._linear_then_nonlinear``).
-
-    Args:
-        kernels (CUDAKernels): The backend's.
-        field (cp.ndarray): Stepped in place.
-        V (cp.ndarray or None): The potential, of the field's shape.
-        P (cp.ndarray): The increment on the grid.
-        plan (_CuFFTPlan): The field's.
-        factors (callable or None): Returns the increment's, on a grid.
-    """
-    medium = (TUNE_DZ, *TUNE_MEDIUM)
-    if kernels.linear_nonlinear_step(field, P, plan, V, *medium, factors=factors):
-        return
-    kernels.linear_increment_step(field, P, plan, unnorm_ifft=True)
-    if V is None:
-        kernels.square_mod_nl_prop(field, *medium)
-    else:
-        kernels.square_mod_nl_prop_v(field, V, *medium)
+def _first_taken(fused: Callable[[], bool], apart: Callable[[], None]) -> None:
+    """Take the fused step, or the two apart where cuFFT refuses its callback."""
+    if not fused():
+        apart()
 
 
 @functools.cache
 def _identity(device: int) -> str:
-    """Return a device's name and the CUDA runtime's version."""
+    """Return a device's name, and its driver's and libraries' versions."""
     name = cp.cuda.runtime.getDeviceProperties(device)["name"].decode()
-    return f"{name} CUDA {cp.cuda.runtime.runtimeGetVersion()}"
+    return (
+        f"{name} driver {cp.cuda.runtime.driverGetVersion()} "
+        f"CUDA {cp.cuda.runtime.runtimeGetVersion()} "
+        f"cuFFT {cp.cuda.cufft.getVersion()} CuPy {cp.__version__}"
+    )
 
 
 def _max_grids() -> int:
