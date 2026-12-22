@@ -492,7 +492,7 @@ INLINE float2 medium_slope(struct Medium *medium, float2 a, UINDEX idx) {
 #define LANE_ 0
 #define STRIDE_ 1
 #define GRID_ (GROUP_ID / across)
-#define HALF_FIRST_ ((size_t)GROUP_ID * half)
+#define HALF_FIRST_ ((size_t)GROUP_ID * s_line)
 #endif
 
 // a += IFFT(P FFT(a)) of a thread's slots, a 1D step of increment P.
@@ -648,10 +648,10 @@ INLINE void intensity_out(const float2 *a, GLOBAL float2 *S, const int stride, c
 
 #if AXIS_ == AXIS_INTENSITY
 // [+ IFFT(P FFT)] along one axis, src into dst (src may be dst; without the increment
-// dst is not written), then S. A line of S is `half` points.
+// dst is not written), then S. A line of S is `s_line` points.
 PASS(C_ * T_) intensity_pass(
     GLOBAL const float2 *src, GLOBAL float2 *dst, GLOBAL float2 *RESTRICT S, GLOBAL const float2 *RESTRICT tw,
-    GLOBAL const float2 *RESTRICT P, const int planes, const int across, const int half) {
+    GLOBAL const float2 *RESTRICT P, const int planes, const int across, const int s_line) {
   GROUP_ARRAY(smem, SPAD_ * C_ * PLANES_);
   const int j = LOCAL_ID / C_;
   const size_t first = UNIT_ * SIZE_ + LANE_;
@@ -671,7 +671,7 @@ PASS(C_ * T_) intensity_pass(
 // [+ IFFT(P FFT)], or S again of the stepped field, for a second N.
 PASS(C_ * T_) nonlocal_pass(
     GLOBAL const float2 *src, GLOBAL float2 *dst, GLOBAL float2 *RESTRICT S, GLOBAL const float2 *RESTRICT tw,
-    GLOBAL const float2 *RESTRICT P, const int planes, const int across, const int half,
+    GLOBAL const float2 *RESTRICT P, const int planes, const int across, const int s_line,
     GLOBAL const float *RESTRICT V, const INDEX v_units, const float dz, MEDIUM_PARAMS) {
   GROUP_ARRAY(smem, SPAD_ * C_ * PLANES_);
   const int j = LOCAL_ID / C_;

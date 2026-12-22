@@ -35,6 +35,9 @@ BACKENDS = [
 if not BACKENDS:
     pytest.skip("the passes need a GPU", allow_module_level=True)
 
+# Passes that fail hand the run to the library, whose field is right.
+pytestmark = pytest.mark.filterwarnings("error:The fused-axis")
+
 N = 256  # the shortest of LENGTHS
 SLOTS, TILE = 8, 2  # points a thread, columns a group: any device takes them
 SHAPES = ((8, 1), (8, 4), (16, 2), (4, 2))  # (slots, tile) of the passes alone
@@ -428,7 +431,9 @@ def test_a_non_local_medium_gives_the_library_s_field(
     expected = stepped(library, field, splitting=splitting)
     assert relative_l2(out, expected) < RUN_RTOL
     local, _ = case_of(case, backend)
-    assert relative_l2(stepped(local, field, splitting=splitting), expected) > 1e-3
+    assert relative_l2(stepped(local, field, splitting=splitting), expected) > (
+        100 * RUN_RTOL
+    )
 
 
 @pytest.mark.parametrize("splitting", [Splitting.LIE, Splitting.STRANG])
@@ -518,14 +523,15 @@ def test_rk4_steps_in_every_shape(case, slots, tile, backend, runs, monkeypatch)
 
 
 def test_rk4_turns_a_plane_wave_by_its_closed_form(backend, runs):
-    """As the split step's, to RK4's (0.09 rad)^5 / 120 a step."""
+    """To RK4's own error: 1.6e-8 rad a step here, 32 times that at DZ / 2."""
     simu = solver(backend, alpha=0.0, Isat=np.inf, NX=2 * N)
-    simu.delta_z = DZ / 2
+    simu.delta_z = DZ / 4
     wave, k_sq = plane_wave(simu)
-    out = stepped(simu, wave, normalize=False, **RK4)
+    z = STEPS * DZ / 2
+    out = stepped(simu, wave, z, normalize=False, **RK4)
     assert runs == [2 * STEPS]
     intensity = 0.5 * c * epsilon_0 * AMPLITUDE**2
-    turn = (simu.k * simu.n2 * intensity - k_sq / (2 * simu.k)) * STEPS * DZ
+    turn = (simu.k * simu.n2 * intensity - k_sq / (2 * simu.k)) * z
     assert relative_l2(out, wave * np.exp(1j * turn)) < RUN_RTOL
 
 

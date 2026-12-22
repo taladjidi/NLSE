@@ -12,8 +12,9 @@ CACHE_NAME = "nlse_cache"
 
 # Dropped before any test module is imported, since several build their
 # parameters from get_backend: an exported NLSE_BACKEND would run every
-# backend's tests on one.
+# backend's tests on one. An exported NLSE_QUIET would hide what tests read.
 os.environ.pop("NLSE_BACKEND", None)
+os.environ.pop("NLSE_QUIET", None)
 
 
 @pytest.fixture(scope="session")
