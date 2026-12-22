@@ -353,7 +353,7 @@ def _tuning_problem(shape: tuple, dtype: np.dtype) -> tuple:
     along_y = np.exp(1j * np.linspace(0, TUNING_PHASE_Y, ny))
     along_x = np.exp(1j * np.linspace(0, TUNING_PHASE_X, nx))
     field = (along_y[:, None] * along_x[None, :]).astype(dtype)
-    if dtype == np.complex64:  # (r + u) s = (P - 1)/N, NLSE/solvers/nlse.py
+    if dtype == np.complex64:  # (r + u) s = (P - 1)/N, NLSE/solvers/propagator.py
         increment = (along_y[:, None] * along_x[None, :] - 1) / (ny * nx)
         parts = ((along_y - 1) / (ny * nx), along_x, (1 - along_x.conj()) / (ny * nx))
         factors = tuple(part.astype(dtype) for part in parts)

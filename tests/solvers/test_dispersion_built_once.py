@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from helpers import ARGUMENTS, make
 from NLSE import CNLSE, GPE, NLSE, CNLSE_1d, Method, NLSE_1d, NLSE_3d
-from NLSE.solvers.nlse import DISPERSION_CACHE_SIZE, PROPAGATOR_CACHE_SIZE
+from NLSE.solvers.propagator import DISPERSION_CACHE_SIZE, PROPAGATOR_CACHE_SIZE
 from NLSE.solvers.step_size import (
     COMPONENT_ABSORPTIONS,
     COMPONENT_POTENTIALS,

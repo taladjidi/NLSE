@@ -22,7 +22,7 @@ from NLSE.backends import cpu_fft, cpu_tuning, cpu_wisdom, tune_cpu_step, tuning
 from NLSE.backends.cpu import CPUBackend, CPUPlan
 from NLSE.kernels import cpu as kernels, cpu_blocked
 from NLSE.kernels.cpu_blocked import TILES, BlockedStep
-from NLSE.solvers.nlse import _increment_factors
+from NLSE.solvers.propagator import _increment_factors
 from NLSE.utils import get_blocking_cache_path
 from scipy.constants import c, epsilon_0
 

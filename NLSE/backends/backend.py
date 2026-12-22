@@ -53,7 +53,7 @@ NONLINEAR_SHARES = {
     Splitting.YOSHIDA: (0.5, 0.5),
 }
 # Step sizes a native stepper keeps the runs of (Stepper.retarget): the
-# solver's PROPAGATOR_CACHE_SIZE (solvers/nlse.py), whose propagators they bind.
+# solver's PROPAGATOR_CACHE_SIZE (solvers/propagator.py), whose propagators they bind.
 RUN_CACHE_SIZE = 8
 # rk4_accumulate's weight in a bare increment step, A += 1 * increment
 # (dimensionless; NLSE._steps_by_increment): 1 * x is exact, so A + increment rounds
