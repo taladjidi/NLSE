@@ -12,7 +12,14 @@ import numpy as np
 # in a second thread deadlock.
 from scipy.linalg import expm
 
-from ..backends.backend import HALF_KICK, Drive, LinearStep, Method, Splitting
+from ..backends.backend import (
+    HALF_KICK,
+    Drive,
+    LinearStep,
+    Method,
+    Splitting,
+    profile_extent,
+)
 from ..kernels.metal_step import DRIVE_TERMS
 from ..utils import __BACKEND__
 from .cnlse import CNLSE
@@ -208,6 +215,12 @@ def _member_scales(rate: Any, batch: tuple, grid_rank: int, dtype: Any) -> np.nd
     else:
         members = np.broadcast_to(rate, batch + (1,) * grid_rank)
         return members.reshape(batch).astype(dtype)
+
+
+def _spread_profile(profile: np.ndarray, dtype: Any, extent: tuple) -> np.ndarray:
+    """Return a contiguous copy of a drive's profile as dtype, spread to extent."""
+    own = profile.reshape(profile.shape[-len(extent) :])
+    return np.broadcast_to(own, extent).astype(dtype, order="C")
 
 
 class DDGPE(CNLSE):
@@ -528,7 +541,9 @@ class DDGPE(CNLSE):
             t (float): The time the half step ends at.
             i (int): The current solver step.
             F_pump_r (np.ndarray):
-                The spatial profile of the pump field. `out_field` sends it to
+                The spatial profile of the pump field, of any shape that
+                broadcasts to the grid, or to one grid per member (on OpenCL a
+                device array is one or the other itself). `out_field` sends it to
                 the device once and holds it read-only until the run ends: a
                 drive that changes in space during a run is a
                 `laser_excitation` of your own.
@@ -573,21 +588,26 @@ class DDGPE(CNLSE):
         dtype = self._field_dtype(A)
         grid_rank = len(self._last_axes)
         batch = tuple(A.shape[: A.ndim - 1 - grid_rank])
+        grid = tuple(A.shape[-grid_rank:])
         for profile, rate in terms:
             if not np.any(rate):
                 continue
+            extent = profile_extent(profile.shape, batch, grid)
             if isinstance(profile, np.ndarray):
-                profile = self._device_profile(profile, dtype)
+                profile = self._device_profile(profile, dtype, extent)
+            else:
+                profile = profile.reshape(profile.shape[-len(extent) :])
             scales = _member_scales(rate, batch, grid_rank, dtype)
             self._backend.add_to_component(A, 1, grid_rank, profile, scales)
         return A
 
-    def _device_profile(self, profile: np.ndarray, dtype: Any) -> Any:
+    def _device_profile(self, profile: np.ndarray, dtype: Any, extent: tuple) -> Any:
         """Return a spatial profile on the backend, from its copy where one is kept.
 
         Args:
             profile (np.ndarray): The profile, on the host.
             dtype (Any): The field's complex dtype.
+            extent (tuple): From ``profile_extent``, what a copy is spread to.
 
         Returns:
             Any: The profile as dtype, on the backend.
@@ -596,13 +616,13 @@ class DDGPE(CNLSE):
         if kept is None or (id(profile) not in kept and len(kept) == DRIVE_TERMS):
             # No run keeps it, or it is not the run's pump or probe (a callback's
             # own array): converted as it comes, so the copies stay bounded.
-            return self._backend.from_numpy(profile.astype(dtype))
+            return self._backend.from_numpy(_spread_profile(profile, dtype, extent))
         if id(profile) not in kept:
             # The profile is kept so that its id is not reused within the run,
             # and read-only so that a callback's change raises: it would not be read.
             kept[id(profile)] = (
                 profile,
-                self._backend.from_numpy(profile.astype(dtype)),
+                self._backend.from_numpy(_spread_profile(profile, dtype, extent)),
                 profile.flags.writeable,
             )
             profile.flags.writeable = False

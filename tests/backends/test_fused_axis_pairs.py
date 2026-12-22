@@ -681,6 +681,43 @@ def test_a_driven_polariton_run_matches_the_fft_path(
     assert relative_l2(passes, fft) < FFT_PATH_RTOL
 
 
+# Profiles of other shapes than the grid's, by name: the batch, what of the grid's
+# pump they keep, and whether they are on the device.
+SHAPED_PUMPS = {
+    "leading ones": ((), lambda p: p[None, None], False),
+    "a row": ((), lambda p: p[N // 2], False),
+    "a row a member": (
+        (3,),
+        lambda p: np.stack([p[N // 2 + k] for k in range(3)])[:, None],
+        False,
+    ),
+    "a device grid behind 1": ((), lambda p: p[None], True),
+}
+
+
+@pytest.mark.filterwarnings("ignore:delta_z=.* exceeds split-step accuracy limit")
+@pytest.mark.parametrize("case", SHAPED_PUMPS)
+def test_a_shaped_pump_matches_the_fft_path(case, gpu, no_failure, monkeypatch):
+    """A pump and probe that only broadcast to the field drive the passes too."""
+    batch, shaped, device = SHAPED_PUMPS[case]
+    simu = polariton_solver(gpu.name)
+    field = np.broadcast_to(polariton_field(simu), (*batch, 2, N, N)).copy()
+    pump, pump_t, probe, probe_t = pump_and_probe(simu)
+    pump, probe = shaped(pump), shaped(probe)
+    if device:
+        pump, probe = gpu.from_numpy(pump), gpu.from_numpy(probe)
+    passes, fft = solver_runs(
+        gpu,
+        polariton_solver,
+        field,
+        Splitting.STRANG,
+        monkeypatch,
+        laser_excitation=None,
+        callback_args=[(pump, pump_t, probe, probe_t)],
+    )
+    assert relative_l2(passes, fft) < FFT_PATH_RTOL
+
+
 class CurvedExciton(DDGPE):
     """A DDGPE whose exciton disperses too: its propagator is not flat."""
 
