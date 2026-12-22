@@ -210,13 +210,15 @@ Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11
   callback that does not read the field, 20000 steps at 256² peaked 811 MiB
   above the warm-up; the field's evaluation now starts every 16 runs (88 MiB).
 - **`NonlocalChi` no longer takes an unsolved slab for a converged one where
-  the beam is absorbed.** `uv.lock` pins alkalichi `64051531` (`8e939f0` in
+  the beam is absorbed.** `uv.lock` pins alkalichi `9e401633` (`8e939f0` in
   6.0.1): on a slab whose drive is tiny
   (down to 1e-19 in a dark march) the float32 residual of its Metal plane
   and CUDA solves underflowed to 0 and was accepted, returning the thermal
   populations' chi. A table at a new shape also compiles 2 kernels instead
   of 26 (0.218 to 0.018 s a scan point); the graded velocity mesh and the
-  CUDA solve's coarse block land in the same pin.
+  CUDA solve's coarse block land in the same pin, and so does a large plane
+  slab solved on the window's pixels alone on the CPU and CUDA (alkalichi's
+  timing, two beams at 256², M3 Max, CPU: 887 to 682 ms a marched slab).
 - **`NonlocalChi` under CUPY no longer raises at the first slab.** It took a
   `TypeError` on a window-sized CuPy intensity in 6.0.0 and 6.0.1: alkalichi
   `5844853` reads a device intensity through `ak_cuda_copy` instead of
