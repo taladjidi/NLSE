@@ -2,12 +2,14 @@
 
 import functools
 import gc
+import subprocess
+import sys
 import weakref
 
 import numpy as np
 import pytest
-from NLSE import NLSE, NLSE_radial, Splitting
-from NLSE.backends import list_available_backends
+from NLSE import NLSE, Method, NLSE_radial, Splitting
+from NLSE.backends import get_backend, list_available_backends
 from NLSE.kernels import templating
 
 pytestmark = pytest.mark.skipif(
@@ -18,6 +20,9 @@ OpenCLBackend = pytest.importorskip("NLSE.backends.opencl").OpenCLBackend
 cl = pytest.importorskip("pyopencl")
 cla = pytest.importorskip("pyopencl.array")
 cl_kernels = pytest.importorskip("NLSE.kernels.cl")
+cl_tuning = pytest.importorskip("NLSE.backends.cl_tuning")
+PassShape = pytest.importorskip("NLSE.kernels.fused_axis").PassShape
+VkFFTApp = pytest.importorskip("pyvkfft.opencl").VkFFTApp
 
 # Relative error of add_to_component against numpy: float32 rounding of one
 # complex product and one add, which the device may fuse.
@@ -582,15 +587,14 @@ def radial_run(simu, multiplier, fields):
 
 
 class HeldAtScratch:
-    """_field_scratch of a kernels object, noting if _increment_lock is held."""
+    """_field_scratch of a kernels object, noting if the launch lock is held."""
 
     def __init__(self, kernels):
-        self.kernels = kernels
         self.scratch = kernels._field_scratch
         self.held = []
 
     def __call__(self, A):
-        self.held.append(self.kernels._increment_lock.locked())
+        self.held.append(cl_kernels.LAUNCH_LOCK._is_owned())
         return self.scratch(A)
 
 
@@ -620,8 +624,8 @@ def test_the_radial_spectrum_is_one_of_the_recent_buffers():
         )
 
 
-def test_the_radial_spectrum_is_taken_under_the_increment_lock(monkeypatch):
-    """Every field's spectrum buffer is chosen with _increment_lock held."""
+def test_the_radial_spectrum_is_taken_under_the_lock(monkeypatch):
+    """Every field's spectrum buffer is chosen with the lock held."""
     multiplier, fields = radial_fields()
     simu = radial_solver("CL")
     kernels = simu._backend.kernels
@@ -629,3 +633,210 @@ def test_the_radial_spectrum_is_taken_under_the_increment_lock(monkeypatch):
     monkeypatch.setattr(kernels, "_field_scratch", spy)
     radial_run(simu, multiplier, fields)
     assert spy.held == [True] * len(fields)
+
+
+LOCK_GRID = 32
+LOCK_STEP = 1e-4  # m
+LOCK_NL_LENGTH = 1e-4  # m
+PASSES_GRID = 256  # the shortest the fused passes take
+
+
+def _record_launch(kernel, seen, original, *args, **kwargs):
+    """cl.Kernel.__call__ that also notes whether the launch lock is held."""
+    seen.append((kernel.function_name, cl_kernels.LAUNCH_LOCK._is_owned()))
+    return original(kernel, *args, **kwargs)
+
+
+def _record_transform(app, seen, name, original, *args):
+    """A VkFFTApp transform that also notes whether the launch lock is held."""
+    seen.append((name, cl_kernels.LAUNCH_LOCK._is_owned()))
+    return original(app, *args)
+
+
+def _record_upload(seen, original, values, device):
+    """_upload_scales that also notes whether the launch lock is held."""
+    seen.append(("upload", cl_kernels.LAUNCH_LOCK._is_owned()))
+    return original(values, device)
+
+
+def _fixed_choice(shape, axes, device, *, potential):
+    """Stand for the tuner: 8 points a thread, one column a group, the passes serve."""
+    column = PassShape(shape[-2], 8, pad_shift=0)
+    return cl_tuning.Choice(PassShape(shape[-1], 8, pad_shift=0), column)
+
+
+def _split_step(size, **changes):
+    """Run one complex64 split step of an NLSE on a size x size grid."""
+    simu = NLSE(
+        alpha=20.0,
+        power=1.0,
+        window=4e-3,
+        n2=-1.6e-9,
+        V=None,
+        L=LOCK_STEP,
+        NX=size,
+        NY=size,
+        backend="CL",
+        **changes,
+    )
+    field = np.ones((size, size), np.complex64)
+    simu.out_field(field, LOCK_STEP, LOCK_STEP, verbose=False)
+
+
+def _record_launches(monkeypatch, backend):
+    """Return the list every launch, transform and upload is noted in from now on."""
+    seen = []
+    # The backend is shared: kernels and passes built before are dropped.
+    monkeypatch.setattr(backend, "_kernels", None)
+    launch = functools.partialmethod(_record_launch, seen, cl.Kernel.__call__)
+    monkeypatch.setattr(cl.Kernel, "__call__", launch)
+    for name in ("fft", "ifft"):
+        transform = functools.partialmethod(
+            _record_transform, seen, name, getattr(VkFFTApp, name)
+        )
+        monkeypatch.setattr(VkFFTApp, name, transform)
+    upload = functools.partial(_record_upload, seen, backend.kernels._upload_scales)
+    monkeypatch.setattr(backend.kernels, "_upload_scales", upload)
+    return seen
+
+
+def test_every_launch_holds_the_lock(monkeypatch):
+    """Kernels, array kernels, transforms and uploads all run with the lock held."""
+    backend = get_backend("CL")
+    seen = _record_launches(monkeypatch, backend)
+
+    simu = NLSE(
+        alpha=20.0,
+        power=1.0,
+        window=4e-3,
+        n2=-1.6e-9,
+        V=None,
+        L=LOCK_STEP,
+        NX=LOCK_GRID,
+        NY=LOCK_GRID,
+        backend="CL",
+    )
+    field = np.ones((LOCK_GRID, LOCK_GRID), np.complex64)
+    for method in (Method.SPLIT_STEP, Method.RK4):
+        simu.out_field(field, LOCK_STEP, LOCK_STEP, method=method, verbose=False)
+    _split_step(LOCK_GRID, nl_length=LOCK_NL_LENGTH)
+    if backend._fused_axis is not None:
+        monkeypatch.setattr(cl_tuning, "choice", _fixed_choice)
+        _split_step(PASSES_GRID)
+        assert any("pass" in name for name, _ in seen), "the passes did not serve"
+    plan = backend.build_fft(field.shape, (-2, -1), np.complex64)[0]
+    source, dest = backend.from_numpy(field), backend.from_numpy(field.copy())
+    plan.fft(source, source)
+    plan.ifft(source, source)
+    plan.ifft_unnorm(source, source)
+    plan.fft_oop(source, dest)
+    (source * source.conj()).real
+    backend.norm(source)
+    pair = backend.from_numpy(np.stack([field, field]))
+    backend.kernels.add_noise(pair, 2, np.ones(2, np.float32), 0, 0)
+    backend.add_to_component(pair, 1, 2, source, np.asarray(1j, np.complex64))
+    batch = backend.from_numpy(np.zeros((3, 2, *field.shape), np.complex64))
+    backend.add_to_component(batch, 1, 2, source, np.ones(3, np.complex64))
+
+    names = {name for name, _ in seen}
+    assert {"fft", "ifft", "upload", "add_noise", "add_to_component"} <= names
+    assert [name for name, held in seen if not held] == []
+    assert not cl_kernels.LAUNCH_LOCK._is_owned()
+
+
+# Run in a child Python: a race here is a segfault, which would take pytest down.
+TWO_THREADS = """
+import sys
+import threading
+
+import numpy as np
+from NLSE import CNLSE, NLSE, Method, Splitting
+from NLSE.backends import cl_tuning
+from NLSE.kernels.fused_axis import PassShape
+
+N, STEPS, STEP, ROUNDS, RTOL = 128, 100, 1e-4, 3, 1e-6
+case, dtype = sys.argv[1], np.dtype(sys.argv[2])
+method = Method.RK4 if case == "rk4" else Method.SPLIT_STEP
+splitting = Splitting.STRANG if case == "coupled" else Splitting.LIE
+nl_length = 1e-4 if case == "nonlocal" else 0
+
+
+def fixed_choice(shape, axes, device, *, potential):
+    column = PassShape(shape[-2], 8, pad_shift=0)
+    return cl_tuning.Choice(PassShape(shape[-1], 8, pad_shift=0), column)
+
+
+if case == "passes":
+    N, STEPS = 256, 50
+    cl_tuning.choice = fixed_choice
+
+
+def build(power):
+    kwargs = dict(alpha=20.0, power=power, window=4e-3, n2=-1.6e-9, V=None,
+                  L=STEPS * STEP, NX=N, NY=N, backend="CL",
+                  nl_length=nl_length)
+    if case == "coupled":
+        return CNLSE(n12=-1e-10, **kwargs)
+    return NLSE(**kwargs)
+
+
+def run(simu):
+    x = np.linspace(-1, 1, N)
+    beam = np.exp(-(x**2 + x[:, None] ** 2) * 8).astype(dtype)
+    field = np.stack([beam, beam]) if case == "coupled" else beam
+    return simu.out_field(field, STEPS * STEP, STEP, splitting=splitting,
+                          method=method, verbose=False)
+
+
+def run_into(results, i, simu, barrier):
+    barrier.wait()
+    results[i] = run(simu)
+
+
+solvers = [build(1.05), build(2.0)]
+alone = [run(simu) for simu in solvers]
+again = [run(simu) for simu in solvers]
+exact = all(np.array_equal(a, b) for a, b in zip(alone, again))
+for _ in range(ROUNDS):
+    results = [None, None]
+    barrier = threading.Barrier(2)
+    threads = [
+        threading.Thread(target=run_into, args=(results, i, simu, barrier))
+        for i, simu in enumerate(solvers)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    for got, expected in zip(results, alone):
+        assert got is not None, "a thread raised"
+        tol = 0 if exact else RTOL * np.abs(expected).max()
+        error = np.abs(got - expected).max()
+        assert error <= tol, f"off by {error} (tolerance {tol})"
+"""
+
+
+@pytest.mark.untraced
+@pytest.mark.parametrize(
+    ("case", "dtype"),
+    [
+        ("split", "complex64"),
+        ("rk4", "complex64"),
+        ("coupled", "complex64"),
+        ("nonlocal", "complex64"),
+        ("passes", "complex64"),
+        ("rk4", "complex128"),
+    ],
+)
+def test_two_threads_share_one_backend(case, dtype):
+    """Two solvers on one CL backend, run at once, give what each gives alone."""
+    if case == "passes" and get_backend("CL")._fused_axis is None:
+        pytest.skip("this device has no fused passes")
+    if dtype == "complex128" and not OpenCLBackend().supports_double_precision():
+        pytest.skip("the device has no double precision")
+    child = subprocess.run(
+        [sys.executable, "-c", TWO_THREADS, case, dtype],
+        capture_output=True,
+        text=True,
+    )
+    assert child.returncode == 0, child.stderr[-2000:]

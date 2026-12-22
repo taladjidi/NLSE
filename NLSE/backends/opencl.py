@@ -18,6 +18,7 @@ import pyopencl.clmath as clmath
 from pyopencl import array as cla
 from pyvkfft.opencl import VkFFTApp
 
+from ..kernels.cl import LAUNCH_LOCK
 from ..kernels.cl_fused_axis import OpenCLPasses
 from ..kernels.fused_axis import PassShape
 
@@ -66,23 +67,28 @@ class _VkFFTPlan:
 
     def fft(self, a, out):
         """Forward FFT (in-place when a is out)."""
-        return self.app.fft(a, out)
+        # A VkFFT app keeps its launch's parameters and sets its kernels' args.
+        with LAUNCH_LOCK:
+            return self.app.fft(a, out)
 
     def fft_oop(self, src, dest):
         """Out-of-place forward FFT (src is not modified)."""
-        if self._app_oop is None:
-            self._app_oop = self._make(inplace=False)
-        return self._app_oop.fft(src, dest)
+        with LAUNCH_LOCK:
+            if self._app_oop is None:
+                self._app_oop = self._make(inplace=False)
+            return self._app_oop.fft(src, dest)
 
     def ifft(self, a, out):
         """Inverse FFT (normalized by 1/N)."""
-        return self.app.ifft(a, out)
+        with LAUNCH_LOCK:
+            return self.app.ifft(a, out)
 
     def ifft_unnorm(self, a, out):
         """Inverse FFT without 1/N normalization."""
-        if self._app_unnorm is None:
-            self._app_unnorm = self._make(norm=0)
-        return self._app_unnorm.ifft(a, out)
+        with LAUNCH_LOCK:
+            if self._app_unnorm is None:
+                self._app_unnorm = self._make(norm=0)
+            return self._app_unnorm.ifft(a, out)
 
 
 class OpenCLFusedAxis(FusedAxisDevice):
@@ -409,7 +415,13 @@ class OpenCLBackend(Backend):
             list: List containing VkFFTApp instance (for consistency with CPU backend)
 
         """
-        plan = _VkFFTPlan(shape, dtype, queue=self._queue, axes=axes, ndim=len(axes))
+        plan = _VkFFTPlan(
+            shape,
+            dtype,
+            queue=self._queue,
+            axes=axes,
+            ndim=len(axes),
+        )
         return [plan]
 
     def fft(self, array: Any, plan: list) -> Any:
@@ -438,7 +450,9 @@ class OpenCLBackend(Backend):
         """
         try:
             flat = array.reshape(-1)
-            return float(np.sqrt(cla.vdot(flat, flat).get().real))
+            # A reduction's launches do not go through PyOpenCL's array hook.
+            with LAUNCH_LOCK:
+                return float(np.sqrt(cla.vdot(flat, flat).get().real))
         except ModuleNotFoundError:
             return super().norm(array)
 
