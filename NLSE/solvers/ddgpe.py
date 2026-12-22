@@ -9,7 +9,7 @@ from typing import Any, ClassVar
 import numpy as np
 from scipy.linalg import expm
 
-from ..backends.backend import HALF_KICK, Drive, Method, Splitting
+from ..backends.backend import HALF_KICK, Drive, LinearStep, Method, Splitting
 from ..kernels.metal_step import DRIVE_TERMS
 from ..utils import __BACKEND__
 from .cnlse import CNLSE
@@ -44,6 +44,9 @@ RESERVOIR_HALF = 0.5
 RESERVOIR_COEFFICIENTS = 5
 # An amplitude decays at half its density's rate, unitless: |psi|^2 loses gamma_in.
 AMPLITUDE_PER_DENSITY = 0.5
+
+# What makes the exciton's propagator flat over the grid; a subclass's own may not.
+FLAT_EXCITON = ("_branches", "_compute_propagator_rk4")
 
 
 def checked_seed(seed: int) -> int:
@@ -663,6 +666,24 @@ class DDGPE(CNLSE):
     def _compute_propagator_rk4(self) -> np.ndarray:
         """Compute the raw DDGPE polariton dispersion operators for RK4."""
         return -1j * self._branches()
+
+    def _linear_step(self, delta_z: float, rows: int) -> LinearStep:
+        """Return the pair's linear sub-step of ``delta_z``, as ``NLSE._linear_step``.
+
+        Its factors say that the exciton's propagator is flat, where the backend
+        takes them and ``_branches`` made it.
+        """
+        prop, unnorm = self._fused_propagator(self.propagator)
+        if (
+            self._backend.takes_component_factors
+            and self._factored_step(prop, unnorm) is not None
+            and all(getattr(type(self), n) is getattr(DDGPE, n) for n in FLAT_EXCITON)
+        ):
+            detuning = self.omega_exc - np.ravel(self.omega_pump)
+            factors = ((np.expm1(-1j * detuning * delta_z),), None)
+        else:
+            factors = None
+        return LinearStep(delta_z, prop, unnorm, factors)
 
     def _dispersion_operator(self) -> np.ndarray:
         """Return the DDGPE polariton dispersion eigenvalues.

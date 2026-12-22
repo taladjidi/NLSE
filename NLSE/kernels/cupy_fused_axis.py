@@ -34,6 +34,10 @@ PAD_SHIFT = 4
 # A Kerr medium's floats per member, alpha, g and Isat: fused_axis.cu's
 # line_pass reads its row from the -D options.
 KERR_CONSTANTS = 3
+COMPONENTS = 2  # a coupled pair's fields, one after the other in memory
+# A pair's floats per member: alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2,
+# as nlse_coupled_element takes them; pair_pass reads its row from the -D options.
+PAIR_CONSTANTS = 8
 # fused_axis.cu's line kernels, templates on PART: built for a line (false) and
 # for a grid's lines, with part (true), indexed by ``part is not None``.
 LINE_KERNELS = ("line_pass", "line_pass_chi")
@@ -95,6 +99,66 @@ class GridKerrMedium(NamedTuple):
     Isat: Any
 
 
+class PairMedium(NamedTuple):
+    """A coupled pair's Kerr medium as pair_pass takes it.
+
+    Attributes:
+        V (cp.ndarray or None): The first component's potential, as the others'.
+        V2 (cp.ndarray or None): The second's; both or neither.
+        constants (cp.ndarray): ``(members, PAIR_CONSTANTS)`` float32, a row per pair.
+    """
+
+    V: Any
+    V2: Any
+    constants: Any
+
+
+class PairJoin(NamedTuple):
+    """What a pair's line pass applies after a linear sub-step: N(dz), a rotation, N(dz2).
+
+    Attributes:
+        dz (float): The first nonlinear step.
+        rotation (cp.ndarray or None): ``(members, 2)`` float32, the Rabi
+            rotation's ``templating.rabi_rotation_terms`` per pair; None for none.
+        dz2 (float): The nonlinear step after the rotation; 0 skips it.
+        rotation2 (cp.ndarray or None): As ``rotation``, a driven pair's after its
+            kick, which polariton_pass adds between the two; None for none.
+    """
+
+    dz: float
+    rotation: Any
+    dz2: float
+    rotation2: Any = None
+
+
+class PolaritonStep(NamedTuple):
+    """An exciton-photon pair's linear sub-step, its exciton flat.
+
+    Attributes:
+        flat (cp.ndarray): complex64, the exciton's P - 1: one, or one per member,
+            the batch's members taking them in turn.
+        P (cp.ndarray): The increments ``(P - 1)/N`` on the grid from the first
+            cavity's on, complex64, one ``(2, ny, nx)`` after the other, as many as
+            ``flat`` has values.
+    """
+
+    flat: Any
+    P: Any
+
+
+class Kick(NamedTuple):
+    """What a drive adds to the cavity: ``sum_t rates[t] * profiles[t]``.
+
+    Attributes:
+        profiles (tuple): Pump and probe, each flat complex64 of whole lines, line
+            l of the cavity reading line ``l % (size // n)``, or None for none.
+        rates (tuple): Their complex rates.
+    """
+
+    profiles: tuple = (None, None)
+    rates: tuple = (0.0, 0.0)
+
+
 def kerr_medium(V: Any, constants: Any) -> KerrMedium:
     """Return a Kerr medium, constants of several members uploaded here.
 
@@ -111,23 +175,21 @@ def kerr_medium(V: Any, constants: Any) -> KerrMedium:
     return KerrMedium(V, host if len(host) == 1 else cp.asarray(host))
 
 
-def _module(code: str, defines: dict) -> cp.RawModule:
-    """Return the fused-axis module of a source and its -D options."""
+def _module(code: str, defines: dict, names: tuple = LINE_KERNELS) -> cp.RawModule:
+    """Return the fused-axis module of a source, its -D options and line kernels."""
     return cp.RawModule(
         code=code,
         options=(*NVRTC_OPTIONS, *(f"-D{k}={v}" for k, v in defines.items())),
-        name_expressions=[
-            f"{name}<{form}>" for name in LINE_KERNELS for form in PART_FORMS
-        ],
+        name_expressions=[f"{name}<{form}>" for name in names for form in PART_FORMS],
     )
 
 
 def _line_kernels(module: cp.RawModule, name: str, smem: int) -> tuple:
     """Return kernel ``name`` for a line and for a grid's, by ``part is not None``."""
-    pair = tuple(module.get_function(f"{name}<{form}>") for form in PART_FORMS)
-    for kernel in pair:
+    forms = tuple(module.get_function(f"{name}<{form}>") for form in PART_FORMS)
+    for kernel in forms:
         kernel.max_dynamic_shared_size_bytes = smem
-    return pair
+    return forms
 
 
 def radices(n: int, slots: int) -> tuple:
@@ -178,6 +240,9 @@ class FusedAxisKernels:
             "KERR_CONSTANTS_": KERR_CONSTANTS,
             "SWEEP_": 0,
             "GRID_": 0,
+            "PAIR_": 0,
+            "POLARITON_": 0,
+            "PAIR_CONSTANTS_": PAIR_CONSTANTS,
         }
         self._code = nonlinear + FUSED_AXIS_SOURCE.read_text()
         self._defines = defines
@@ -191,18 +256,40 @@ class FusedAxisKernels:
             np.exp(-2j * np.pi * np.arange(n) / n).astype(np.complex64)
         )
 
-    def _late_line(self, define: str, what: str) -> tuple:
-        """Return line_pass built with ``define`` now, a line's and a grid's.
+    def _late_line(
+        self, define: str, what: str, name: str = "line_pass", lines: int = 1
+    ) -> tuple:
+        """Return ``name`` built with ``define`` now, a line's and a grid's.
+
+        Args:
+            define (str): The -D option set to 1.
+            what (str): What it steps, for the error.
+            name (str): The kernel.
+            lines (int): Lines a block of it holds.
 
         Raises:
             RuntimeError: After a build that raised: it is not tried again.
         """
-        if define in self._tried:
-            raise RuntimeError(f"line_pass did not build for {what}")
+        module = self._late_module(define, what, (name,))
+        return _line_kernels(module, name, lines * self.line_smem)
+
+    def _late_module(self, define: str, what: str, names: tuple) -> cp.RawModule:
+        """Return the module built with ``define``, as ``_late_line`` takes it.
+
+        Args:
+            define (str): The -D option set to 1.
+            what (str): What it steps, for the error.
+            names (tuple): Its kernels that are templates.
+
+        Raises:
+            RuntimeError: After a build that raised: it is not tried again.
+        """
+        if (define, names) in self._tried:
+            raise RuntimeError(f"the passes did not build for {what}")
         else:
-            self._tried.add(define)  # only a build that raised comes back here
-        module = _module(self._code, {**self._defines, define: 1})
-        return _line_kernels(module, "line_pass", self.line_smem)
+            # only a build that raised comes back here
+            self._tried.add((define, names))
+        return _module(self._code, {**self._defines, define: 1}, names)
 
     @functools.cached_property
     def sweep_line(self) -> tuple:
@@ -213,6 +300,24 @@ class FusedAxisKernels:
     def grid_line(self) -> tuple:
         """line_pass built with GRID_ at a grid medium's first step, likewise."""
         return self._late_line("GRID_", "a grid medium")
+
+    @functools.cached_property
+    def pair(self) -> tuple:
+        """pair_pass, built at a coupled pair's first step, likewise."""
+        return self._late_line("PAIR_", "a coupled pair", "pair_pass", COMPONENTS)
+
+    @functools.cached_property
+    def polariton_line(self) -> tuple:
+        """polariton_pass, a steady one's and one's that opens a run, likewise."""
+        return self._late_line("POLARITON_", "a driven pair", "polariton_pass")
+
+    @functools.cached_property
+    def polariton_column(self) -> Any:
+        """polariton_col, built at a driven pair's first step."""
+        module = self._late_module("POLARITON_", "a driven pair", ())
+        kernel = module.get_function("polariton_col")
+        kernel.max_dynamic_shared_size_bytes = self.col_smem
+        return kernel
 
     def _medium_launch(self, nonlinear, lines: int, *, has_part: bool) -> tuple:
         """Return the kernel and the medium arguments line_pass launches with.
@@ -323,19 +428,124 @@ class FusedAxisKernels:
             shared_mem=self.line_smem,
         )
 
+    def pair_pass(self, src, dst, P, medium, join, *, part=None, W=None) -> None:
+        """Run a sub-step's line pass on every pair of lines of src into dst.
+
+        Each component's line adds its increment, as ``line_pass`` with both
+        transforms; then ``join`` steps the two together, point by point.
+
+        Args:
+            src (cp.ndarray): C-contiguous complex64 ``(*batch, 2, [ny,] n)``.
+            dst (cp.ndarray): Same shape as src; may be src.
+            P (cp.ndarray): Each component's n values of the increment, 2 n.
+            medium (PairMedium): The pair's medium.
+            join (PairJoin): The nonlinear step and the Rabi rotation.
+            part (cp.ndarray or None): A grid's col_pass output; None for a line.
+            W (cp.ndarray or None): Each component's n weights with ``part``, 2 n.
+        """
+        members = len(medium.constants)
+        pairs = src.size // (COMPONENTS * self.n)
+        null, f32 = np.uint64(0), np.float32
+        maps = (medium.V, medium.V2)
+        self.pair[part is not None](
+            (pairs,),
+            (COMPONENTS * self.n // self.slots,),
+            (
+                src,
+                dst,
+                self.tw,
+                P,
+                null if part is None else part,
+                null if W is None else W,
+                np.int32(pairs // members),
+                *(null if V is None else V for V in maps),
+                *(np.int64(1 if V is None else V.size // self.n) for V in maps),
+                medium.constants,
+                f32(join.dz),
+                null if join.rotation is None else join.rotation,
+                f32(join.dz2),
+            ),
+            shared_mem=COMPONENTS * self.line_smem,
+        )
+
+    def polariton_pass(
+        self, src, dst, part, step, medium, join, kick, *, opens=False
+    ) -> None:
+        """Run a sub-step's line pass on every pair of lines of src into dst.
+
+        Args:
+            src (cp.ndarray): C-contiguous complex64 ``(*batch, 2, ny, n)``, the
+                exciton then the cavity.
+            dst (cp.ndarray): Same shape as src; may be src.
+            part (cp.ndarray): ``(*batch, ny, n)``, the cavity's: polariton_col's
+                output in, dst's transform along the lines out.
+            step (PolaritonStep): The linear sub-step, its exciton's taken here.
+            medium (PairMedium): The pair's medium.
+            join (PairJoin): The nonlinear steps and rotations after it.
+            kick (Kick): The drive's, between the join's rotations.
+            opens (bool): Whether the pass opens a run: ``part`` is written only,
+                and src has no increment to add.
+        """
+        lines = part.size // self.n
+        null, f32 = np.uint64(0), np.float32
+        maps = (medium.V, medium.V2)
+        self.polariton_line[opens](
+            (lines,),
+            (self.n // self.slots,),
+            (
+                src,
+                dst,
+                part,
+                self.tw,
+                step.flat,
+                np.uint32(step.flat.size),
+                np.int32(lines // len(medium.constants)),
+                *(null if V is None else V for V in maps),
+                *(np.int64(1 if V is None else V.size // self.n) for V in maps),
+                medium.constants,
+                f32(join.dz),
+                null if join.rotation is None else join.rotation,
+                *(null if f is None else f for f in kick.profiles),
+                *(
+                    np.int64(1 if f is None else f.size // self.n)
+                    for f in kick.profiles
+                ),
+                *(np.complex64(rate) for rate in kick.rates),
+                null if join.rotation2 is None else join.rotation2,
+                f32(join.dz2),
+            ),
+            shared_mem=self.line_smem,
+        )
+
+    def polariton_col(self, part, step) -> None:
+        """Run polariton_col on every (n, nx) grid of part, in place.
+
+        Args:
+            part (cp.ndarray): The cavity's lines transformed, ``(*batch, n, nx)``.
+            step (PolaritonStep): The linear sub-step, its cavity's taken here.
+        """
+        nx = part.shape[-1]
+        self.polariton_column(
+            (nx // self.tile, part.size // (self.n * nx)),
+            (self.tile * self.n // self.slots,),
+            (part, self.tw, step.P, np.int32(nx), np.uint32(step.flat.size)),
+            shared_mem=self.col_smem,
+        )
+
     def col_pass(self, A, out, rows) -> None:
         """Run col_pass on every (n, nx) grid of A into out.
 
         Args:
             A (cp.ndarray): C-contiguous complex64, last two axes (n, nx).
             out (cp.ndarray): Of A's shape, not A: IFFT(rows FFT(A)) down each column.
-            rows (cp.ndarray): The increment's row factor, n long, 1/N in it.
+            rows (cp.ndarray): The increment's row factor, 1/N in it: n values, or n
+                per component of a coupled pair, the grids taking them in turn.
         """
         nx = A.shape[-1]
         self.col(
             (nx // self.tile, A.size // (self.n * nx)),
             (self.tile * self.n // self.slots,),
-            (A, out, self.tw, rows, np.int32(nx)),
+            (A, out, self.tw, rows, np.int32(nx), np.int32(rows.size // self.n)),
             shared_mem=self.col_smem,
         )
 
@@ -356,6 +566,20 @@ def column_tiles(n: int, slots: int) -> tuple:
         for t in COLUMN_TILES
         if _line_bytes(n) * t <= attributes["MaxSharedMemoryPerBlockOptin"]
         and t * n // slots <= attributes["MaxThreadsPerBlock"]
+    )
+
+
+def pair_fits(n: int, slots: int) -> bool:
+    """Whether a pair_pass block, a line of n per component, fits a block here.
+
+    Args:
+        n (int): The length, one of ``LENGTHS``.
+        slots (int): Points a thread holds.
+    """
+    attributes = cp.cuda.Device().attributes
+    return (
+        COMPONENTS * _line_bytes(n) <= attributes["MaxSharedMemoryPerBlockOptin"]
+        and COMPONENTS * n // slots <= attributes["MaxThreadsPerBlock"]
     )
 
 

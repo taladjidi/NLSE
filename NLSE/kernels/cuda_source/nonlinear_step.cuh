@@ -83,3 +83,55 @@ __device__ inline {{FP2_TYPE}} nlse_nonlinear_element(
         : out;
 }
 // {{END_VBLOCK}}
+
+// Rabi rotation of one pair of components over the step whose cosine less 1
+// and sine are cosm1_val, sin_val (templating.rabi_rotation_terms):
+// (a1, a2) -> (a1 + cosm1 a1 - i s a2, a2 + cosm1 a2 - i s a1).
+__device__ inline void rabi_rotate(
+    {{FP2_TYPE}}* a1, {{FP2_TYPE}}* a2,
+    const {{FP_TYPE}} cosm1_val, const {{FP_TYPE}} sin_val
+) {
+    {{FP2_TYPE}} b1 = *a1;
+    {{FP2_TYPE}} b2 = *a2;
+    // -1j * (x + iy) = (y, -x)
+    *a1 = make_{{FP2_TYPE}}(b1.x + fma{{FP_SUFFIX}}(cosm1_val, b1.x, sin_val * b2.y),
+                            b1.y + fma{{FP_SUFFIX}}(cosm1_val, b1.y, -(sin_val * b2.x)));
+    *a2 = make_{{FP2_TYPE}}(b2.x + fma{{FP_SUFFIX}}(cosm1_val, b2.x, sin_val * b1.y),
+                            b2.y + fma{{FP_SUFFIX}}(cosm1_val, b2.y, -(sin_val * b1.x)));
+}
+
+// One point of a coupled pair's step, in place: each component's interaction,
+// potential and loss, the saturation shared. coupled_nl_prop_c (kernels.cu) and
+// pair_pass (fused_axis.cu) both run it. idx indexes both potentials.
+// {{VBLOCK}}
+__device__ inline void nlse_coupled_element(
+    {{FP2_TYPE}}* a1,
+    {{FP2_TYPE}}* a2,
+    V_ARG(V1)
+    V_ARG(V2)
+    const unsigned long long idx,
+    const {{FP_TYPE}} dz,
+    const {{FP_TYPE}} alpha1,
+    const {{FP_TYPE}} alpha2,
+    const {{FP_TYPE}} g11,
+    const {{FP_TYPE}} g12,
+    const {{FP_TYPE}} g21,
+    const {{FP_TYPE}} g22,
+    const {{FP_TYPE}} Isat1,
+    const {{FP_TYPE}} Isat2
+) {
+    {{FP_TYPE}} sq1 = a1->x * a1->x + a1->y * a1->y;
+    {{FP_TYPE}} sq2 = a2->x * a2->x + a2->y * a2->y;
+    {{FP_TYPE}} sat = ({{FP_TYPE}})1.0 / (({{FP_TYPE}})1.0 + sq1 / Isat1 + sq2 / Isat2);
+
+    // Component 1
+    {{FP_TYPE}} arg_real1 = -(alpha1 * sat V_LOSS(V1, idx)) * dz;
+    {{FP_TYPE}} arg_imag1 = (g11 * sq1 * sat + g12 * sq2 * sat V_PHASE(V1, idx)) * dz;
+    *a1 = nlse_scale(exp{{FP_SUFFIX}}(arg_real1), nlse_rotate(*a1, arg_imag1));
+
+    // Component 2: the same, with the two components exchanging roles
+    {{FP_TYPE}} arg_real2 = -(alpha2 * sat V_LOSS(V2, idx)) * dz;
+    {{FP_TYPE}} arg_imag2 = (g22 * sq2 * sat + g21 * sq1 * sat V_PHASE(V2, idx)) * dz;
+    *a2 = nlse_scale(exp{{FP_SUFFIX}}(arg_real2), nlse_rotate(*a2, arg_imag2));
+}
+// {{END_VBLOCK}}

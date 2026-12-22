@@ -10,7 +10,7 @@ from typing import Any
 import numpy as np
 import numpy.typing as npt
 
-from ..kernels import batching
+from ..kernels import batching, templating
 from ..kernels.templating import (
     INCREMENT_CALLBACK,
     INCREMENT_NONLINEAR_CALLBACK,
@@ -21,6 +21,7 @@ from ..kernels.templating import (
     STORE_CALLBACKS,
     WRITE_INFO_KERNEL,
     WRITE_INFO_SOURCE,
+    RabiPlacement,
     nonlinear_words,
     store_callbacks_source,
     v_suffix,
@@ -30,6 +31,8 @@ from .backend import (
     NONLINEAR_SHARES,
     RUN_CACHE_SIZE,
     Backend,
+    Coupling,
+    Drive,
     Method,
     Segment,
     Timing,
@@ -480,6 +483,7 @@ class CUPYBackend(Backend):
     supports_unnormalized_ifft = True
     has_linear_nonlinear_step = True
     takes_chi_segments = True
+    takes_component_factors = True
     has_fused_rk4_stage_update = True
     has_fused_rk4_final_update = True
     has_fused_rk4_stage = True
@@ -616,7 +620,13 @@ class CUPYBackend(Backend):
             args = _fused_axis_args(segment, self)
             if args is None:
                 return None
-            return FusedAxisStepper(self, segment, args)
+            _line, _column, ops, *_ = args
+            if isinstance(ops[0], fa.PolaritonStep):
+                return PolaritonStepper(self, segment, args)
+            elif segment.coupling is not None:
+                return PairStepper(self, segment, args)
+            else:
+                return FusedAxisStepper(self, segment, args)
         except FUSED_AXIS_ERRORS as e:
             _warn_fused_axis_failure(e)
             return None
@@ -739,31 +749,48 @@ class FusedAxisStepper:
         self._line, self._column, *_, medium = args
         self._medium = _device_medium(medium)
         self._out = cp.empty(segment.field.shape, cp.complex64)
-        # col_pass's output, which line_pass adds in: a grid's alone
-        self._part = None if self._column is None else cp.empty_like(self._out)
+        self._part = self._part_field(segment)
         self._open = False
         self._declined = False
         self._runs: dict = {}
         self._remember(segment, args)
         self.retarget(segment)
 
+    def _part_field(self, segment: Segment) -> Any:
+        """Return col_pass's output, which line_pass adds in: a grid's alone, else None."""
+        return None if self._column is None else cp.empty_like(self._out)
+
     def _remember(self, segment: Segment, args: tuple) -> None:
         """Cache the propagators and lengths of the step size of ``segment``."""
         _line, _column, linear, lengths, _medium = args
         before, after = NONLINEAR_SHARES[segment.splitting]
         # The nonlinear step after each sub-step joined to the next one's (the
-        # last to the next step's first): N(a) N(b) is N(a + b), the potential real.
+        # last to the next step's first).
         nexts = (*lengths[1:], lengths[0])
-        joins = tuple(after * a + before * b for a, b in zip(lengths, nexts))
+        joins = tuple(self._join(after * a, before * b) for a, b in zip(lengths, nexts))
         # merged Strang: N(dz/2) opens the run and N(-dz/2) closes it
         half = segment.delta_z / 2 if segment.merged else 0.0
-        closing = (*joins[:-1], after * lengths[-1] - half)
+        closing = (*joins[:-1], self._join(after * lengths[-1], -half))
         # one of the two is 0: a merged run's body is Lie
         opening = half + before * lengths[0]
         key = (segment.delta_z, segment.merged)
         self._runs[key] = (linear, joins, closing, opening)
         while len(self._runs) > RUN_CACHE_SIZE:
             del self._runs[next(iter(self._runs))]
+
+    def _join(self, a: float, b: float) -> Any:
+        """Return N(a) then N(b) as line_pass takes it: N(a + b), the potential real."""
+        return a + b
+
+    def _opening_step(self, field: Any) -> None:
+        """Take the nonlinear step a run opens with, from ``field`` into the output."""
+        self._line.line_pass(
+            cp.ascontiguousarray(field),
+            self._out,
+            None,
+            self._medium,
+            pre_dz=self._opening_length,
+        )
 
     def retarget(self, segment: Segment) -> None:
         """Step the rest of the segment as ``segment`` says, the medium unchanged.
@@ -840,13 +867,7 @@ class FusedAxisStepper:
         """Run the passes of ``n_steps`` steps into this stepper's output."""
         medium = self._medium
         if opening and self._opening_length != 0.0:
-            self._line.line_pass(
-                cp.ascontiguousarray(field),
-                self._out,
-                None,
-                medium,
-                pre_dz=self._opening_length,
-            )
+            self._opening_step(field)
         elif opening and field is not self._out:
             cp.copyto(self._out, field)
         self._backend.execute_loop(
@@ -874,10 +895,203 @@ class FusedAxisStepper:
             )
 
 
+class PairStepper(FusedAxisStepper):
+    """A coupled pair's segment in the passes: its opening step and its joins.
+
+    A Strang step is R N L N R (``CUDAKernels.split_step_coupled_fused``), R the
+    Rabi rotation over the half step, so two steps meet in N(a) R(a + b) N(b).
+    """
+
+    def __init__(self, backend: "CUPYBackend", segment: Segment, args: tuple) -> None:
+        """Open the segment, as ``FusedAxisStepper`` does.
+
+        Raises:
+            ValueError: If the segment is not a coupled one.
+        """
+        pair = segment.coupling
+        if pair is None:
+            raise ValueError("a PairStepper steps coupled segments only")
+        self._axes = segment.transform_axes
+        self._potentials = (segment.V_scaled, pair.V_scaled)
+        # half the Rabi frequency, per pair and in float64; None for no coupling
+        self._half_omega = (
+            np.asarray(_per_pair(segment, pair.omega)) / 2
+            if np.any(pair.omega)
+            else None
+        )
+        # as CUDAKernels.split_step_coupled_fused takes them
+        self._physics = (
+            *_pair_constants(segment, pair),
+            None if self._half_omega is None else pair.omega / 2,
+        )
+        super().__init__(backend, segment, args)
+
+    def _join(self, a: float, b: float) -> fa.PairJoin:
+        """Return N(a) R(a + b) N(b), one N where nothing comes between the two.
+
+        N(a) N(b) is N(a + b) only without a loss, which the pair's step freezes
+        at each one's start (``nlse_coupled_element``).
+        """
+        alpha1, alpha2, *_ = self._physics
+        if self._half_omega is not None:
+            return fa.PairJoin(a, self._rotation(a + b), b)
+        elif np.any(alpha1) or np.any(alpha2):
+            return fa.PairJoin(a, None, b)
+        else:
+            return fa.PairJoin(a + b, None, 0.0)
+
+    def _rotation(self, h: float) -> Any:
+        """Return R(h) as a line pass takes it, None for no Rabi coupling."""
+        if self._half_omega is None:
+            return None
+        else:
+            terms = templating.rabi_rotation_terms(self._half_omega * h)
+            return cp.asarray(np.stack(terms, axis=-1), cp.float32)
+
+    def _opening_step(self, field: Any) -> None:
+        """Take R N, a Strang step's opening, into the output."""
+        cp.copyto(self._out, field)
+        rotates = self._half_omega is not None
+        self._backend.kernels.coupled_nonlinear_step(
+            self._out,
+            *self._potentials,
+            self._opening_length,
+            self._physics,
+            RabiPlacement.BEFORE if rotates else RabiPlacement.NONE,
+            self._axes,
+        )
+
+
+class PolaritonStepper(PairStepper):
+    """An exciton-photon pair's segment (DDGPE's) in the passes, its drive in the joins.
+
+    The exciton's propagator is flat, a product, so only the cavity is transformed:
+    ``_part`` holds it transformed along its lines from a run's opening to its end,
+    and a sub-step is polariton_col on it, then polariton_pass. A driven step ends on
+    its kick K, between its last rotation and the next step's first: N(a) R(a) K R(b)
+    N(b).
+    """
+
+    def __init__(self, backend: "CUPYBackend", segment: Segment, args: tuple) -> None:
+        """Open the segment, as ``PairStepper`` does."""
+        self._drive = segment.drive
+        self._profiles: dict = {}
+        super().__init__(backend, segment, args)
+
+    def _part_field(self, segment: Segment) -> Any:
+        """Return the cavity's transform along its lines, unset."""
+        return cp.empty(_component_shape(segment), cp.complex64)
+
+    def _join(self, a: float, b: float) -> fa.PairJoin:
+        """Return N(a) R(a), then R(b) N(b), room for a kick between them if driven."""
+        if self._drive is None:
+            return super()._join(a, b)
+        else:
+            after = self._rotation(b) if b else None
+            return fa.PairJoin(a, self._rotation(a), b, after)
+
+    def retarget(self, segment: Segment) -> None:
+        """Step the rest of the segment as ``segment`` says, as ``FusedAxisStepper``."""
+        super().retarget(segment)
+        self._drive = segment.drive
+        if not self._declined:
+            b = self._opening_length
+            rotation = self._rotation(b) if b else None
+            self._opening_join = fa.PairJoin(0.0, None, b, rotation)
+
+    def _kick(self, drive: Drive, rates: Any) -> fa.Kick:
+        """Return a row of the drive's rates as polariton_pass adds it.
+
+        A profile is uploaded at its first rate that is not 0, once a segment.
+        """
+        used = [t for t, rate in enumerate(rates) if rate != 0]
+        for t in used:
+            if t not in self._profiles:
+                profile = drive.profiles[t]
+                self._profiles[t] = _flat_profile(profile, self._part.shape)
+        profiles = tuple(
+            self._profiles[t] if t in used else None for t in range(len(rates))
+        )
+        return fa.Kick(profiles, tuple(rates))
+
+    def _run(self, field: Any, n_steps: int, opening: bool, closing: bool) -> None:
+        """Run the passes of ``n_steps`` steps into this stepper's output."""
+        drive = self._drive
+        # the run's first step, among the drive's rows
+        first = 0 if drive is None else len(drive.kicks) - self._left
+        if opening:
+            self._line.polariton_pass(
+                cp.ascontiguousarray(field),
+                self._out,
+                self._part,
+                self._linear[0],
+                self._medium,
+                self._opening_join,
+                fa.Kick() if drive is None else self._kick(drive, drive.opening[first]),
+                opens=True,
+            )
+        steady = n_steps - 1 if closing else n_steps
+        if drive is None:
+            self._backend.execute_loop(
+                functools.partial(self._step, self._joins, fa.Kick()), steady
+            )
+        else:
+            # A replayed graph holds its arguments, and each step has its own rates.
+            for row in drive.kicks[first : first + steady]:
+                self._step(self._joins, self._kick(drive, row))
+        if closing:
+            end = first + n_steps
+            last = fa.Kick() if drive is None else self._last_kick(drive, end)
+            self._step(self._closing_lengths, last)
+
+    def _last_kick(self, drive: Drive, end: int) -> fa.Kick:
+        """Return the kick of a run closed before step ``end``: without that step's half.
+
+        Args:
+            drive (Drive): The segment's.
+            end (int): The first step the run leaves; past the last, none.
+        """
+        row = drive.kicks[end - 1]
+        half = 0 if end == len(drive.kicks) else drive.opening[end]
+        return self._kick(drive, row - half)
+
+    def _step(self, joins: tuple, kick: fa.Kick) -> None:
+        """Take one step in the output and the cavity's transform, in place.
+
+        Args:
+            joins (tuple): The ``PairJoin`` after each linear sub-step.
+            kick (fa.Kick): The drive's, in the last one.
+        """
+        kicks = (*[fa.Kick()] * (len(joins) - 1), kick)
+        for op, join, added in zip(self._linear, joins, kicks, strict=True):
+            self._column.polariton_col(self._part, op)
+            self._line.polariton_pass(
+                self._out, self._out, self._part, op, self._medium, join, added
+            )
+
+
+def _flat_profile(profile: Any, shape: tuple) -> Any:
+    """Return a drive's spatial profile as polariton_pass reads it, on the device.
+
+    Args:
+        profile (array_like): Of the grid's shape, or broadcasting to ``shape``.
+        shape (tuple): The cavity's, ``(*batch, ny, nx)``.
+
+    Returns:
+        cp.ndarray: Flat complex64: the grid's, or every member's.
+    """
+    own = cp.asarray(profile, cp.complex64)
+    if own.shape != shape[-fa.GRID_AXES :]:
+        own = cp.broadcast_to(own, shape)
+    return cp.ascontiguousarray(own).reshape(-1)
+
+
 def _device_medium(medium: Any) -> Any:
     """Return the medium as line_pass takes it: a sweep's constants uploaded, once a segment."""
     if isinstance(medium, fa.KerrMedium):
         return fa.kerr_medium(medium.V, medium.constants)
+    elif isinstance(medium, fa.PairMedium):
+        return medium._replace(constants=cp.asarray(medium.constants))
     else:
         return medium  # a ChiMedium's tables, a grid's maps: the solver's device arrays
 
@@ -931,8 +1145,10 @@ def _fused_axis_step(line, column, field, part, linear, joins, medium) -> None:
         part (cp.ndarray or None): A grid's col_pass output, of field's shape.
         linear (tuple): Per sub-step, its increment (a line) or ``(rows,
             columns, W)`` (a grid).
-        joins (tuple of float): The nonlinear step after each sub-step.
-        medium (KerrMedium or ChiMedium): The medium as line_pass takes it.
+        joins (tuple): The nonlinear step after each sub-step, a float, or a
+            coupled pair's ``PairJoin``.
+        medium (Any): The medium as line_pass takes it, or a ``PairMedium``,
+            whose lines pair_pass steps two by two.
     """
     for op, dz in zip(linear, joins, strict=True):
         if column is None:
@@ -940,9 +1156,12 @@ def _fused_axis_step(line, column, field, part, linear, joins, medium) -> None:
         else:
             rows, P, W = op
             column.col_pass(field, part, rows)
-        line.line_pass(
-            field, field, P, medium, part=part, W=W, fwd_first=True, inv=True, dz=dz
-        )
+        if isinstance(medium, fa.PairMedium):
+            line.pair_pass(field, field, P, medium, dz, part=part, W=W)
+        else:
+            line.line_pass(
+                field, field, P, medium, part=part, W=W, fwd_first=True, inv=True, dz=dz
+            )
 
 
 def _fused_axis_args(
@@ -975,12 +1194,22 @@ def _fused_axis_args(
         segment.transform_axes,
         backend,
         potential=medium.V is not None,
+        coupled=segment.coupling is not None,
     )
     if passes is None:
         return None
     # Asked last: it may build the propagators.
     linear = segment.linear()
-    ops = _device_ops(linear, segment.field.shape[-segment.transform_axes :])
+    if segment.coupling is not None and _exciton_is_flat(linear):
+        ops = _polariton_ops(linear, _component_shape(segment))
+    elif segment.drive is not None:
+        return None  # pair_pass adds no drive
+    else:
+        ops = _device_ops(
+            linear,
+            segment.field.shape[-segment.transform_axes :],
+            coupled=segment.coupling is not None,
+        )
     if ops is None:
         return None
     return (*passes, ops, tuple(sub.delta_z for sub in linear), medium)
@@ -989,17 +1218,16 @@ def _fused_axis_args(
 def _eligible(segment: Segment) -> bool:
     """Whether the passes step a segment's kind.
 
-    A local, undriven, one-component split-step segment (Lie, Strang or
-    Yoshida, not RK4) of a complex64 device field, 1 or 2 transformed axes of
-    lengths in ``LENGTHS``, and no potential or a real one that broadcasts to the field
-    (``_map_over_batch``). A driven one steps on cuFFT, which adds its kicks between the
-    steps; a coupled pair too, the passes having no cross terms.
+    A local split-step segment (Lie, Strang or Yoshida, not RK4) of a
+    complex64 device field, 1 or 2 transformed axes of lengths in ``LENGTHS``, and
+    no potential or a real one that broadcasts to the field (``_map_over_batch``);
+    or a coupled Kerr pair of the same, which alone may be driven.
     """
     A, axes = segment.field, segment.transform_axes
     return (
         segment.n_steps > 0
-        and segment.drive is None
-        and segment.coupling is None
+        and (segment.drive is None or segment.coupling is not None)
+        and (segment.coupling is None or _is_kerr_pair(segment))
         and segment.method is Method.SPLIT_STEP
         and segment.splitting in NONLINEAR_SHARES
         and segment.nl_response is None
@@ -1010,14 +1238,32 @@ def _eligible(segment: Segment) -> bool:
         and all(length in fa.LENGTHS for length in A.shape[-axes:])
         and (
             segment.V_scaled is None
-            or _map_over_batch(segment.V_scaled, A.shape, axes) is not None
+            or _map_over_batch(segment.V_scaled, _component_shape(segment), axes)
+            is not None
         )
     )
 
 
+def _is_kerr_pair(segment: Segment) -> bool:
+    """Whether a coupled segment is a Kerr one over (*batch, 2, *grid), unmerged."""
+    shape, axes = segment.field.shape, segment.transform_axes
+    return (
+        segment.chi is None
+        and not segment.merged
+        and len(shape) > axes
+        and shape[-axes - 1] == fa.COMPONENTS
+    )
+
+
+def _component_shape(segment: Segment) -> tuple:
+    """Return the field's shape, a coupled one's without its component axis."""
+    shape, grid = segment.field.shape, -segment.transform_axes
+    return shape if segment.coupling is None else (*shape[: grid - 1], *shape[grid:])
+
+
 def _medium(
     segment: Segment,
-) -> fa.KerrMedium | fa.GridKerrMedium | fa.ChiMedium | None:
+) -> fa.KerrMedium | fa.GridKerrMedium | fa.ChiMedium | fa.PairMedium | None:
     """Return the medium as line_pass takes it, or None.
 
     A chi(I) one as a ``ChiMedium``, one table or one per member, None for
@@ -1028,6 +1274,8 @@ def _medium(
     flat float32, spread over the batch where its lead is not the field's last
     leading axes (``_map_over_batch``).
     """
+    if segment.coupling is not None:
+        return _pair_medium(segment, segment.coupling)
     V = segment.V_scaled
     A, axes = segment.field, segment.transform_axes
     spread = None if V is None else _map_over_batch(V, A.shape, axes)
@@ -1045,6 +1293,49 @@ def _medium(
             return _grid_kerr_medium(flat_V, params, A.shape, axes)
         constants = batching.member_rows(params, A.shape, axes)
         return None if constants is None else fa.KerrMedium(flat_V, constants)
+
+
+def _pair_constants(segment: Segment, pair: Coupling) -> tuple:
+    """Return a coupled segment's constants, in ``nlse_coupled_element``'s order."""
+    return (
+        segment.alpha_half,
+        pair.alpha_half,
+        segment.g,
+        pair.g12,
+        pair.g21,
+        pair.g,
+        segment.Isat,
+        pair.Isat,
+    )
+
+
+def _per_pair(segment: Segment, value: Any) -> Any:
+    """Return a constant's value for each pair of a coupled segment, in order."""
+    shape = _component_shape(segment)
+    return batching.member_values(value, shape, len(shape) - segment.transform_axes)
+
+
+def _pair_medium(segment: Segment, pair: Coupling) -> fa.PairMedium | None:
+    """Return a coupled pair's medium as pair_pass takes it, or None.
+
+    None where a constant or the Rabi frequency is not a number per pair, or a
+    potential is one ``_map_over_batch`` refuses. The constants stay on the host
+    until the stepper uploads them (``_device_medium``).
+    """
+    shape, axes = _component_shape(segment), segment.transform_axes
+    constants = _pair_constants(segment, pair)
+    if batching.member_rows((*constants, pair.omega), shape, axes) is None:
+        return None
+    given = (segment.V_scaled, pair.V_scaled)
+    maps = [None if V is None else _map_over_batch(V, shape, axes) for V in given]
+    if any(m is None and V is not None for m, V in zip(maps, given)):
+        return None
+    flat = (
+        None if m is None else cp.ascontiguousarray(m, cp.float32).reshape(-1)
+        for m in maps
+    )
+    rows = np.stack([_per_pair(segment, c) for c in constants], axis=-1)
+    return fa.PairMedium(*flat, rows.astype(np.float32))
 
 
 def _map_over_batch(m: Any, shape: tuple, axes: int) -> Any:
@@ -1096,7 +1387,12 @@ def _grid_kerr_medium(V: Any, maps: tuple, shape: tuple, axes: int) -> Any:
 
 
 def _passes(
-    shape: tuple, axes: int, backend: "CUPYBackend", *, potential: bool
+    shape: tuple,
+    axes: int,
+    backend: "CUPYBackend",
+    *,
+    potential: bool,
+    coupled: bool,
 ) -> tuple | None:
     """Return a shape's ``(line kernels, column kernels or None)``, or None.
 
@@ -1108,6 +1404,7 @@ def _passes(
         axes (int): Transformed axes, 1 or 2.
         backend (CUPYBackend): Whose cuFFT step the tuner races.
         potential (bool): Whether the run applies a potential.
+        coupled (bool): Whether the field is a coupled pair's.
     """
     # Loaded here: through cpu_tuning, it loads libnlse_cpu.
     from . import cuda_tuning
@@ -1115,8 +1412,11 @@ def _passes(
     ny, nx = (1, *shape[-axes:])[-2:]
     if axes == fa.GRID_AXES and math.prod(shape) // (ny * nx) > _max_grids():
         return None
+    # Its shared memory, the same for any slots, may be past an older device's.
+    if coupled and not fa.pair_fits(nx, cuda_tuning.UNTUNED):
+        return None
     line_slots, column_slots, tile, serve = cuda_tuning.slots(
-        shape, axes, backend, potential=potential
+        shape, axes, backend, potential=potential, coupled=coupled
     )
     if not serve:
         return None
@@ -1132,7 +1432,40 @@ def _max_grids() -> int:
     return cp.cuda.Device().attributes["MaxGridDimY"]
 
 
-def _device_ops(linear: tuple, lengths: tuple) -> tuple | None:
+def _exciton_is_flat(linear: tuple) -> bool:
+    """Whether sub-steps are DDGPE's: an exciton flat over the grid, a cavity not in factors."""
+    factors = linear[0].factors
+    return factors is not None and factors[-1] is None
+
+
+def _polariton_ops(linear: tuple, shape: tuple) -> tuple | None:
+    """Return each sub-step as the polariton passes take it, or None.
+
+    Args:
+        linear (tuple of LinearStep): The segment's, their exciton flat.
+        shape (tuple): One component's, ``(*batch, ny, nx)``.
+
+    Returns:
+        tuple or None: A ``PolaritonStep`` each; None where a propagator is not the
+            solver's complex64 one carrying 1/N, shared or one per member.
+    """
+    ops = []
+    for sub in linear:
+        P, ((flat,), _) = sub.propagator, sub.factors
+        cavity = P[..., 1, :, :]
+        if (
+            not sub.unnorm_ifft
+            or P.dtype != cp.complex64
+            or not P.flags.c_contiguous
+            or not _on_last_axes(cavity, shape, fa.GRID_AXES)
+            or flat.size * math.prod(shape[-fa.GRID_AXES :]) != cavity.size
+        ):
+            return None
+        ops.append(fa.PolaritonStep(cp.asarray(flat, cp.complex64), cavity))
+    return tuple(ops)
+
+
+def _device_ops(linear: tuple, lengths: tuple, *, coupled: bool) -> tuple | None:
     """Return each sub-step's increment as the passes take it, or None.
 
     A line: its n values of (P - 1)/N. A grid: ``(rows, columns, W)`` of its
@@ -1145,18 +1478,26 @@ def _device_ops(linear: tuple, lengths: tuple) -> tuple | None:
     Args:
         linear (tuple of LinearStep): The segment's sub-steps.
         lengths (tuple of int): The transformed axes' lengths.
+        coupled (bool): Whether each is a pair's, the second component's values
+            then following the first's in every array.
     """
+    components = fa.COMPONENTS if coupled else 1
     if not all(sub.unnorm_ifft for sub in linear):
         return None
     if len(lengths) == 1:
-        ops = tuple(_device_vector(sub.propagator, lengths[0]) for sub in linear)
+        n = components * lengths[0]
+        ops = tuple(_device_vector(sub.propagator, n) for sub in linear)
         return None if any(op is None for op in ops) else ops
-    if any(sub.factors is None or len(sub.factors) != GRID_FACTORS for sub in linear):
+    factors = [sub.factors for sub in linear]
+    if coupled and None not in factors:
+        # each axis's factor of the two components, end to end
+        factors = [tuple(map(cp.concatenate, zip(*pair))) for pair in factors]
+    if any(f is None or len(f) != GRID_FACTORS for f in factors):
         return None
     ny, nx = lengths
+    sizes = tuple(components * n for n in (ny, nx, nx))
     ops = tuple(
-        tuple(_device_vector(f, n) for f, n in zip(sub.factors, (ny, nx, nx)))
-        for sub in linear
+        tuple(_device_vector(f, n) for f, n in zip(sub, sizes)) for sub in factors
     )
     if any(f is None for op in ops for f in op):
         return None

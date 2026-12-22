@@ -33,6 +33,7 @@ import numpy as np
 from ..kernels import cupy_fused_axis as fa
 from ..utils import CACHE_DIR_ENV, get_cuda_tuning_cache_path, say
 from . import tuning_cache
+from .backend import Splitting
 from .cupy_backend import _captured
 
 # Points per thread the kernels are built with, the candidates measured.
@@ -55,15 +56,23 @@ TUNE_ROUNDS = 2
 # with a potential is timed with one of the field's shape, each line its own.
 TUNE_DZ = 1.0  # m
 TUNE_MEDIUM = (0.0, 1.0, 1.0)  # (alpha, g, Isat)
+TUNE_PAIR = (0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0)  # as fa.PAIR_CONSTANTS
 MS_PER_S = 1e3  # CUDA events time in milliseconds
 
 # Shapes settled in this process, by cache directory, device, shape, axes and
-# whether the run has a potential:
+# whether the run has a potential, and a coupled pair:
 # measured, even uncached or forced, or read from the cache, once a process.
 _SETTLED: dict = {}
 
 
-def slots(shape: tuple, axes: int, backend: Any, *, potential: bool = False) -> tuple:
+def slots(
+    shape: tuple,
+    axes: int,
+    backend: Any,
+    *,
+    potential: bool = False,
+    coupled: bool = False,
+) -> tuple:
     """Return the fastest points per thread of a field's passes, and which path wins.
 
     Args:
@@ -71,6 +80,7 @@ def slots(shape: tuple, axes: int, backend: Any, *, potential: bool = False) -> 
         axes (int): Transformed axes.
         backend (CUPYBackend): Whose cuFFT step a batch of lines is raced against.
         potential (bool): Whether the run applies a potential.
+        coupled (bool): Whether the lines are a coupled pair's, stepped together.
 
     Returns:
         tuple: ``(line slots, column slots or None, column tile or None,
@@ -83,11 +93,13 @@ def slots(shape: tuple, axes: int, backend: Any, *, potential: bool = False) -> 
         tuple(shape),
         axes,
         potential,
+        coupled,
     )
     if settled in _SETTLED:
         return _SETTLED[settled]
     path = tuning_cache.cache_path(get_cuda_tuning_cache_path, LABEL)
-    key = _cache_key(shape, axes, potential=potential)
+    kind = {"potential": potential, "coupled": coupled}
+    key = _cache_key(shape, axes, **kind)
     cached = (
         None
         if tuning_cache.forced_tuning() or path is None
@@ -95,23 +107,21 @@ def slots(shape: tuple, axes: int, backend: Any, *, potential: bool = False) -> 
     )
     usable = _usable(cached, shape, axes)
     if usable is None:
-        return _measure_and_store(
-            shape, axes, backend, path, key, settled, potential=potential
-        )
+        return _measure_and_store(shape, axes, backend, path, key, settled, **kind)
     _SETTLED[settled] = usable
     return usable
 
 
-def _cache_key(shape: tuple, axes: int, *, potential: bool) -> str:
+def _cache_key(shape: tuple, axes: int, *, potential: bool, coupled: bool) -> str:
     """Return what an entry is a statement about: device, shape, axes and CUDA.
 
     The axes tell a plane of lines from a batch of lines of the same shape;
-    " V" a run with a potential, which reads it every step.
+    " V" a run with a potential, which reads it every step; " pair" a coupled one.
     """
     device = cp.cuda.runtime.getDeviceProperties(cp.cuda.Device().id)
     name = device["name"].decode()
     runtime = cp.cuda.runtime.runtimeGetVersion()
-    medium = " V" if potential else ""
+    medium = (" V" if potential else "") + (" pair" if coupled else "")
     return f"{name} {'x'.join(map(str, shape))} {axes}D{medium} CUDA {runtime}"
 
 
@@ -172,6 +182,7 @@ def _measure_and_store(
     settled: tuple,
     *,
     potential: bool,
+    coupled: bool,
 ) -> tuple:
     """Measure a shape under the lock, cache what it chose, and settle it.
 
@@ -184,13 +195,14 @@ def _measure_and_store(
         key (str): From ``_cache_key``.
         settled (tuple): What ``_SETTLED`` holds the choice under.
         potential (bool): Whether the run applies a potential.
+        coupled (bool): Whether the lines are a coupled pair's, stepped together.
 
     Returns:
         tuple: ``UNTUNED`` for each pass and the widest tile, served,
             without measuring or settling while another process holds the lock.
     """
     if path is None:
-        best = _measured(shape, axes, backend, potential=potential)
+        best = _measured(shape, axes, backend, potential=potential, coupled=coupled)
     else:
         with tuning_cache.measuring(path.with_name(LOCK_NAME), LABEL) as held:
             if not held:
@@ -199,25 +211,32 @@ def _measure_and_store(
                     "defaults."
                 )
                 return (UNTUNED, UNTUNED if axes == fa.GRID_AXES else None, None, True)
-            best = _measured(shape, axes, backend, potential=potential)
+            best = _measured(shape, axes, backend, potential=potential, coupled=coupled)
             added = {key: _entry(best)}
             tuning_cache.store(path, added, CACHE_VERSION, CACHE_NAME, LABEL)
     _SETTLED[settled] = best
     return best
 
 
-def _measured(shape: tuple, axes: int, backend: Any, *, potential: bool) -> tuple:
+def _measured(
+    shape: tuple, axes: int, backend: Any, *, potential: bool, coupled: bool
+) -> tuple:
     """Measure a shape, saying so before and after."""
     name = "x".join(map(str, shape))
     say(f"Tuning the CUDA fused-axis passes for {name}, once for this device...")
     field = cp.zeros(shape, cp.complex64)
-    V = cp.zeros(shape, cp.float32) if potential else None
-    medium = (V, *TUNE_MEDIUM)
+    # a pair's potentials lack the component axis: the same one for the two
+    grid = (*shape[: -axes - 1], *shape[-axes:]) if coupled else shape
+    V = cp.zeros(grid, cp.float32) if potential else None
+    medium = (V, *(TUNE_PAIR if coupled else TUNE_MEDIUM))
     n = shape[-1]
     # A grid's line pass also transforms the column pass's output.
     part = cp.zeros_like(field) if axes == fa.GRID_AXES else None
     timer = functools.partial(_time_line, medium=medium, part=part)
-    line = _fastest(field, _by_slots(n), timer)
+    built = _by_slots(n)
+    if coupled:
+        built = {e: k for e, k in built.items() if fa.pair_fits(n, e)}
+    line = _fastest(field, built, timer)
     column = tile = None
     if axes == fa.GRID_AXES:
         column = _fastest(field, _by_slots(shape[-2]), _time_column)
@@ -300,10 +319,21 @@ def _line_step(
 
     Of a grid, reading ``part`` (``_fused_axis_step``), where it is not None.
     """
+    V, *rest = medium
+    flat_V = None if V is None else V.reshape(-1)
+    if _is_pair(medium):
+        P = cp.ones(fa.COMPONENTS * kernels.n, cp.complex64)
+        members = field.size // math.prod(field.shape[-2 - (part is not None) :])
+        rows = cp.asarray([rest] * members, cp.float32)
+        pair = fa.PairMedium(flat_V, flat_V, rows)
+        join = fa.PairJoin(TUNE_DZ, None, 0.0)
+        W = None if part is None else P
+        return functools.partial(
+            kernels.pair_pass, field, field, P, pair, join, part=part, W=W
+        )
     P = cp.ones(kernels.n, cp.complex64)
     W = None if part is None else P
-    V, *rest = medium
-    flat = fa.kerr_medium(None if V is None else V.reshape(-1), rest)
+    flat = fa.kerr_medium(flat_V, rest)
     return functools.partial(
         kernels.line_pass,
         field,
@@ -316,6 +346,11 @@ def _line_step(
         inv=True,
         dz=TUNE_DZ,
     )
+
+
+def _is_pair(medium: tuple) -> bool:
+    """Whether a tuned medium, ``(V, *constants)``, is a coupled pair's."""
+    return len(medium) == 1 + fa.PAIR_CONSTANTS
 
 
 def _beats_cufft(
@@ -347,9 +382,14 @@ def _cufft_step(field: Any, P: Any, plan: Any, cuda: Any, medium: tuple) -> None
 
     The forward transform, the increment, the inverse and the sum, the
     nonlinear step (``NLSE._linear``, ``CUDAKernels.square_mod_nl_prop`` or
-    its ``_v`` twin).
+    its ``_v`` twin); a coupled pair's ``split_step_coupled_fused``.
     """
     V, *rest = medium
+    if _is_pair(medium):
+        cuda.split_step_coupled_fused(
+            field, P, V, V, TUNE_DZ, *rest, Splitting.LIE, plan, unnorm_ifft=True
+        )
+        return
     cuda.linear_increment_step(field, P, plan, unnorm_ifft=True)
     if V is None:
         cuda.square_mod_nl_prop(field, TUNE_DZ, *rest)
