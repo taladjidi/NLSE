@@ -274,7 +274,7 @@ class OpenCLKernels:
 
         # Check and cache double precision support
         self._double_supported = _check_double_support(context)
-        # What increment_grid takes its factors in (nlse_factor2, kernels.cl).
+        # What increment_grid takes its factors in (FACTOR2_TYPE, kernels.cl).
         self.factor_dtype = np.dtype(
             np.complex128 if self._double_supported else np.complex64
         )
