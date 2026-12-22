@@ -652,7 +652,7 @@ def test_the_acceptance_matrix_is_t9s(backend):
 def test_an_acceptance_run_writes_every_repetition(monkeypatch, tmp_path):
     """Each configuration gets a slope per repetition, from the steps counted."""
     monkeypatch.setattr(perf_acceptance, "SLOPE_STEP_POINTS", 0)
-    monkeypatch.setattr(perf_acceptance, "SLOPE_SECONDS", 0.0)
+    monkeypatch.setattr(perf_acceptance, "SLOPE_CHUNKS", 0)
     out = tmp_path / "report.json"
     perf_acceptance.main(
         [
@@ -715,14 +715,21 @@ def test_a_slope_is_timed_on_one_solver_after_an_untimed_run(monkeypatch):
     ],
 )
 def test_the_slope_grows_to_half_a_second_and_25_steps(span, extra, growth):
-    """The runs are lengthened until they differ by SLOPE_SECONDS and 25 steps."""
+    """The runs are lengthened until they differ by slope_seconds and 25 steps."""
     rep = {
         "low_s": 1.0,
         "high_s": 1.0 + span,
         "low_steps": 10,
         "high_steps": 10 + extra,
     }
-    assert perf_acceptance.growth_needed(rep) == pytest.approx(growth)
+    seconds = perf_acceptance.slope_seconds("MLX")
+    assert perf_acceptance.growth_needed(rep, seconds) == pytest.approx(growth)
+
+
+@pytest.mark.parametrize("backend,seconds", [("CPU", 2.5), ("CUPY", 0.5)])
+def test_the_slope_lasts_five_calls_of_the_backend(backend, seconds):
+    """The CPU's call is 0.5 s, a GPU's 0.1 s."""
+    assert perf_acceptance.slope_seconds(backend) == pytest.approx(seconds)
 
 
 def test_criterion_1_is_said_retired_and_the_others_judged(tmp_path, capsys):
