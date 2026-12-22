@@ -128,28 +128,27 @@ axis each 176 B.
 
 ## Why
 
-The GPUs can do 39 (RTX 3050: 8.16–8.20 TFLOP/s over 208 GB/s) and 27–28 (M3 Max:
-9.54–9.63 TFLOP/s over 349–356 GB/s) flops a byte they move, more than any of these paths asks, so
-memory bandwidth is the ceiling CUPY, CL and MLX meet first. On
-the RTX 3050 a Lie step is at 51%, 49% and 35% of it on CUPY and 55%, 46% and 34%
-on CL (1024², 2048², 4096²): at that ceiling the 16 B a point of its passes would
-take two to three times less.
-On the M3 Max, MLX is at 85%, 99% and 71%, and CL, which moves half the bytes
-in about the same time, at 48%, 48% and 34%: MLX's share is its path's and no
-floor, and what holds CL has not been found. MLX's
-RK4 reads above 100% at every size: it is charged the 624 B of separate passes,
-more than its kernels can have moved. A 64² step took 25.7 us (MLX) and 37.2 us (CL) on
-the M3 Max on 2026-12-03
-([optimization log](optimization-log.md#what-the-machine-allows)): a floor the
-host pays while the GPU works, not a cost inside the larger steps.
+The GPUs can do 39 (RTX 3050: 8.16–8.20 TFLOP/s over 208 GB/s) and 27–28 (M3
+Max: 9.54–9.63 TFLOP/s over 349–356 GB/s) flops a byte they move, more than any
+of these paths asks, so memory bandwidth is the ceiling CUPY, CL and MLX meet
+first. On the RTX 3050 a Lie step is at 51%, 49% and 35% of it on CUPY and 55%,
+46% and 34% on CL (1024², 2048², 4096²): at that ceiling the 16 B a point of its
+passes would take two to three times less. On the M3 Max, MLX is at 85%, 99% and
+71%, and CL, which moves half the bytes in about the same time, at 48%, 48% and
+34%: MLX's share is its path's and no floor, and what holds CL has not been
+found. MLX's RK4 reads above 100% at every size: it is charged the 624 B of
+separate passes, more than its kernels can have moved. A 64² step took 25.7 us
+(MLX) and 37.2 us (CL) on the M3 Max on 2026-12-03 ([optimization
+log](optimization-log.md#what-the-machine-allows)): a floor the host pays while
+the GPU works, not a cost inside the larger steps.
 
-The CPUs take the mixed-domain step at these sizes, 6.9–8.1 flops a byte, against
-a balance of 6.7–8.0 (M3 Max: 1.33–1.52 TFLOP/s over 191–198 GB/s) and 16–17 (Ryzen 3 4100:
-0.52 TFLOP/s over 31–32 GB/s).
-The M3 Max CPU is far from all three ceilings (largest 32%, memory bandwidth, at
-2048²): the hardware allows that step about three times faster, so none of them
-is what limits it. The Ryzen is at 62%, 51% and 47% of its
-memory bandwidth, the nearest of its three.
+The CPUs take the mixed-domain step at these sizes, 6.9–8.1 flops a byte,
+against a balance of 6.7–8.0 (M3 Max: 1.33–1.52 TFLOP/s over 191–198 GB/s) and
+16–17 (Ryzen 3 4100: 0.52 TFLOP/s over 31–32 GB/s). The M3 Max CPU is far from
+all three ceilings (largest 32%, memory bandwidth, at 2048²): the hardware
+allows that step about three times faster, so none of them is what limits it.
+The Ryzen is at 62%, 51% and 47% of its memory bandwidth, the nearest of its
+three.
 
 ## CUPY callbacks and fused passes
 
