@@ -177,11 +177,48 @@ def reference_rates(solver, field):
         "potential": abs(potential),
         "interaction": float(np.max(g) * saturated),
         "loss": solver._peak_loss_half() + absorbed / total,
+        "peak": peak_reference(solver, weight),
     }
     if coupled(solver_class(solver)):
         rates.update(coupled_reference(solver, weight))
         rates["loss"] = solver._peak_loss_half() + coupled_absorption(solver, weight)
     return rates
+
+
+def peak_reference(solver, weight):
+    """Return the fastest interaction rate at any simulation's peak intensity.
+
+    The coupled solvers' is the largest over the corners of ``[0, I1] x [0, I2]``,
+    I_i the peak of each simulation's component.
+    """
+    axes = solver._last_axes
+    if not coupled(solver_class(solver)):
+        g, Isat = (
+            np.abs(solver._as_host_array(solver._constant(name)))
+            for name in ("_g", "_Isat_conv")
+        )
+        peak = weight.max(axis=axes, keepdims=True)
+        return float(np.max(g * peak / (1 + peak / Isat)))
+    I1, I2 = (
+        weight[solver._component(c)].max(axis=axes, keepdims=True) for c in (0, 1)
+    )
+    g11, g12, g21, g22 = (
+        np.abs(solver._as_host_array(solver._constant(name)))
+        for name in ("_g11", "_g12", "_g21", "_g22")
+    )
+    Isat1, Isat2 = (
+        solver._as_host_array(solver._constant(name))
+        for name in ("_Isat_conv", "_Isat_conv2")
+    )
+    return float(
+        max(
+            np.max(
+                np.maximum(g11 * a + g12 * b, g22 * b + g21 * a)
+                / (1 + a / Isat1 + b / Isat2)
+            )
+            for a, b in ((I1, I2), (I1, 0 * I2), (0 * I1, I2))
+        )
+    )
 
 
 def coupled_absorption(solver, weight):
@@ -472,7 +509,7 @@ def test_rates_before_the_transforms_are_planned_plan_their_own(backend_name):
     planned = solver._energy_rates(field)
     solver.plans = None
     rates = solver._energy_rates(field)
-    assert set(rates) == {"kinetic", "potential", "interaction", "loss"}
+    assert set(rates) == {"kinetic", "potential", "interaction", "loss", "peak"}
     assert worst_disagreement(rates, planned) < RATES_RTOL, (
         f"{backend_name}: {rates} before planning, {planned} after"
     )

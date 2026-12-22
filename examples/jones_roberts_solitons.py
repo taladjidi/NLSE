@@ -52,12 +52,13 @@ so this one simply runs on past the cell to :math:`\tau = 100` and watches.
    The step size for a run like this is a **stability** condition, not an
    accuracy one. Split-step applies the linear part exactly in Fourier space,
    so dispersion cannot limit accuracy on its own -- but on a finite-amplitude
-   background the nonlinear step couples modes, and past about a radian of
-   linear phase per step at the grid's highest wavenumber the resonant modes
-   grow out of round-off. It does not look numerical when it happens: the
-   background fills with density fluctuations of order the density itself and
-   thousands of spurious vortices, which reads as the fluid going turbulent.
-   The solver enforces the bound itself and warns when it reduces the step.
+   background the nonlinear step couples pairs of waves, which grow out of
+   round-off once the linear phase per step at the grid's highest wavenumber
+   plus the nonlinear one's share reaches :math:`\pi`. It does not look
+   numerical when it happens: the background fills with density fluctuations of
+   order the density itself and thousands of spurious vortices, which reads as
+   the fluid going turbulent. The solver enforces the bound itself and warns
+   when it reduces the step.
 """
 
 import matplotlib.pyplot as plt

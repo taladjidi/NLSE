@@ -32,6 +32,9 @@ STEPS = {
     Splitting.YOSHIDA: (16, 32),
     Method.RK4: (8, 16),
 }
+# The driven solver's split step is held to 1 rad of dispersion plus coupling a
+# step, 9.1 rad over T_DD here, so it takes at least 10.
+DDGPE_STEPS = STEPS | {Splitting.LIE: (16, 32), Splitting.STRANG: (16, 32)}
 METHODS = [
     (Splitting.LIE, Method.SPLIT_STEP),
     (Splitting.STRANG, Method.SPLIT_STEP),
@@ -223,7 +226,7 @@ def ddgpe_reference(simu, mode):
 def test_ddgpe_order_against_closed_form(backend, splitting):
     """Halving the step divides the error by 2**order, cavity dispersion on."""
     errors = []
-    for steps in STEPS[splitting]:
+    for steps in DDGPE_STEPS[splitting]:
         simu = ddgpe(backend)
         if (
             splitting == Splitting.YOSHIDA

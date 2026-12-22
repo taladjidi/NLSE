@@ -102,7 +102,7 @@ BEAM = {
 }
 BEAM_WAIST = 2e-3
 # Step every timed run takes (m): under the split-step dispersion limit of
-# BEAM's window up to 4096x4096, 3.11e-6 m there (`_dispersion_max_dz`).
+# BEAM's window up to 4096x4096, at least 3.11e-6 m there (`_dispersion_max_dz`).
 # A grid where the solver lowers it fails its measurement.
 STEP_DZ = 1e-6
 WARMUP_STEPS = 2  # steps run before timing, which build plans and kernels

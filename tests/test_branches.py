@@ -122,7 +122,7 @@ def test_callbacks_fall_back(case, expected, monkeypatch):
 def default_step_with_nothing_bounding_it(monkeypatch):
     """Return the default step with no rate and no distance, and its fallback."""
     simu = make(NLSE, n=SMALL)
-    rates = {"potential": 0.0, "interaction": 0.0}
+    rates = {"potential": 0.0, "interaction": 0.0, "peak": 0.0}
     field = random_field((SMALL, SMALL))
     got = simu._default_delta_z(field, z=0.0, rates=rates)
     return got, simu.k * min(simu.window) ** 2

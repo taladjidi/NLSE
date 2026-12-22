@@ -5,10 +5,13 @@ test below states the bound a run must keep, as a closed form or as a literal
 with its reason, rather than reading the package's constant back.
 """
 
+import functools
+
 import numpy as np
 import pytest
 from helpers import make
 from NLSE import NLSE
+from NLSE.solvers.step_size import StepSize
 
 # A uniform field on this grid: nothing diffracts, so any size will do.
 N = 16
@@ -24,9 +27,9 @@ MAX_INTENSITY_LOST_PER_STEP = 0.025
 CAPPED_FRACTION = 0.9
 # Times the limit the step a test asks for is: far past it, so it is capped.
 PAST_THE_LIMIT = 10
-# rad, the linear phase per step the shortest resolved wave may take: split step
-# goes unstable from 1.6 rad and converges below 1.3 (CHANGELOG.md, 4.1.0).
-MAX_SHORTEST_WAVE_PHASE = 1.0
+# rad, the linear phase per step the shortest resolved wave may take without
+# interaction: growth starts at pi (tests/physics/test_split_step_stability.py).
+MAX_SHORTEST_WAVE_PHASE = 2.5
 # Relative slack on a step compared with its closed form: float32 grids.
 STEP_RTOL = 1e-6
 # A run of 229 steps of 9.4e-6 m, its distance written as a decimal: in floats
@@ -96,8 +99,8 @@ def test_a_step_past_a_limit_is_lowered_to_nine_tenths_of_it():
     assert steps[0] == pytest.approx(CAPPED_FRACTION * limit, rel=STEP_RTOL)
 
 
-def test_the_shortest_wave_turns_by_at_most_a_radian_per_step():
-    """A capped split step puts at most 1 rad of linear phase on the Nyquist wave."""
+def test_the_shortest_wave_turns_by_at_most_2_5_radians_per_step():
+    """A capped split step puts at most 2.5 rad of linear phase on the Nyquist wave."""
     simu = make(NLSE, n=N, alpha=0.0, n2=0.0)
     # Both axes at their Nyquist wavenumber pi / dx: the grid's largest K^2.
     rate = 2 * (np.pi / simu.delta_X) ** 2 / (2 * simu.k)
@@ -121,3 +124,32 @@ def test_a_leftover_is_a_step_unless_it_is_round_off(distance, expected):
     """The round-off of distance / step adds no step; a millionth of a step does."""
     simu = make(NLSE, n=N, alpha=0.0, n2=0.0, L=distance)
     assert len(steps_of(simu, distance, delta_z=STEP)) == expected
+
+
+def counted_has_gain(calls: list, has_gain, simu, V_scaled) -> bool:
+    """Note the call, then answer as ``has_gain`` does."""
+    calls.append(V_scaled)
+    return has_gain(simu, V_scaled)
+
+
+def test_the_potential_is_searched_for_gain_once_per_potential(monkeypatch):
+    """A step loop asks again and again; only another V is searched again."""
+    calls = []
+    counted = functools.partialmethod(
+        functools.partial(counted_has_gain, calls, StepSize._has_gain)
+    )
+    simu = make(NLSE, n=N)
+    absorbing = np.full((N, N), 1e-6j, dtype=np.complex64)
+    simu.V = absorbing
+    field = np.ones((N, N), dtype=np.complex64)
+    simu.out_field(field, 0, delta_z=1e-9, verbose=False)
+    monkeypatch.setattr(StepSize, "_has_gain", counted)
+
+    for _ in range(3):
+        simu._split_step_max_dz(field)
+
+    assert len(calls) <= 1
+    assert not simu._density_is_pumped()
+    simu.V = -absorbing
+    simu._precompute_step_constants(simu.V, np.complex64)
+    assert simu._density_is_pumped()
