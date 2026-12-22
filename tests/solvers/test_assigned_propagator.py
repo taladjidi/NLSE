@@ -2,7 +2,7 @@
 
 import numpy as np
 import pytest
-from helpers import AVAILABLE_BACKENDS, WAIST, as_numpy, make
+from helpers import AVAILABLE_BACKENDS, WAIST, as_numpy, make, stub_tuner
 from NLSE import CNLSE, NLSE, Method, Splitting
 from NLSE.backends import get_backend
 from NLSE.callbacks import adapt_delta_z_to_error
@@ -146,9 +146,12 @@ def test_a_yoshida_run_says_it_does_not_use_it():
 @pytest.mark.parametrize(
     "backend", [b for b in AVAILABLE_BACKENDS if get_backend(b).is_device_backend]
 )
-def test_steps_taken_from_the_factors_build_no_grid(backend):
+def test_steps_taken_from_the_factors_build_no_grid(monkeypatch, backend):
     """A 2D scalar run holds no propagator grid until one is read."""
+    stub_tuner(monkeypatch)
     simu = solver(NLSE, backend, SIZES[-1])
+    if backend == "CL" and simu._backend._fused_axis is None:
+        pytest.skip("this OpenCL device has no fused-axis passes")
     # OpenCL takes a cut step from the grid (kernels.split_step_fused).
     run(simu, field(simu), STEPS if backend == "CL" else STEPS - 0.5)
     assert kept_arrays(simu) and not any(kept_arrays(simu))
