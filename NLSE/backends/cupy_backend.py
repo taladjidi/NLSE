@@ -730,7 +730,7 @@ class CuPyFusedAxis(FusedAxisDevice):
     out_of_memory = (cp.cuda.memory.OutOfMemoryError,)
     label = "CUDA"
     tuning_path = staticmethod(get_cuda_tuning_cache_path)
-    tiles = (4, 2, 1)
+    tiles = (8, 4, 2, 1)
     layouts = ((2, 4),)
 
     def holds(self, array: Any) -> bool:
