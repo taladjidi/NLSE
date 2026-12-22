@@ -401,14 +401,15 @@ def test_the_metal_path_follows_the_grid_setting(monkeypatch):
         assert roofline.metal_path(1024) == path
 
 
-@pytest.mark.parametrize("columns,path", [(4, "one-axis"), (0, "separate")])
-def test_a_metal_rk4_step_is_charged_the_passes_it_takes(monkeypatch, columns, path):
-    """Fused columns take RK4's passes of one axis; without them, the full operator."""
+@pytest.mark.parametrize("operator,path", [("axes", "one-axis"), ("grid", "separate")])
+def test_a_metal_rk4_step_is_charged_the_passes_it_takes(monkeypatch, operator, path):
+    """The tuner's choice for RK4: passes of one axis, or the full operator."""
     pytest.importorskip("mlx.core")
     from NLSE.backends import metal_tuning
 
-    chosen = metal_tuning.Setting(8, columns)
-    monkeypatch.setattr(metal_tuning, "setting", lambda grid: chosen)
+    chosen = metal_tuning.Operator(operator)
+    monkeypatch.setattr(metal_tuning, "tuned_step", lambda grid: None)
+    monkeypatch.setattr(metal_tuning, "rk4_operator", lambda step: chosen)
     simu = types.SimpleNamespace(
         _backend=types.SimpleNamespace(name="MLX"),
         _stepper=types.SimpleNamespace(last="MetalStepper"),

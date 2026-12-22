@@ -2249,19 +2249,25 @@ def test_a_fused_context_keeps_vkffts_step_on_a_grid_propagator():
 
 # (ny, nx, columns): the test grid, then a group of columns exchanged whole and split.
 AXES_GRIDS = [(NY, NX, FUSED_COLUMNS), (64, 128, 64), (128, 64, 64), (32, 256, 256)]
-# id: (potential kind, alpha, grid medium).
+# id: (potential kind, alpha, the medium's terms bound as grids).
 AXES_FORMS = {
-    "local": (PotentialKind.NONE, 0.0, False),
-    "real V, loss": (PotentialKind.REAL, LOSS_ALPHA, False),
-    "complex V": (PotentialKind.COMPLEX, 0.0, False),
-    "grid medium, real V": (PotentialKind.REAL, LOSS_ALPHA, True),
+    "local": (PotentialKind.NONE, 0.0, ()),
+    "real V, loss": (PotentialKind.REAL, LOSS_ALPHA, ()),
+    "complex V": (PotentialKind.COMPLEX, 0.0, ()),
+    "alpha and g grids, real V": (PotentialKind.REAL, LOSS_ALPHA, (MAP_ALPHA, MAP_G)),
+    "Isat grid, real V, loss": (PotentialKind.REAL, LOSS_ALPHA, (MAP_INV_ISAT,)),
 }
+# Seed of the random term per axis, and each axis' share of RK4_D_MAX: their sum
+# stays inside RK4's stability region.
+AXES_SEED = 31
+AXIS_SHARE = 1 / 2
 
 
 def fill_axes(step) -> np.ndarray:
     """Fill step's operator with a random term per axis, and return their sum on the grid."""
-    rng = np.random.default_rng(31)
-    along_y, along_x = (-0.5j * RK4_D_MAX * rng.random(n) for n in step.shape)
+    rng = np.random.default_rng(AXES_SEED)
+    largest = -1j * AXIS_SHARE * RK4_D_MAX
+    along_y, along_x = (largest * rng.random(n) for n in step.shape)
     step.rows()[...] = along_y / along_y.size
     step.columns()[...] = along_x / along_x.size
     return np.add.outer(along_y, along_x)
@@ -2271,7 +2277,7 @@ def fill_axes(step) -> np.ndarray:
 @pytest.mark.parametrize(("ny", "nx", "columns"), AXES_GRIDS)
 def test_an_rk4_run_on_a_term_per_axis_matches_numpy(ny, nx, columns, form):
     """Each member's steps: its own g, inv_isat and potential, or its medium's grids."""
-    kind, alpha, grid_medium = AXES_FORMS[form]
+    kind, alpha, grids = AXES_FORMS[form]
     fields = random_fields((BATCH, ny, nx))
     rng = np.random.default_rng(32)
     v = rng.random((BATCH, ny, nx)).astype(np.float32)
@@ -2283,16 +2289,22 @@ def test_an_rk4_run_on_a_term_per_axis_matches_numpy(ny, nx, columns, form):
     gs = NL_G * np.arange(1, BATCH + 1) / BATCH
     inv_isat = NL_INV_ISAT * np.arange(1, BATCH + 1)
     alphas = np.full((BATCH, 1, 1), alpha)
-    if grid_medium:  # one alpha grid for every member, a g grid each
+    # stand-ins of 1 the grids override: a member's value read would show
+    rows = {MAP_ALPHA: np.full(BATCH, alpha), MAP_G: gs, MAP_INV_ISAT: inv_isat}
+    rows |= dict.fromkeys(grids, np.ones(BATCH))
+    if MAP_ALPHA in grids:  # one for every member
         alphas = alpha * rng.random((1, ny, nx), dtype=np.float32)
+        maps.append((MAP_ALPHA, mx.array(alphas[0])))
+    if MAP_G in grids:  # one each
         gs = NL_G * rng.random((BATCH, ny, nx), dtype=np.float32)
-        maps += [(MAP_ALPHA, mx.array(alphas[0])), (MAP_G, mx.array(gs))]
+        maps.append((MAP_G, mx.array(gs)))
+    if MAP_INV_ISAT in grids:
+        inv_isat = NL_INV_ISAT * rng.random((BATCH, ny, nx), dtype=np.float32)
+        maps.append((MAP_INV_ISAT, mx.array(inv_isat)))
     step = MetalStep((ny, nx), fused_columns=columns, batch=BATCH)
     try:
         d = fill_axes(step)
-        # stand-ins of 1 the grids override: a member's alpha or g read would show
-        rows = [np.ones(BATCH)] * 2 if grid_medium else [np.full(BATCH, alpha), gs]
-        step.members()[...] = np.stack([*rows, inv_isat], 1)
+        step.members()[...] = np.stack(list(rows.values()), 1)
         params = rk4_params(
             RK4_STEPS, RK4_DZ, potential=kind, propagator=PROPAGATOR_AXES
         )
@@ -2347,16 +2359,19 @@ def test_a_profiled_rk4_run_on_a_term_per_axis_takes_four_passes_a_step():
 
 
 @pytest.mark.parametrize(
-    ("change", "match"),
+    ("change", "factor", "match"),
     [
-        ({"method": metal_step.METHOD_SPLIT}, "RK4's alone"),
-        ({"coupled": 1}, "a local run of members alone"),
-        ({"nonlocal_response": 1}, "a local run of members alone"),
-        ({}, "never requested"),
+        ({"method": metal_step.METHOD_SPLIT}, "rows", "RK4's alone"),
+        ({"coupled": 1}, "rows", "a local run of members alone"),
+        ({"nonlocal_response": 1}, "rows", "a local run of members alone"),
+        ({}, "rows", "never requested"),
+        ({}, "columns", "never requested"),
     ],
-    ids=["split", "coupled", "non-local", "no factors"],
+    ids=["split", "coupled", "non-local", "no columns", "no rows"],
 )
-def test_a_refused_run_on_a_term_per_axis_raises_and_runs_nothing(change, match):
+def test_a_refused_run_on_a_term_per_axis_raises_and_runs_nothing(
+    change, factor, match
+):
     """Each clause a fused context checks of the AXES propagator: the field untouched."""
     fields = random_fields((PAIR, NY, NX))
     bound = mlx_field(fields, fields.shape)
@@ -2364,7 +2379,7 @@ def test_a_refused_run_on_a_term_per_axis_raises_and_runs_nothing(change, match)
     try:
         step.response()[...] = 1  # requested, as the coupling: the propagator refuses
         step.coupling()[...] = 0
-        step.rows()[...] = 0  # and no columns
+        getattr(step, factor)()[...] = 0  # and not the other axis'
         params = rk4_params(RK4_STEPS, RK4_DZ, propagator=PROPAGATOR_AXES)
         for name, value in change.items():
             setattr(params, name, value)

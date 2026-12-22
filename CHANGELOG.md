@@ -3,9 +3,9 @@
 ## Unreleased
 
 Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11
-(10 in 6.0.1), `cuda_tuning.json` version 8 (3), `metal_tuning.json` version 6
+(10 in 6.0.1), `cuda_tuning.json` version 8 (3), `metal_tuning.json` version 7
 (5), `cl_tuning.json` version 8, new; `libnlse_cpu` ABI 26 (19) and
-`libnlse_metal` ABI 24 (20). Each grid is measured once more, at its first run.
+`libnlse_metal` ABI 25 (20). Each grid is measured once more, at its first run.
 
 ### Added
 
@@ -50,6 +50,11 @@ Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11
   fused passes on
   Metal](docs/optimization-log.md#a-split-step-in-two-fused-passes-on-metal-2026-12-22)).
   Its tuner times each setting over 8 passes, not 2.
+- **A local RK4 run on MLX steps a plane of powers of two in passes of one
+  axis** where that is 5% faster than the full operator, timed at the first such
+  run of a grid and kept: TODO-timing ms a step at 2048², `complex64`, and
+  TODO-timing for four fields at 1024² (M3 Max). A lone 1024² plane:
+  TODO-timing.
 - **`NLSE_radial` on MLX steps in libnlse_metal** where that is faster (2048
   nodes, one row: 0.120 to 0.070 ms a Lie step, M3 Max).
 - **CUPY and OpenCL choose their steps with one tuner**: CUPY now races the

@@ -236,8 +236,9 @@ class MLXBackend(Backend):
         potential shared or broadcast over the batch (n2, alpha, Isat and a
         pair's coupled terms also per grid point), a propagator in factors
         (2D) or of the grid's shape, split steps or RK4's (on the dispersion
-        operator, or its term per axis where the grid's context has fused
-        columns, the field as wide as the batch, local or not), a coupled
+        operator, or its term per axis where the tuner found that faster,
+        ``metal_tuning.rk4_operator``, the field as wide as the batch, local or
+        not), a coupled
         pair's too (on the two components' propagators, each potential shared
         or one per pair): anything else returns None and steps on MLX.
         So does a native failure, after a warning, once a process. A driven
@@ -283,9 +284,11 @@ class MLXBackend(Backend):
             ):
                 return None
             step = metal_tuning.tuned_step(context, rows, hankel=hankel)
-            axes = native[0].propagator == metal_step.PROPAGATOR_AXES
-            if axes and step.fused_columns == 0:
-                native = _native_params(segment, fused=False)
+            if (
+                native[0].propagator == metal_step.PROPAGATOR_AXES
+                and metal_tuning.rk4_operator(step) is not metal_tuning.Operator.AXES
+            ):
+                native = _native_params(segment, per_axis=False)
                 if native is None:
                     return None
             stepper = MetalStepper(step, extension, segment, native)
@@ -330,7 +333,7 @@ class MetalStepper:
         step (metal_step.MetalStep): The grid's context.
         extension (ModuleType): ``_nlse_mlx``, from ``_native.load_mlx_extension``.
         segment (Segment): The segment opened.
-        native (tuple): ``_native_params(segment)``, of ``step``'s columns.
+        native (tuple): ``_native_params(segment)``, of the operator chosen for ``step``.
 
     Raises:
         RuntimeError: If the library refuses the fill.
@@ -420,8 +423,9 @@ class MetalStepper:
 
         key = (segment.delta_z, segment.merged)
         if key not in self._runs:
-            fused = self._step.fused_columns > 0
-            native = _native_params(segment, fused=fused)
+            # the operator chosen at open, a tuner's choice, holds for every step size
+            per_axis = self._kinds.propagator == metal_step.PROPAGATOR_AXES
+            native = _native_params(segment, per_axis=per_axis)
             if native is None:
                 self._params = None
                 return
@@ -576,15 +580,15 @@ def _bindings(linear: tuple, params: Any, coupled: bool, shape: tuple) -> list:
     return [(kind, j, array.astype(mx.complex64)) for kind, j, array in bindings]
 
 
-def _native_params(segment: Segment, *, fused: bool = True) -> tuple | None:
+def _native_params(segment: Segment, *, per_axis: bool = True) -> tuple | None:
     """Return the native program of a segment it can run, and its sub-steps.
 
     Args:
         segment (Segment): What the solver offers.
-        fused (bool, optional):
-            Whether the grid's context has fused columns, which
-            ``PROPAGATOR_AXES`` takes. Default is True: a caller without its
-            context yet asks again where it turns out to have none.
+        per_axis (bool, optional):
+            Whether a local RK4 run of a plane takes ``PROPAGATOR_AXES`` where its
+            operator is a term per axis. Default is True: a caller without its
+            context yet asks again where the tuner chooses the full operator.
 
     Returns:
         tuple or None:
@@ -643,7 +647,7 @@ def _native_params(segment: Segment, *, fused: bool = True) -> tuple | None:
         return None
     linear = segment.linear()
     nonlocal_response = int(reads)
-    if fused and rk4 and not (pair or reads) and _has_increments(linear[0]):
+    if per_axis and rk4 and not (pair or reads) and _has_increments(linear[0]):
         propagator = metal_step.PROPAGATOR_AXES
     else:
         propagator = _propagator_kind(linear, pair, grid)

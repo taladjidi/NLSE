@@ -330,6 +330,7 @@ def runs(monkeypatch):
         metal_tuning, "setting", lambda grid, batch: metal_tuning.UNTUNED
     )
     monkeypatch.setattr(metal_tuning, "hankel_product", native_product)
+    monkeypatch.setattr(metal_tuning, "rk4_operator", per_axis)
     monkeypatch.setattr(progress.Pacer, "next", whole_segment)
     metal_tuning.forget_contexts()
     calls = []
@@ -343,6 +344,18 @@ def runs(monkeypatch):
 def native_product(nodes, rows, *, non_local):
     """``metal_tuning.hankel_product`` pinned to libnlse_metal's."""
     return metal_tuning.Product.NATIVE
+
+
+def per_axis(step):
+    """``metal_tuning.rk4_operator`` pinned to a term per axis where step runs it."""
+    fused = step.fused_columns > 0
+    return metal_tuning.Operator.AXES if fused else metal_tuning.Operator.GRID
+
+
+def full_operator(asked, step):
+    """``metal_tuning.rk4_operator`` pinned to the full one, step appended to asked."""
+    asked.append(step)
+    return metal_tuning.Operator.GRID
 
 
 def one_step(self, left):
@@ -552,6 +565,55 @@ def test_an_rk4_operator_with_a_cross_term_stays_on_the_grid(runs, monkeypatch):
     native, mlx = errors(monkeypatch, Splitting.LIE, method=Method.RK4)
     assert [params.propagator for params, _ in runs] == [metal_step.PROPAGATOR_GRID]
     assert native <= error_bound(mlx)
+
+
+@pytest.mark.parametrize("operator", ["AXES", "GRID"])
+def test_rk4_keeps_the_tuned_operator_at_a_new_step(runs, monkeypatch, operator):
+    """Fused columns alone do not choose: the tuner does, once, for every step size."""
+    tuned = metal_tuning.Setting(*TUNED)
+    monkeypatch.setattr(metal_tuning, "setting", lambda grid, batch: tuned)
+    asked = []
+    if operator == "GRID":
+        pinned = functools.partial(full_operator, asked)
+        monkeypatch.setattr(metal_tuning, "rk4_operator", pinned)
+    simu = make(NLSE, "MLX", n=N, **LOSSLESS)
+    simu.out_field(
+        beam(simu),
+        Z,
+        delta_z=Z / STEPS,
+        callback=halved_once,
+        verbose=False,
+        method=Method.RK4,
+    )
+    assert len({params.rk4_dz for params, _ in runs}) == 2
+    expected = getattr(metal_step, f"PROPAGATOR_{operator}")
+    assert {params.propagator for params, _ in runs} == {expected}
+    assert len(asked) == (operator == "GRID")
+
+
+@pytest.mark.parametrize(
+    ("method", "nl_length", "races"),
+    [
+        (Method.SPLIT_STEP, 0.0, 0),
+        (Method.RK4, NL_LENGTH, 0),
+        (Method.RK4, 0.0, 1),
+    ],
+    ids=["split", "non-local RK4", "local RK4"],
+)
+def test_a_local_rk4_run_alone_asks_for_the_operator(
+    runs, monkeypatch, method, nl_length, races
+):
+    """No other run on fused columns starts the race, or pays for it."""
+    tuned = metal_tuning.Setting(*TUNED)
+    monkeypatch.setattr(metal_tuning, "setting", lambda grid, batch: tuned)
+    asked = []
+    pinned = functools.partial(full_operator, asked)
+    monkeypatch.setattr(metal_tuning, "rk4_operator", pinned)
+    propagate(
+        "MLX", Splitting.LIE, well, np.complex64, method=method, nl_length=nl_length
+    )
+    assert len(runs) == 1
+    assert len(asked) == races
 
 
 @pytest.mark.parametrize("method", list(METHODS))
@@ -1339,9 +1401,9 @@ def test_a_new_step_retargets_the_stepper(runs, monkeypatch):
     assert relative_error(native, mlx) < REFILL_TOL
 
 
-def declined_past(native_params, delta_z, segment, **fused):
+def declined_past(native_params, delta_z, segment, **options):
     """``_native_params``, declining a segment of any step but delta_z."""
-    return native_params(segment, **fused) if segment.delta_z == delta_z else None
+    return native_params(segment, **options) if segment.delta_z == delta_z else None
 
 
 def test_a_declined_new_step_steps_the_rest_on_mlx(runs, monkeypatch):

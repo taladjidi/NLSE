@@ -171,8 +171,9 @@ NLSE_METAL_API const char* nlse_metal_last_error(const nlse_metal_step* step);
 
 // Shared buffers, valid until destroy, or nullptr with last_error set:
 // sub-step j's propagator factors, ny complex64 carrying 1/(ny * nx * nz), and nx * nz
-// each of columns and offsets, which carries the 1/N as the rows do; each buffer holds two of
-// its factor, a coupled run's second component's the second;
+// each of columns and offsets, which carries the 1/N as the rows do (the AXES propagator's
+// carry 1 / ny in the rows and 1 / nx in the columns, and it reads no offsets); each buffer
+// holds two of its factor, a coupled run's second component's the second;
 NLSE_METAL_API void* nlse_metal_rows(nlse_metal_step* step, int j);
 NLSE_METAL_API void* nlse_metal_columns(nlse_metal_step* step, int j);
 NLSE_METAL_API void* nlse_metal_offsets(nlse_metal_step* step, int j);
@@ -211,7 +212,8 @@ NLSE_METAL_API long long nlse_metal_context_bytes(const nlse_metal_step* step);
 #define NLSE_METAL_PASS_REST 6         // the rest: a kernel fill, RK4's load, the last encoder
 #define NLSE_METAL_PASS_COLUMNS 7      // a fused step's columns: transform, multiply, inverse, add;
                                       // or an AXES RK4 stage's end and the next one's opening on them
-#define NLSE_METAL_PASS_LINES 8        // its lines, the same, with the pending lengths it takes
+#define NLSE_METAL_PASS_LINES 8        // its lines, the same, with the pending lengths it takes;
+                                      // or an AXES RK4 stage's end and the next one's opening on them
 // Runs params as nlse_metal_encode does on values (values_bytes, at least the context's field),
 // copied to a buffer and a queue of its own, each pass in its own command buffer, waited on:
 // seconds[k] is pass k's GPUEndTime - GPUStartTime, kinds[k] its NLSE_METAL_PASS_*. Profiling

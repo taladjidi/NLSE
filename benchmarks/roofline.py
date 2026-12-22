@@ -767,7 +767,7 @@ def step_path(simu, method):
     Returns:
         str: "mixed" where the CPU ran in the mixed domain, either method,
             "one-axis" where CUPY or CL stepped in passes of one axis each, either
-            method, or RK4 in those of the Metal step's fused columns, "in place"
+            method, or RK4 in the Metal step's (`metal_rk4_path`), "in place"
             where the Metal step took two passes (`metal_path`),
             "blocked" where it takes its three-pass split step, "fused" where
             the fused-axis passes of CUPY or CL stepped the last run, "callbacks"
@@ -789,10 +789,8 @@ def step_path(simu, method):
             path = "mixed"
         case _, "OneAxisStepper" | "Rk4Stepper":
             path = "one-axis"
-        case _, "MetalStepper" if (
-            method is Method.RK4 and metal_path(simu.NY) == "in place"
-        ):
-            path = "one-axis"
+        case _, "MetalStepper" if method is Method.RK4:
+            path = metal_rk4_path(simu.NY)
         case _ if method is not Method.SPLIT_STEP:
             pass  # the callbacks in CUPY's slopes are not counted
         case "CPU", _ if simu.plans[0].blocked_step() is not None:
@@ -852,6 +850,17 @@ def metal_path(ny):
     # shortcut: misses a y axis VkFFT splits into uploads under the grid's tuned
     # setting (none on an M3 Max up to 4096); ask the library once it reports it.
     return "convolution" if ny & (ny - 1) == 0 else "native"
+
+
+def metal_rk4_path(ny):
+    """Name the Metal RK4 step of a lone ny x ny plane: "one-axis" or "separate".
+
+    From the tuner's choice, settled by the run just timed.
+    """
+    from NLSE.backends import metal_tuning
+
+    operator = metal_tuning.rk4_operator(metal_tuning.tuned_step((ny, ny)))
+    return "one-axis" if operator is metal_tuning.Operator.AXES else "separate"
 
 
 def ceiling_shares(cost, points, ceiling, fixed, measured):
