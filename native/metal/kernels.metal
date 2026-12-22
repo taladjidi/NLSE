@@ -7,8 +7,11 @@
 using namespace metal;
 // nlse_turn, nlse_change and nlse_rotate: CMakeLists.txt inlines mlx_source/rotation.metal here.
 #include "rotation.metal"
+// loss_series.h, the loss of a step, inlined the same way; DEVICE is empty in Metal.
+#define DEVICE
+#include "loss_series.h"
 
-// Largest |u| = |2*alpha*dz| the loss iteration is used at; past it the step
+// Largest |u| = |2*alpha*dz| the loss series is used at; past it the step
 // is frozen. A propagation stays under a quarter of it (LOSS_PER_STEP_LIMIT in
 // solvers/step_size.py).
 #define NLSE_LOSS_SOLVED_LIMIT 0.1
@@ -114,17 +117,6 @@ inline packed_float3 medium_row(packed_float3 m, device const float* alpha, devi
                          medium_term(inv_isat, mp, first + 2u, r, x, m.z));
 }
 
-// The saturation P the interaction sees over a lossy step, u = 2*alpha*dz:
-// kernels.cl's nlse_loss_factor, same bracket order.
-inline float nlse_loss_factor(float sat, float u) {
-    float P = sat;
-    for (int pass = 0; pass < 3; ++pass) {
-        float Pu = P * u;
-        P = sat * (1.0f - Pu * P * (0.5f + Pu / 3.0f + Pu * Pu * 0.25f));
-    }
-    return P;
-}
-
 // a + pending, turned as A <- A exp(i dz (g I P + Re V)), I = |A|^2 or its smoothing, times the
 // loss's and Im V's decay: pending, a change A has yet to take (0 for none), the turn's and the
 // solved loss's are summed before the one add near |A|.
@@ -138,10 +130,10 @@ inline float2 apply(float2 a, float2 pending, float intensity, float dz, float v
     if (alpha != 0.0f) {  // a lossless member, or point, skips the loss model
         float u = 2.0f * alpha * dz;
         const bool solved = u <= (float)NLSE_LOSS_SOLVED_LIMIT && u >= -(float)NLSE_LOSS_SOLVED_LIMIT;
-        P = solved ? nlse_loss_factor(sat, u) : sat;
+        P = solved ? nlse_loss_saturation(sat, u) : sat;
         // sqrt(1 - x) rounds with a bias near 1: the solved step adds d = sqrt(1 - x) - 1 times the rotated
         // field instead, d small and the one rounding near |A| the final add.
-        d = solved ? -(P * u) / (1.0f + sqrt(max(1.0f - P * u, 0.0f))) : 0.0f;
+        d = solved ? nlse_loss_root(P * u) : 0.0f;
         decay = solved ? 1.0f : exp(-alpha * sat * dz);
     }
     float phase = dz * (g * intensity * P + v_re);
@@ -460,12 +452,12 @@ kernel void coupled_step(device float2* field [[buffer(0)]],
             const bool solved = any(u != 0.0f) && all(u <= (float)NLSE_LOSS_SOLVED_LIMIT)
                 && all(u >= -(float)NLSE_LOSS_SOLVED_LIMIT);
             if (solved) {
-                const float3 loss = nlse_pair_loss(sat, i_1 * q1.z, i_2 * q2.z, u.x, u.y);
-                sat = loss.x;
-                i_1 *= loss.y;
-                i_2 *= loss.z;
-                a1 = nlse_lose(a1, sat * u.x * loss.y);
-                a2 = nlse_lose(a2, sat * u.y * loss.z);
+                sat = nlse_pair_saturation(sat, i_1 * q1.z, i_2 * q2.z, u.x, u.y);
+                const float2 v = sat * u;
+                i_1 *= nlse_mean_decay(v.x);
+                i_2 *= nlse_mean_decay(v.y);
+                a1 = fma(a1, float2(nlse_half_decay(v.x)), a1);
+                a2 = fma(a2, float2(nlse_half_decay(v.y)), a2);
                 alpha = float2(0.0f);
             }
             a1 = cexp_mul(a1, dz * float2(-alpha.x * sat - v1.y, (q1.y * i_1 + g12 * i_2) * sat + v1.x));

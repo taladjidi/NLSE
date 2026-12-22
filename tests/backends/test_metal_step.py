@@ -134,8 +134,6 @@ LARGE_PHASE_TOL = NL_TOL
 # kernels.metal's NLSE_LOSS_SOLVED_LIMIT of 0.1, then past it (frozen).
 LOSS_ALPHA = 0.05
 SOLVED_U, FROZEN_U = 0.03, 0.2
-# kernels.cl's nlse_loss_factor passes.
-LOSS_PASSES = 3
 # Im V of the absorbing potential, per unit length: 3e-2 of amplitude a step.
 ABSORPTION = 0.1
 ABSORBING = 1 + 1j * ABSORPTION  # a complex potential per unit of real one
@@ -176,13 +174,12 @@ def random_field(seed: int = 0) -> np.ndarray:
     return (parts[0] + 1j * parts[1]).astype(np.complex64)
 
 
-def loss_factor(sat: np.ndarray, u: float) -> np.ndarray:
-    """Return kernels.cl's nlse_loss_factor, in float64."""
-    P = sat
-    for _ in range(LOSS_PASSES):
-        Pu = P * u
-        P = sat * (1 - Pu * P * (0.5 + Pu / 3 + Pu * Pu / 4))
-    return P
+def loss_saturation(sat: np.ndarray, u: float) -> np.ndarray:
+    """Return loss_series.h's nlse_loss_saturation, in float64."""
+    w = sat * u
+    cubic = sat * (5 / 6 - 5 / 8 * sat) - 1 / 4
+    square = sat / 2 - 1 / 3
+    return sat + sat**2 * w * (w * (w * cubic + square) - 1 / 2)
 
 
 def nonlinear_reference(
@@ -207,7 +204,7 @@ def nonlinear_reference(
     if np.all(alpha == 0):
         P, decay = sat, 1.0
     elif np.all(np.abs(u) <= 0.1):
-        P = loss_factor(sat, u)
+        P = loss_saturation(sat, u)
         decay = np.sqrt(1 - P * u)
     else:
         P, decay = sat, np.exp(-alpha * sat * dz)
