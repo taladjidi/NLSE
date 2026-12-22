@@ -75,6 +75,11 @@ Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11
   2.6 times faster on an RTX 3050 and its Ryzen 3 4100, and `CNLSE` 7.8 to 33
   ([An adapted step reads the field once, on the
   device](docs/optimization-log.md#an-adapted-step-reads-the-field-once-on-the-device-2026-12-22)).
+- **`adapt_delta_z_to_error`'s trials and `NonlocalChi`'s carry to a slab's middle
+  take the backend's own step**: one error measurement on MLX, `complex64`, 38.7 to
+  28.7 ms at 2048² and 4.05 to 3.70 at 1024², but 1.25 to 1.80 at 256² (M3 Max);
+  OpenCL and the CPU within 7 % ([A trial steps as a run
+  does](docs/optimization-log.md#a-trial-steps-as-a-run-does-2026-12-22)).
 - **A split step on a fine grid may be up to 2.5 times longer** (shorter past
   0.93 rad of peak nonlinear phase a step). The stability limit comes from its
   closed form: 2.5 rad a step for the linear phase at the grid's shortest wave

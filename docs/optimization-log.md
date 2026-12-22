@@ -1699,6 +1699,33 @@ OpenCL, CPU) and 12, 12 and 6.6 for `CNLSE`. A step of `NLSE` on CUPY takes long
 than before: part of it is the grid's increment factors, about 0.09 ms, built for
 every step size and read by no pass of one axis.
 
+### A trial steps as a run does (2026-12-22)
+
+`adapt_delta_z_to_error` marches a copy of the field twice, one step and two halves,
+and `NonlocalChi` carries one to a slab's middle. Both went through a Python loop that
+made the same kernel calls whatever the backend's tuner had picked for the run. They now
+hand their steps to the backend as a segment, as `out_field` does, so a trial takes the
+fused passes, the native Metal step or the CPU's blocked one.
+
+**Numbers.** One error measurement (three steps and the comparison), `complex64`, M3 Max,
+ms, median of three interleaved rounds:
+
+| grid | MLX | OpenCL | CPU |
+|---|---|---|---|
+| 64² | 1.07 → 1.64 | 1.32 → 1.34 | 0.22 → 0.23 |
+| 256² | 1.25 → 1.80 | 1.50 → 1.61 | 0.57 → 0.53 |
+| 1024² | 4.05 → 3.70 | 3.36 → 3.37 | 4.78 → 4.79 |
+| 2048² | 38.7 → 28.7 | not timed | 49.3 → 46.7 |
+
+On MLX a measurement is now three native segments instead of one lazy evaluation, 0.55 ms
+more whatever the grid. It is kept on small grids too: one path, and the grids of use are
+1024² and up.
+
+Vapour runs, each stage waited for, median of three rounds: on MLX the carries of a
+one-beam run take 82 → 20 ms at 1024² and 11.8 → 8.2 at 512², those of a radial run of
+101 slabs 127 → 83. A whole run hardly moves, the solve being most of it: 0.82 → 0.83 s
+for the 512² one, 0.295 → 0.288 s for the radial one, 0.364 → 0.370 s for that on the CPU.
+
 ### The split step's limit in closed form (2026-12-22)
 
 **Problem.** The limit of 1 rad of linear phase at the grid's corner set the step
