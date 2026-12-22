@@ -9,7 +9,8 @@ from NLSE.kernels import fused_axis as fa
 N = fa.LENGTHS[0]  # points of a line
 LINES = 8  # lines of the grid
 SLOTS = 8  # points a thread holds
-NODES = 4  # of the chi table, unused by the launches here
+HALF = N // 2 + 1  # columns of a real field's transform
+SUBSTEP_SIZES = np.zeros(6, np.float32)  # a line run's, not read here
 
 
 class RecordingPasses(fa.FusedAxisPasses):
@@ -52,7 +53,7 @@ def line_pass(passes: fa.FusedAxisPasses, V: Any) -> None:
 def line_steps(passes: fa.FusedAxisPasses, V: Any) -> None:
     """Launch line_steps on a pair."""
     A = field(fa.COMPONENTS, N)
-    run = fa.LineRun(field(fa.COMPONENTS * N), 1, np.zeros(6, np.float32))
+    run = fa.LineRun(field(fa.COMPONENTS * N), 1, SUBSTEP_SIZES)
     passes.line_steps(A, A, run, pair(V), 1)
 
 
@@ -65,7 +66,7 @@ def axis_pass(passes: fa.FusedAxisPasses, V: Any) -> None:
 def nonlocal_pass(passes: fa.FusedAxisPasses, V: Any) -> None:
     """Launch nonlocal_pass."""
     A = field(LINES, N)
-    smoothing = fa.Smoothing(field(LINES * N), N // 2 + 1, None, None)
+    smoothing = fa.Smoothing(field(LINES * N), HALF, None, None)
     passes.nonlocal_pass(A, A, kerr(V), smoothing, column=False, dz=1.0)
 
 
