@@ -3,6 +3,7 @@
 """NLSE Main module."""
 
 import contextlib
+import functools
 import inspect
 import math
 import warnings
@@ -458,9 +459,9 @@ class NLSE(StepSize):
     # Largest intensity in W/m^2 the last run's chi(I) steps read; a warning
     # says when it passed the table's last node, where chi is held.
     chi_max_intensity: float | None = None
-    # Key, dispersion eigenvalues and their largest magnitude, for the last
-    # configuration only: one float64 grid, 33.5 MB at 2048x2048.
-    _eigenvalues: tuple[tuple, np.ndarray, float] | None = None
+    # Key and dispersion eigenvalues, for the last configuration only: one
+    # float64 grid, 33.5 MB at 2048x2048.
+    _eigenvalues: tuple[tuple, np.ndarray] | None = None
     # Declared for type checkers: a list of the backend's plan objects
     # (assigned None in __init__). The propagator is a property, further down.
     plans: Any = None
@@ -2106,25 +2107,61 @@ class NLSE(StepSize):
             self._dispersion_cache, key, build, *args, size=DISPERSION_CACHE_SIZE
         )
 
-    # The linear operator, and the propagator built from it. Subclasses
-    # override the compute/key pairs alone; the caching around them is shared.
+    # The linear operator, and the propagator built from it. Subclasses override
+    # _diffraction_rates or _axis_rates, and the keys; the caching is shared.
+    def _diffraction_rates(self) -> tuple[float, ...]:
+        """Return the factor of ``K^2`` in the linear phase rate.
+
+        Returns:
+            tuple[float, ...]: ``1 / (2 k)``, one per component.
+        """
+        return (0.5 / self.k,)
+
+    def _axis_rates(self) -> tuple[tuple[np.ndarray, ...], ...]:
+        """Return the linear phase rate as one term per axis of the grid.
+
+        The operator is ``-1j`` times the outer sum of a component's terms. Each
+        grid is read along its own axis. Subclasses with another dispersion
+        override this or ``_diffraction_rates``.
+
+        Returns:
+            tuple[tuple[np.ndarray, ...], ...]: Per component, one 1D float64
+                array per axis of the grid, in rad/m (GPE: rad/s).
+        """
+        # A line has no y axis to read.
+        if len(self._last_axes) == 1:
+            axes = (self.Kx,)
+        else:
+            axes = (
+                self.Kyy.reshape(self.NY, -1)[:, 0],
+                self.Kxx[0].reshape(self.NX, -1)[:, 0],
+            )
+        return tuple(
+            tuple(rate * K**2 for K in axes) for rate in self._diffraction_rates()
+        )
+
     def _dispersion_operator(self) -> np.ndarray:
         """Return the dispersion eigenvalues on the Fourier grid.
 
         The linear part of the right-hand side, as an array rather than one
         number, so the limiters can weight it by where the field actually has
-        spectral weight. Subclasses override this alone.
+        spectral weight.
 
         Returns:
-            np.ndarray: ``K^2 / (2 k)`` over the Fourier grid.
+            np.ndarray: The magnitude of ``_axis_rates`` summed over the Fourier
+                grid, the faster component's where there are two.
         """
-        return 0.5 * (self.Kxx**2 + self.Kyy**2) / self.k
+        grids = [
+            functools.reduce(np.add.outer, [np.abs(rate) for rate in axes])
+            for axes in self._axis_rates()
+        ]
+        return functools.reduce(np.maximum, grids)
 
     def _dispersion_eigenvalues(self) -> np.ndarray:
         """Return ``_dispersion_operator()``, built once per configuration.
 
-        The step limiters read it on every ``out_field`` call, and building it
-        takes 4.8 ms at 2048x2048, twice per call. A new
+        The energy rates read it (the step limiters do where a solver overrides
+        ``_dispersion_operator``), and building it takes 4.8 ms at 2048x2048. A new
         ``_propagator_rk4_cache_key()`` replaces the grid kept.
 
         Returns:
@@ -2132,18 +2169,37 @@ class NLSE(StepSize):
         """
         key = self._propagator_rk4_cache_key()
         if self._eigenvalues is None or self._eigenvalues[0] != key:
-            grid = self._dispersion_operator()
-            self._eigenvalues = (key, grid, float(np.max(np.abs(grid))))
+            self._eigenvalues = (key, self._dispersion_operator())
         return self._eigenvalues[1]
 
     def _max_dispersion_rate(self) -> float:
-        """Return the largest dispersion eigenvalue in magnitude, cached alike.
+        """Return the largest dispersion eigenvalue in magnitude, cached.
 
         Returns:
             float: ``max |_dispersion_operator()|``.
         """
-        self._dispersion_eigenvalues()
-        return self._eigenvalues[2]
+        key = (*self._propagator_rk4_cache_key(), "largest")
+        return self._dispersion_cached(key, self._largest_rate)
+
+    def _largest_rate(self) -> float:
+        """Return what ``_max_dispersion_rate`` does, computed afresh.
+
+        From the axis rates, or from the grid where ``_dispersion_operator`` is
+        overridden.
+        """
+        if self._is_own("_dispersion_operator"):
+            return float(
+                max(
+                    sum(np.abs(rate).max() for rate in axes)
+                    for axes in self._axis_rates()
+                )
+            )
+        else:
+            return float(np.abs(self._dispersion_eigenvalues()).max())
+
+    def _is_own(self, hook: str) -> bool:
+        """Whether a hook is NLSE's own, not a subclass's or one set on the solver."""
+        return getattr(getattr(self, hook), "__func__", None) is getattr(NLSE, hook)
 
     def _operator_key(self) -> tuple:
         """Return what the dispersion operator depends on: the grid and k.
@@ -2174,7 +2230,24 @@ class NLSE(StepSize):
         is: computing it narrow and widening it afterwards would carry
         single-precision values in a double-precision array.
         """
-        return -1j * 0.5 * (self.Kxx**2 + self.Kyy**2) / self.k
+        grids = [
+            -1j * functools.reduce(np.add.outer, axes) for axes in self._axis_rates()
+        ]
+        return np.asarray(grids[0]) if len(grids) == 1 else np.array(grids)
+
+    def _operator_on_grid(self) -> np.ndarray:
+        """Return ``_compute_propagator_rk4()`` with the grid's extent on every axis.
+
+        An override may return a row or a column, which the kernels, given one
+        value per point of the field, cannot broadcast.
+
+        Returns:
+            np.ndarray: The operator, read-only: the axes before the grid's, then
+                ``_grid_shape``.
+        """
+        operator = np.asarray(self._compute_propagator_rk4())
+        lead = operator.shape[: -len(self._grid_shape)]
+        return np.broadcast_to(operator, lead + self._grid_shape)
 
     def _build_propagator(self, dtype: np.dtype, delta_z: float) -> np.ndarray:
         """Build the linear propagation matrix with caching.
@@ -2219,10 +2292,9 @@ class NLSE(StepSize):
             if split is None:
                 # On the host in complex128, rounded once: exp(z) - 1 at the field's
                 # width would keep only the rounding of the 1 near K = 0.
-                exponent = np.asarray(
-                    self._compute_propagator_rk4(), dtype=np.complex128
+                exponent = np.multiply(
+                    self._operator_on_grid(), delta_z, dtype=np.complex128, order="C"
                 )
-                exponent *= delta_z
                 increment = np.expm1(exponent, out=exponent).astype(dtype)
                 propagator = self._backend.from_numpy(increment)
             else:
@@ -2316,12 +2388,15 @@ class NLSE(StepSize):
         rank = len(self._last_axes)
         if rank < FUSED_TRANSFORM_AXES:
             return None
-        operator = np.ascontiguousarray(
-            self._compute_propagator_rk4(), dtype=np.complex128
-        )
-        # A row operator broadcasts over the grid: its one axis is not the first.
-        if operator.ndim < rank:
-            return None
+        if self._is_own("_compute_propagator_rk4"):
+            # Summed from its axes, so there is no grid to build and check.
+            rates = self._axis_rates()
+            planes = tuple(
+                (-1j * first, -1j * functools.reduce(np.add.outer, rest))
+                for first, *rest in rates
+            )
+            return (() if len(rates) == 1 else (len(rates),)), planes
+        operator = np.ascontiguousarray(self._operator_on_grid(), dtype=np.complex128)
         lead, grid = operator.shape[:-rank], operator.shape[-rank:]
         planes = tuple(map(self._split_operator, operator.reshape(-1, *grid)))
         return None if any(axes is None for axes in planes) else (lead, planes)
@@ -2513,7 +2588,7 @@ class NLSE(StepSize):
     def _dispersion_sent(self, dtype: np.dtype) -> Any:
         """Build the dispersion operator on the host and send it, at dtype."""
         return self._backend.from_numpy(
-            np.asarray(self._compute_propagator_rk4()).astype(dtype)
+            self._operator_on_grid().astype(dtype, order="C")
         )
 
     def _fused_propagator(self, propagator: Any) -> tuple:

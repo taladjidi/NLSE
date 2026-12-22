@@ -146,22 +146,15 @@ class NLSE_3d(NLSE):
         """
         return (self.NX, self.NY, self.NZ, float(self.k), float(self.D0))
 
-    def _compute_propagator_rk4(self) -> np.ndarray:
-        """Compute the raw 3D dispersion operator for RK4."""
-        prop_spatial = super()._compute_propagator_rk4()
-        # The documented i dE/dz = (D0/2) d2E/dt2 is dE/dz = +i (D0/2) w^2 E.
-        prop_temporal = 1j * self.D0 / 2 * self.Omega**2
-        return prop_spatial + prop_temporal
+    def _axis_rates(self) -> tuple[tuple[np.ndarray, ...], ...]:
+        """Return NLSE's axis terms, with the temporal one in ``D0 / 2 * Omega^2``.
 
-    def _dispersion_operator(self) -> np.ndarray:
-        """Return the 3D dispersion eigenvalues.
-
-        Include both spatial K^2/(2k) and temporal D0/2*Omega^2 dispersion.
+        Returns:
+            tuple[tuple[np.ndarray, ...], ...]: Per component, along y, x and t.
         """
-        return (
-            0.5 * (self.Kxx**2 + self.Kyy**2) / self.k
-            + abs(self.D0) / 2 * self.Omega**2
-        )
+        # The documented i dE/dz = (D0/2) d2E/dt2 is dE/dz = +i (D0/2) w^2 E.
+        temporal = -0.5 * float(self.D0) * self.Omega[0, 0] ** 2
+        return tuple((*axes, temporal) for axes in super()._axis_rates())
 
     def _norm_target(self, integral_ndim: int) -> Any:
         """Return the energy a pulse is normalized to rather than a power.

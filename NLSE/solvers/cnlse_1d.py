@@ -86,19 +86,9 @@ class CNLSE_1d(LineGrid, CNLSE):
             backend=backend,
         )
 
-    def _dispersion_operator(self) -> np.ndarray:
-        """Return the 1D coupled dispersion eigenvalues, on the line's Fourier grid."""
-        return 0.5 * self.Kx**2 / min(self.k, self.k2)
-
     def _operator_key(self) -> tuple:
         """Return what the 1D coupled operator depends on: ``(NX, k, k2)``."""
         return (self.NX, float(self.k), float(self.k2))
-
-    def _compute_propagator_rk4(self) -> np.ndarray:
-        """Compute the raw 1D coupled dispersion operators for RK4."""
-        prop1 = -1j * 0.5 * self.Kx**2 / self.k
-        prop2 = -1j * 0.5 * self.Kx**2 / self.k2
-        return np.array([prop1, prop2])
 
     def plot_field(self, A_plot: np.ndarray, z: float) -> None:
         """Plot a field for monitoring.
