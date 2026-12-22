@@ -13,7 +13,7 @@ from NLSE.backends.cpu import CPUBackend, SpectralStepper
 from NLSE.kernels import cpu as kernels, cpu_spectral
 from NLSE.kernels.cpu_blocked import BlockedStep
 from NLSE.kernels.cpu_spectral import Program, RK4Program, SpectralStep
-from NLSE.solvers.nlse import _increment_factors
+from NLSE.solvers.propagator import _increment_factors
 
 from .test_cpu_native_kernels import available_isas
 
