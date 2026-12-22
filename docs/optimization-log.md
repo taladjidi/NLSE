@@ -1382,9 +1382,9 @@ is fixed and pinned by a test, the lossy half stands.
 
 ### Solving the coupled lossy step
 
-**Deployed**, 2026-12-22, every backend. `CNLSE`, `CNLSE_1d` and `DDGPE` still
-read both intensities frozen at the step's start, so with a loss every splitting
-of theirs was first order.
+**Deployed**, 2026-12-22, every backend. `CNLSE`, `CNLSE_1d` and `DDGPE` read
+both intensities frozen at the step's start until this change, so with a loss
+every splitting of theirs was first order.
 
 **Method.** The two intensities decay on one clock, the integral of the shared
 saturation, which leaves one scalar equation for its mean P over the step

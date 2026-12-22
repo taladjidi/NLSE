@@ -1456,16 +1456,23 @@ def rabi(a1: np.ndarray, a2: np.ndarray, theta: float) -> tuple:
     )
 
 
+def coupled_saturation(i1: np.ndarray, i2: np.ndarray) -> np.ndarray:
+    """Return the saturation of the pair's intensities."""
+    return 1 / (1 + COUPLED_INV_ISAT[0] * i1 + COUPLED_INV_ISAT[1] * i2)
+
+
 def coupled_interaction(a1, a2, dz, *, v, alpha, response) -> tuple:
     """Return one coupled interaction of dz, in complex128.
 
-    The loss is frozen: u = 2 alpha dz <= 2e-3 here, so the solved step is u^2
-    from it, far below COUPLED_SPLIT_TOL.
+    The loss is solved by the midpoint rule: the intensities at dz / 2, an error of
+    order u^3 with u = 2 alpha dz <= 2e-3 here, far below COUPLED_SPLIT_TOL.
     """
     i1, i2 = (
         np.abs(a) ** 2 if response is None else smoothed(a, response) for a in (a1, a2)
     )
-    sat = 1 / (1 + COUPLED_INV_ISAT[0] * i1 + COUPLED_INV_ISAT[1] * i2)
+    lost = np.exp(-alpha * coupled_saturation(i1, i2) * dz)
+    i1, i2 = i1 * lost, i2 * lost
+    sat = coupled_saturation(i1, i2)
     out = []
     for a, own, other, g, gx, vc in (
         (a1, i1, i2, COUPLED_G[0], COUPLED_GX[0], v[0]),

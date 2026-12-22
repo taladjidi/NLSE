@@ -18,7 +18,9 @@
   from 2.7e-2 to 2.2e-8 under Yoshida. **Results of lossy coupled runs change**,
   towards the exact ones ([Loss and the order of a
   splitting](docs/numerical_methods.md#loss-and-the-order-of-a-splitting)).
-  libnlse_cpu ABI 23.
+  A subclass of `CNLSE` whose real-space step does not compose (two half steps
+  are not one step) sets `_lie_step_is_strang_body = False`, as `DDGPE` does;
+  `CNLSE` no longer sets it. libnlse_cpu ABI 23. libnlse_metal ABI 24.
 - **A coupled Strang run without a callback, a Rabi coupling or a complex
   potential merges its touching half steps**, as the scalar solvers do: same results to round-off. @@K2@@
 - **`NLSE_radial` on MLX steps in libnlse_metal** where that is faster (2048

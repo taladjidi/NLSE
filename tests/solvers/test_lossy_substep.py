@@ -1,5 +1,7 @@
 """A lossy real-space step must be solved, not frozen, or nothing keeps order."""
 
+import itertools
+
 import numpy as np
 import pytest
 from helpers import AVAILABLE_BACKENDS, make, skip_without_double
@@ -65,6 +67,20 @@ SECOND_DZ = 1e-4  # m
 SECOND_RTOL = 1e-4
 # Smallest intensity the closed form is searched down to, relative to y0.
 DECAY_FLOOR = 1e-30
+# Steps of the lossless coupled run whose two forms of no loss are compared.
+LOSSLESS_STEPS = 4
+# The undriven DDGPE order case on ORDER_N^2 points: losses (1/ps),
+# interaction (rad um^2/ps) and Rabi coupling (rad/ps), without which nothing
+# fails to commute, window and Gaussian waist (um), time (ps) and step counts.
+ORDER_N = 32
+ORDER_GAMMA = 0.1
+ORDER_GAMMA2 = 0.2
+ORDER_G = 1.0
+ORDER_OMEGA = 2.0
+ORDER_WINDOW = 32.0
+ORDER_WAIST = 6.0
+ORDER_T = 1.0
+ORDER_STEPS = (32, 64, 128)
 
 
 def solver(alpha, backend="CPU", cls=NLSE):
@@ -139,6 +155,59 @@ def test_loss_does_not_cost_the_splitting_its_order(splitting, expected, cls):
         f"{cls.__name__} in {splitting} with loss converges at a ratio of {ratio:.2f} where "
         f"{expected:.0f} is its order; a ratio of 2 means the real-space step "
         f"is being frozen again"
+    )
+
+
+def undriven(simu, A, t, i):
+    """Pump and probe nothing."""
+
+
+def cavity_run(steps):
+    """Return an undriven lossy DDGPE Yoshida run of this many steps."""
+    simu = DDGPE(
+        gamma=ORDER_GAMMA,
+        power=1.0,
+        window=ORDER_WINDOW,
+        g=ORDER_G,
+        omega=ORDER_OMEGA,
+        T=ORDER_T,
+        omega_exc=1.0,
+        omega_cav=1.0,
+        detuning=0.0,
+        k_z=1.0,
+        NX=ORDER_N,
+        NY=ORDER_N,
+        backend="CPU",
+    )
+    simu.gamma2 = ORDER_GAMMA2
+    x = np.linspace(-ORDER_WINDOW / 2, ORDER_WINDOW / 2, ORDER_N)
+    X, Y = np.meshgrid(x, x)
+    spot = np.exp(-(X**2 + Y**2) / ORDER_WAIST**2)
+    field = np.stack([spot, 0.5 * spot]).astype(np.complex128)
+    out = simu.out_field(
+        field,
+        ORDER_T,
+        undriven,
+        delta_z=ORDER_T / steps,
+        splitting=Splitting.YOSHIDA,
+        verbose=False,
+    )
+    assert simu._current_delta_z == ORDER_T / steps, "the solver lowered the step"
+    return np.asarray(simu._backend.to_numpy(out))
+
+
+@pytest.mark.filterwarnings("ignore:splitting=Splitting.YOSHIDA with loss")
+def test_a_lossy_ddgpe_run_keeps_yoshidas_order():
+    """``DDGPE`` solves its lossy step too: halving the step divides by 16."""
+    fields = [cavity_run(steps) for steps in ORDER_STEPS]
+    coarse, fine = (
+        float(np.linalg.norm(a - b) / np.linalg.norm(b))
+        for a, b in itertools.pairwise(fields)
+    )
+    # Measured on the CPU: ratio 15.99, coarse 2.2e-8, fine 1.4e-9.
+    assert coarse > 1e-9, f"{coarse:.3e} is at the round-off floor"
+    assert coarse / fine == pytest.approx(16.0, rel=0.25), (
+        f"a lossy DDGPE run converges at a ratio of {coarse / fine:.2f}"
     )
 
 
@@ -411,3 +480,29 @@ def test_the_cavity_loss_caps_the_step():
     assert simu._loss_max_dz() == pytest.approx(
         LOSS_PER_STEP_LIMIT / (2 * SECOND_ALPHA)
     )
+
+
+def lossless_run(backend, no_loss):
+    """Return a coupled complex64 Strang run with ``no_loss`` as both losses."""
+    simu = make(CNLSE, backend, n=N, alpha=no_loss, **PHYSICS)
+    simu.alpha2 = no_loss
+    out = simu.out_field(
+        beam(CNLSE)[None].astype(np.complex64),
+        PHYSICS["L"],
+        delta_z=PHYSICS["L"] / LOSSLESS_STEPS,
+        verbose=False,
+        plot=False,
+        splitting=Splitting.STRANG,
+    )
+    return np.asarray(simu._backend.to_numpy(out))
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+def test_a_lossless_coupled_run_keeps_its_bits(backend_name):
+    """Zero losses as arrays take the frozen step, as the numbers 0 do."""
+    numbers = lossless_run(backend_name, 0)
+    arrays = lossless_run(backend_name, np.zeros((1, 1, 1)))
+    difference = np.linalg.norm(arrays - numbers) / np.linalg.norm(numbers)
+    assert difference < AGREEMENT[np.complex64]
+    if backend_name in ("MLX", "CL"):
+        assert np.array_equal(arrays, numbers), f"{backend_name}: {difference:.3e}"

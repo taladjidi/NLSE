@@ -658,7 +658,8 @@ def _pair_loss(sq1, sq2, dz, alpha1, alpha2, Isat1, Isat2):
     P = sat * (1 + 0.5 * sat * sat * lost)
     spent = 1 + x1 * _mean_decay(P * u1) + x2 * _mean_decay(P * u2)
     P = P - (P * spent - 1) * sat * (1 + sat * P * lost)
-    solved = mx.maximum(mx.abs(u1), mx.abs(u2)) <= _LOSS_SOLVED_LIMIT
+    within = mx.maximum(mx.abs(u1), mx.abs(u2)) <= _LOSS_SOLVED_LIMIT
+    solved = within & ((u1 != 0) | (u2 != 0))
     return (
         solved,
         mx.where(solved, P, sat),
@@ -1930,16 +1931,16 @@ def _pair(A1, A2, axes):
     return mx.stack([A1, A2], axis=-1 - len(axes))
 
 
-def _coupled_nonlinear(A, dz, medium, potentials, axes, mode):
+def _coupled_nonlinear(axes, mode, A, dz, medium, potentials):
     """Apply the real-space terms to both components.
 
     Args:
+        axes (tuple): The grid's axes, negative.
+        mode (LossMode): Which graph, from ``_pair_loss_mode``.
         A (mx.array): The coupled field.
         dz (mx.array): Step of the nonlinear term.
         medium (tuple): alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2.
         potentials (tuple): The two scaled potentials, or empty.
-        axes (tuple): The grid's axes, negative.
-        mode (LossMode): Which graph, from ``_pair_loss_mode``.
 
     Returns:
         mx.array: The coupled field after the step.
@@ -1979,7 +1980,7 @@ def _coupled_linear(A, propagator, axes):
     return A + mx.fft.ifftn(mx.fft.fftn(A, axes=axes) * propagator, axes=axes)
 
 
-def _coupled_step(splitting, potential_count, axes, mode, A, propagator, *rest):
+def _coupled_step(splitting, potential_count, axes, nonlinear, A, propagator, *rest):
     """Run one coupled step: the body mx.compile traces, one graph per shape.
 
     A whole step (Lie: linear, nonlinear, then the Rabi rotation when its
@@ -1992,7 +1993,7 @@ def _coupled_step(splitting, potential_count, axes, mode, A, propagator, *rest):
         splitting (Splitting): ``Splitting.LIE`` or ``Splitting.STRANG``.
         potential_count (int): 2 with a potential, 0 without.
         axes (tuple): FFT axes.
-        mode (LossMode): The real-space graph, from ``_pair_loss_mode``.
+        nonlinear (Callable): The real-space terms, ``_coupled_nonlinear`` of a mode.
         A (mx.array): The coupled field.
         propagator (mx.array): P - 1 of each component.
         *rest (mx.array): The potentials if any, dz (half of it for Strang),
@@ -2010,13 +2011,13 @@ def _coupled_step(splitting, potential_count, axes, mode, A, propagator, *rest):
     match splitting:
         case Splitting.LIE:
             A = _coupled_linear(A, propagator, axes)
-            A = _coupled_nonlinear(A, dz, medium, potentials, axes, mode)
+            A = nonlinear(A, dz, medium, potentials)
             if rotation:
                 A = _pair(*_rabi_coupling_pure(*_components(A, axes), *rotation), axes)
         case Splitting.STRANG:
-            A = _coupled_nonlinear(A, dz, medium, potentials, axes, mode)
+            A = nonlinear(A, dz, medium, potentials)
             A = _coupled_linear(A, propagator, axes)
-            A = _coupled_nonlinear(A, dz, medium, potentials, axes, mode)
+            A = nonlinear(A, dz, medium, potentials)
         case _:
             raise ValueError(f"No fused coupled step for {splitting}")
     return A
@@ -2025,7 +2026,15 @@ def _coupled_step(splitting, potential_count, axes, mode, A, propagator, *rest):
 def _make_split_step_coupled(splitting, has_V, axes, mode):
     """Compile the fused coupled step for one splitting, potential or not, and loss mode."""
     count = COUPLED_POTENTIAL_COUNT if has_V else 0
-    return mx.compile(functools.partial(_coupled_step, splitting, count, axes, mode))
+    nonlinear = functools.partial(_coupled_nonlinear, axes, mode)
+    # Two general half steps in one graph pass the size mx.compile can fuse:
+    # "unordered_map::at: key not found" (MLX 0.32.0, ml-explore/mlx#3165).
+    if splitting is Splitting.STRANG and mode is LossMode.GENERAL:
+        half = mx.compile(nonlinear)
+        return functools.partial(_coupled_step, splitting, count, axes, half)
+    else:
+        step = functools.partial(_coupled_step, splitting, count, axes, nonlinear)
+        return mx.compile(step)
 
 
 _SPLIT_STEP_COUPLED_CACHE: dict[tuple, Callable] = {}
