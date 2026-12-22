@@ -778,23 +778,28 @@ class CuPyFusedAxis(FusedAxisDevice):
         """Return a shape's kernels, made once a device."""
         return fa.kernels(shape)
 
-    def seconds_of(self, step: Callable[[], Any], calls: int, *, warmup: int) -> float:
+    def seconds_of(
+        self, step: Callable[[], Any], calls: int, *, warmup: int, looped: bool = True
+    ) -> float:
         """Return the seconds the device takes to replay a step's graph.
 
         One step a graph, as ``execute_loop`` replays it: a graph's launch costs
-        more the more kernels it holds, and that is part of a step.
+        more the more kernels it holds, and that is part of a step. Where not
+        ``looped``, the step's own launches.
         """
         stream = cp.cuda.Stream(non_blocking=True)
         stream.wait_event(cp.cuda.get_current_stream().record())
         start, stop = cp.cuda.Event(), cp.cuda.Event()
         with stream:
             step()
-            graph = _captured(stream, step)
+            launch = step
+            if looped:
+                launch = functools.partial(_captured(stream, step).launch, stream)
             for _ in range(warmup):
-                graph.launch(stream)
+                launch()
             start.record(stream)
             for _ in range(calls):
-                graph.launch(stream)
+                launch()
             stop.record(stream)
         stop.synchronize()
         return cp.cuda.get_elapsed_time(start, stop) / MS_PER_S
@@ -840,6 +845,10 @@ class CuPyFusedAxis(FusedAxisDevice):
                 factors=functools.partial(tuple, factors),
             )
             step = functools.partial(_first_taken, taken, apart)
+        return step
+
+    def checked(self, step: Callable[[], Any], plan: Any) -> Callable[[], Any]:
+        """Return a step that raises where cuFFT lacked room for the plan's callbacks."""
         return functools.partial(in_turn, step, plan.require_callbacks)
 
     def passes(self, kind: StepKind) -> tuple | None:

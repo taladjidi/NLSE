@@ -145,6 +145,10 @@ class LinearStep:
     # or DDGPE's ((values,), None), its exciton's P - 1 flat over the grid, one
     # value or one per member, and its cavity's not in factors.
     factors: tuple | None
+    # Returns a grid's step as an increment an axis (_axis_increments), RK4's operator
+    # as a term an axis (_axis_operator), or None: called by the passes that step so
+    # alone, as it builds them. None where none are known.
+    increments: Callable[[], tuple | None] | None = None
 
     @property
     def propagator(self) -> Any:
@@ -231,13 +235,17 @@ class Segment:
     # Yoshida; called only by a backend that runs, as it may build them.
     linear: Callable[[], tuple]
     transform_axes: int
-    # The response from _nonlocal_response_on_device, without 1/N where the
-    # backend normalizes its inverse transform; None for a local medium.
-    nl_response: Any = None
+    # Returns the response from _nonlocal_response_on_device, without 1/N where the
+    # backend normalizes its inverse transform, built at the first call; None for a
+    # local medium.
+    nl_response: Callable[[], Any] | None = None
+    # Returns (along_y, along_x), float32 on the backend, the response being
+    # 1 / (1 + along_y[ky] + along_x[kx]); or None where it is not of that form.
+    nl_axes: Callable[[], tuple | None] | None = None
     # The solver's integration method.
     method: Method = Method.SPLIT_STEP
     # A coupled solver's: the field is (*batch, 2, *grid), each step's
-    # propagator (2, *grid) and nl_response the pair's (2, *grid). None: one field.
+    # propagator (2, *grid) and the response the pair's (2, *grid). None: one field.
     coupling: Coupling | None = None
     # The additive drive of a driven segment; None for an undriven one.
     drive: Drive | None = None

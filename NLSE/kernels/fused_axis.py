@@ -1,26 +1,31 @@
 """The fused-axis passes' shapes, media and launches, for CUDA and OpenCL.
 
-A 2D step in two passes over the field and a 1D step in one, each from real
-space to real space (``shared_source/fused_axis.h``), where a transform
-library's path takes four or more. Each adds the increment
-``IFFT((P - 1)/N FFT(A))`` to the field (``NLSE._steps_by_increment``); a 2D
-one through one field-sized buffer, col_pass's output, which line_pass reads.
+A 2D step in two passes over the field, or n of them in n + 1 passes of one axis
+each, and a 1D step in one, each from real space to real space
+(``shared_source/fused_axis.h``), where a transform library's path takes four or
+more. Each adds an increment, of one axis or the grid's
+``IFFT((P - 1)/N FFT(A))`` to the field (``NLSE._steps_by_increment``); the
+grid's through one field-sized buffer, col_pass's output, which line_pass reads.
 Nothing here imports cupy or pyopencl: ``cupy_fused_axis`` and
 ``cl_fused_axis`` build and launch.
 """
 
 import abc
 import enum
+import math
 import threading
 from typing import Any, NamedTuple
 
 import numpy as np
 
-from .templating import FusedAxisMedium
+from .templating import AxisPass, FusedAxisMedium
 
 LENGTHS = (256, 512, 1024, 2048, 4096)  # points, what the kernels transform
 # The most axes the passes transform: a grid's, col_pass then line_pass.
 GRID_AXES = 2
+# The axes a run's one-axis passes take in turn: AxisStep's lines, then its columns.
+PASS_AXES = 2
+RK4_STAGES = 4  # of an RK4 step
 FLOAT_BYTES = 4  # bytes of a float32
 # A Kerr medium's floats per member, alpha, g and Isat.
 KERR_CONSTANTS = 3
@@ -83,8 +88,9 @@ class PassShape(NamedTuple):
 
         Args:
             **others (int): ``COLUMN_``, ``PART_``, ``MEDIUM_``, ``PAIR_``,
-                ``POLARITON_`` or ``OPENS_``, where not a line's of a uniform
-                Kerr medium.
+                ``POLARITON_``, ``OPENS_`` or ``AXIS_`` and its ``IN_``, ``NL_``,
+                ``OUT_``, ``AGAIN_``, ``STAGE_`` and ``LAST_``, where not a
+                line_pass's of a uniform Kerr medium.
         """
         stages, combined = [], 1
         for radix in radices(self.n, self.slots):
@@ -110,6 +116,13 @@ class PassShape(NamedTuple):
             "PAIR_": 0,
             "POLARITON_": 0,
             "OPENS_": 0,
+            "AXIS_": int(AxisPass.NONE),
+            "IN_": 0,
+            "NL_": 0,
+            "OUT_": 0,
+            "AGAIN_": 0,
+            "STAGE_": 0,
+            "LAST_": 0,
             "PAIR_CONSTANTS_": PAIR_CONSTANTS,
             **others,
         }
@@ -235,13 +248,94 @@ class Kick(NamedTuple):
     rates: tuple = (0.0, 0.0)
 
 
-def medium_launch(nonlinear: Any, lines: int, n: int) -> tuple:
-    """Return the build a medium takes and the arguments line_pass reads it by.
+class AxisStep(NamedTuple):
+    """A grid's linear sub-step as two steps of one axis each, in either order.
+
+    ``P = exp(f(ky)) exp(g(kx))``: each axis's increment, 1/n in it, complex64 on
+    the device, its grids' ``planes`` rows end to end, the field's grids taking them
+    in turn.
+
+    Attributes:
+        lines (array): ``(exp(g) - 1) / nx``, planes * nx values.
+        columns (array): ``(exp(f) - 1) / ny``, planes * ny values.
+    """
+
+    lines: Any
+    columns: Any
+
+
+class Smoothing(NamedTuple):
+    """A non-local medium's response, and the intensity its passes smooth by it.
+
+    ``1 / (1 + lines[kx] + columns[ky])``. Between two passes the intensity is its
+    transform along one axis, half of it as it is real: ``(grids, ny, half)`` along
+    the lines, ``(grids, ny // 2 + 1, nx)`` down the columns.
+
+    Attributes:
+        S (array): complex64, room for the larger of the two.
+        half (int): Points from one line of the first to the next: nx // 2 + 1, and
+            what fills the last group of columns, never read.
+        lines (array): ``(nl_length kx)^2``, nx float32 on the device.
+        columns (array): ``(nl_length ky)^2``, ny.
+    """
+
+    S: Any
+    half: int
+    lines: Any
+    columns: Any
+
+
+def smoothed_extent(shape: tuple, tile: int) -> tuple[int, int]:
+    """Return a ``Smoothing``'s ``half``, and the points of its S.
+
+    Args:
+        shape (tuple): The field's, ``(*batch, ny, nx)``.
+        tile (int): Columns a group of the column passes takes.
+    """
+    *batch, ny, nx = shape
+    half = nx // 2 + tile
+    return half, math.prod(batch) * max(ny * half, (ny // 2 + 1) * nx)
+
+
+class Rk4Fields(NamedTuple):
+    """The fields an RK4 step's passes read and write, complex64, of one shape.
+
+    Attributes:
+        field (array): The step's, in real space.
+        stage (array): The field the open stage evaluates its slope at.
+        total (array): The stages' slopes, summed.
+        slope (array): The open stage's slope, one axis's term short.
+    """
+
+    field: Any
+    stage: Any
+    total: Any
+    slope: Any
+
+
+class AxisSpan(NamedTuple):
+    """How the passes of one axis go over a field of grids.
+
+    Attributes:
+        groups (tuple): Groups to launch.
+        across (int): Points of the other axis.
+        units (int): Lines of the field, or its grids where the axis is the columns'.
+        size (int): Points of each.
+    """
+
+    groups: tuple
+    across: int
+    units: int
+    size: int
+
+
+def medium_launch(nonlinear: Any, units: int, size: int) -> tuple:
+    """Return the build a medium takes and the arguments a pass reads it by.
 
     Args:
         nonlinear (KerrMedium, GridKerrMedium or ChiMedium): The medium.
-        lines (int): Lines of the field.
-        n (int): Their length.
+        units (int): Lines of the field, or its grids for a column pass.
+        size (int): Points of each.
 
     Returns:
         tuple: ``(FusedAxisMedium, arguments)``.
@@ -257,12 +351,12 @@ def medium_launch(nonlinear: Any, lines: int, n: int) -> tuple:
                 np.float32(nonlinear.offset),
                 np.float32(nonlinear.step),
                 np.int32(nonlinear.table.shape[-1]),
-                np.int64(lines // nonlinear.below.size),
+                np.int64(units // nonlinear.below.size),
                 nonlinear.peak,
             )
         case GridKerrMedium():
             maps = (nonlinear.alpha, nonlinear.g, nonlinear.Isat)
-            counts = tuple(np.int64(m.size // n) for m in maps)
+            counts = tuple(np.int64(m.size // size) for m in maps)
             return FusedAxisMedium.GRID, (*maps, *counts)
         case KerrMedium(constants=constants) if len(constants) == 1:
             # shared by the batch: alpha, g and Isat as arguments
@@ -270,10 +364,10 @@ def medium_launch(nonlinear: Any, lines: int, n: int) -> tuple:
         case KerrMedium(constants=constants):
             return FusedAxisMedium.SWEEP, (
                 constants,
-                np.uint32(lines // len(constants)),
+                np.uint32(units // len(constants)),
             )
         case _:
-            raise TypeError(f"not a medium line_pass takes: {type(nonlinear).__name__}")
+            raise TypeError(f"not a medium the passes take: {type(nonlinear).__name__}")
 
 
 class FusedAxisPasses(abc.ABC):
@@ -293,6 +387,16 @@ class FusedAxisPasses(abc.ABC):
         self._shapes = {
             "col_pass": shape,
             "polariton_col": shape,
+            "axis_col": shape,
+            "axis_line": shape._replace(tile=Stepped.FIELD.lines),
+            "intensity_col": shape,
+            "intensity_line": shape._replace(tile=Stepped.FIELD.lines),
+            "smooth_col": shape,
+            "smooth_line": shape._replace(tile=Stepped.FIELD.lines),
+            "nonlocal_col": shape,
+            "nonlocal_line": shape._replace(tile=Stepped.FIELD.lines),
+            "rk4_col": shape,
+            "rk4_line": shape._replace(tile=Stepped.FIELD.lines),
             "line_pass": shape._replace(tile=Stepped.FIELD.lines),
             "pair_pass": shape._replace(tile=Stepped.PAIR.lines),
             "polariton_pass": shape._replace(tile=Stepped.POLARITON.lines),
@@ -386,6 +490,256 @@ class FusedAxisPasses(abc.ABC):
                 np.float32(pre_dz),
                 np.int32(fwd_first),
                 np.int32(inv),
+                np.float32(dz),
+                *medium_args,
+            ),
+        )
+
+    def axis_pass(
+        self,
+        src: Any,
+        dst: Any,
+        nonlinear: Any,
+        *,
+        column: bool,
+        before: Any = None,
+        dz: float = 0.0,
+        after: Any = None,
+    ) -> None:
+        """Run a pass of one axis on every grid of src into dst (src may be dst).
+
+        ``[+ before] [N(dz)] [+ after]``, each built in or out.
+
+        Args:
+            src (array): C-contiguous complex64, last two axes the grid's.
+            dst (array): Same shape as src; may be src.
+            nonlinear (KerrMedium, GridKerrMedium or ChiMedium): The medium.
+            column (bool): Whether the axis is the grid's first, of length n; else
+                its last is.
+            before (array or None): The axis's increment (``AxisStep``) of the linear
+                step the pass ends; None for none.
+            dz (float): The nonlinear step; 0 skips it.
+            after (array or None): As ``before``, of the one the pass begins.
+        """
+        name = "axis_col" if column else "axis_line"
+        span = self._span(src, column)
+        medium, medium_args = medium_launch(nonlinear, span.units, span.size)
+        V = nonlinear.V
+        planes = next(P.size // self.n for P in (before, after) if P is not None)
+        self._launch(
+            name,
+            self._kernel(
+                name,
+                AXIS_=int(AxisPass.STEP),
+                COLUMN_=int(column),
+                MEDIUM_=int(medium),
+                IN_=int(before is not None),
+                NL_=int(dz != 0.0),
+                OUT_=int(after is not None),
+            ),
+            span.groups,
+            (
+                src,
+                dst,
+                self.tw,
+                before,
+                after,
+                np.int32(planes),
+                np.int32(span.across),
+                V,
+                np.int64(1 if V is None else V.size // span.size),
+                np.float32(dz),
+                *medium_args,
+            ),
+        )
+
+    def _span(self, field: Any, column: bool) -> AxisSpan:
+        """Return how a pass of one axis goes over a field, ``column`` axis_pass's."""
+        ny, nx = field.shape[-GRID_AXES:]
+        grids = field.size // (ny * nx)
+        if column:
+            return AxisSpan((nx // self.shape.tile, grids), nx, grids, ny * nx)
+        else:
+            return AxisSpan((grids * ny, 1), ny, grids * ny, nx)
+
+    def intensity_pass(
+        self,
+        src: Any,
+        dst: Any,
+        smoothing: Smoothing,
+        *,
+        column: bool,
+        before: Any = None,
+    ) -> None:
+        """Run ``[+ before]`` as axis_pass does, then transform |A|^2 along the axis.
+
+        Args:
+            src (array): As ``axis_pass``'s.
+            dst (array): Same shape as src; may be src. Written with ``before`` alone.
+            smoothing (Smoothing): Its S takes the transform.
+            column (bool): As ``axis_pass``'s.
+            before (array or None): As ``axis_pass``'s.
+        """
+        name = "intensity_col" if column else "intensity_line"
+        span = self._span(src, column)
+        self._launch(
+            name,
+            self._kernel(
+                name,
+                AXIS_=int(AxisPass.INTENSITY),
+                COLUMN_=int(column),
+                IN_=int(before is not None),
+            ),
+            span.groups,
+            (
+                src,
+                dst,
+                smoothing.S,
+                self.tw,
+                before,
+                np.int32(1 if before is None else before.size // self.n),
+                np.int32(span.across),
+                np.int32(smoothing.half),
+            ),
+        )
+
+    def smooth_pass(self, field: Any, smoothing: Smoothing, *, column: bool) -> None:
+        """Smooth the intensity of a field, transformed along the other axis.
+
+        Args:
+            field (array): The field, for its shape alone.
+            smoothing (Smoothing): What the other axis's ``intensity_pass`` left.
+            column (bool): As ``axis_pass``'s: whether this pass's axis is the first.
+        """
+        ny, nx = field.shape[-GRID_AXES:]
+        grids = field.size // (ny * nx)
+        if column:
+            tiles = -(-(nx // 2 + 1) // self.shape.tile)  # rounded up
+            name, groups, across = "smooth_col", (tiles, grids), smoothing.half
+            own, other = smoothing.columns, smoothing.lines
+        else:
+            across = ny // 2 + 1
+            name, groups = "smooth_line", (grids * across, 1)
+            own, other = smoothing.lines, smoothing.columns
+        self._launch(
+            name,
+            self._kernel(name, AXIS_=int(AxisPass.SMOOTH), COLUMN_=int(column)),
+            groups,
+            (
+                smoothing.S,
+                self.tw,
+                own,
+                other,
+                np.int32(across),
+                np.float32(1 / (ny * nx)),
+            ),
+        )
+
+    def nonlocal_pass(
+        self,
+        src: Any,
+        dst: Any,
+        nonlinear: Any,
+        smoothing: Smoothing,
+        *,
+        column: bool,
+        dz: float,
+        after: Any = None,
+        again: bool = False,
+    ) -> None:
+        """Run N(dz) by the smoothed intensity on every grid of src into dst.
+
+        Args:
+            src (array): As ``axis_pass``'s.
+            dst (array): Same shape as src; may be src.
+            nonlinear (KerrMedium or GridKerrMedium): The medium.
+            smoothing (Smoothing): What the other axis's ``smooth_pass`` left.
+            column (bool): As ``axis_pass``'s, the ``intensity_pass``'s.
+            dz (float): The nonlinear step.
+            after (array or None): As ``axis_pass``'s.
+            again (bool): Whether to leave the stepped intensity's transform, as
+                ``intensity_pass`` would, for a second nonlinear step.
+        """
+        name = "nonlocal_col" if column else "nonlocal_line"
+        span = self._span(src, column)
+        medium, medium_args = medium_launch(nonlinear, span.units, span.size)
+        V = nonlinear.V
+        self._launch(
+            name,
+            self._kernel(
+                name,
+                AXIS_=int(AxisPass.NONLOCAL),
+                COLUMN_=int(column),
+                MEDIUM_=int(medium),
+                OUT_=int(after is not None),
+                AGAIN_=int(again),
+            ),
+            span.groups,
+            (
+                src,
+                dst,
+                smoothing.S,
+                self.tw,
+                after,
+                np.int32(1 if after is None else after.size // self.n),
+                np.int32(span.across),
+                np.int32(smoothing.half),
+                V,
+                np.int64(1 if V is None else V.size // span.size),
+                np.float32(dz),
+                *medium_args,
+            ),
+        )
+
+    def rk4_pass(
+        self,
+        fields: Rk4Fields,
+        nonlinear: Any,
+        operator: Any,
+        *,
+        column: bool,
+        stage: int,
+        dz: float,
+        last: bool = False,
+    ) -> None:
+        """End an RK4 stage along one axis, and begin the next one.
+
+        A stage's slope takes a pass along each axis, in either order, so the passes
+        of a run take the axes in turn.
+
+        Args:
+            fields (Rk4Fields): The step's, all written.
+            nonlinear (KerrMedium or GridKerrMedium): The medium.
+            operator (array): The axis's term of the linear operator, 1/n in it,
+                complex64, its grids' rows end to end as ``AxisStep``'s.
+            column (bool): As ``axis_pass``'s.
+            stage (int): The one it ends, 1 to 4; 0 only begins a run's first.
+            dz (float): The step.
+            last (bool): Whether the run ends with this stage.
+        """
+        name = "rk4_col" if column else "rk4_line"
+        span = self._span(fields.field, column)
+        medium, medium_args = medium_launch(nonlinear, span.units, span.size)
+        V = nonlinear.V
+        self._launch(
+            name,
+            self._kernel(
+                name,
+                AXIS_=int(AxisPass.RK4),
+                COLUMN_=int(column),
+                MEDIUM_=int(medium),
+                STAGE_=stage,
+                LAST_=int(last),
+            ),
+            span.groups,
+            (
+                *fields,
+                self.tw,
+                operator,
+                np.int32(operator.size // self.n),
+                np.int32(span.across),
+                V,
+                np.int64(1 if V is None else V.size // span.size),
                 np.float32(dz),
                 *medium_args,
             ),

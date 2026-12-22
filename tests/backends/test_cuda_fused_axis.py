@@ -1226,7 +1226,9 @@ def test_a_callback_short_of_memory_is_tried_again_in_the_next_run(monkeypatch):
         assert not plan.ifft_nonlinear_ready(field.shape, field.dtype, None)
         assert plan._starved and not plan._refused
         P = cp.zeros((N, N), np.complex64)
-        race = CUPY._fused_axis.library_step(field, None, P, plan, fused=True)
+        device = CUPY._fused_axis
+        step = device.library_step(field, None, P, plan, fused=True)
+        race = device.checked(step, plan)
         with pytest.raises(RuntimeError, match="no memory"):
             race()
     again = plan.ifft_nonlinear_ready(field.shape, field.dtype, None)

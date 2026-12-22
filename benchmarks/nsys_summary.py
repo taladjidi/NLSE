@@ -36,7 +36,9 @@ REPORTS = {
 # Substrings of a CUDA kernel name -> the phase it belongs to. Matched in
 # order, so put the specific ones first.
 KERNEL_PHASES = [
-    # The fused-axis step's two passes, and cuFFT's kernel when a plan has a callback.
+    # The fused-axis step's passes, and cuFFT's kernel when a plan has a callback.
+    ("axis_line", "fused-axis line pass"),
+    ("axis_col", "fused-axis column pass"),
     ("line_pass", "fused-axis line pass"),
     ("pair_pass", "fused-axis line pass"),
     ("polariton_pass", "fused-axis line pass"),

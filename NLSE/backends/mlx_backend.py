@@ -4,6 +4,7 @@ import ctypes
 import math
 import warnings
 import weakref
+from collections.abc import Callable
 from types import ModuleType
 from typing import Any
 
@@ -613,8 +614,8 @@ def _native_params(segment: Segment) -> tuple | None:
         coupled is not None and _potential_kind(coupled.V_scaled, grid) != potential
     ):
         return None
-    response = segment.nl_response if _reads_intensity(values, medium) else None
-    if response is not None and (
+    reads = segment.nl_response is not None and _reads_intensity(values, medium)
+    if reads and (
         grid[-1] < SMOOTHED_MIN_POINTS
         or (len(grid) == VOLUME_AXES and grid[-1] % VOLUME_T_PAIR != 0)
     ):
@@ -626,7 +627,7 @@ def _native_params(segment: Segment) -> tuple | None:
     propagator = _propagator_kind(linear, pair, grid)
     # the Hankel pair T T = 1 carries no 1/N
     grid_scale = 1.0 if hankel or linear[0].unnorm_ifft else 1 / math.prod(grid)
-    nonlocal_response = int(response is not None)
+    nonlocal_response = int(reads)
     if propagator is None or (rk4 and propagator != metal_step.PROPAGATOR_GRID):
         return None
     else:
@@ -943,7 +944,7 @@ def _propagator_kind(linear: tuple, pair: int, grid: tuple) -> int | None:
 
 def _fill(
     step: Any,
-    nl_response: Any,
+    nl_response: Callable[[], Any] | None,
     nonlocal_response: int,
     members: np.ndarray,
     coupling: np.ndarray | None,
@@ -952,7 +953,7 @@ def _fill(
 
     Args:
         step (metal_step.MetalStep): The grid's context, its lock held.
-        nl_response (Any): The segment's non-local response.
+        nl_response (Callable or None): The segment's non-local response.
         nonlocal_response (int): From ``_native_params``, non-zero where the run
             reads the response.
         members (np.ndarray): From ``_native_params``, one row a member.
@@ -961,8 +962,8 @@ def _fill(
     step.members()[...] = members
     if coupling is not None:
         step.coupling()[...] = coupling
-    if nonlocal_response:
-        _fill_response(step, nl_response, coupling is not None)
+    if nonlocal_response and nl_response is not None:
+        _fill_response(step, nl_response(), coupling is not None)
 
 
 def _maps(segment: Segment, batch_shape: tuple, medium: dict) -> list:
@@ -1077,7 +1078,7 @@ def _fill_response(step: Any, response: Any, coupled: bool = False) -> None:
 
     Args:
         step (metal_step.MetalStep): The grid's context, its lock held.
-        response (mx.array): ``Segment.nl_response``, of the grid's shape.
+        response (mx.array): What ``Segment.nl_response`` returns, of the grid's shape.
         coupled (bool): A coupled pair's ``(2, *grid)``, its two the same.
 
     Raises:

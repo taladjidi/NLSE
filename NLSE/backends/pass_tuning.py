@@ -1,6 +1,7 @@
-"""Measure, once per device and field shape, which step serves a run.
+"""Measure, once per device, field shape and scheme, which step serves a run.
 
-The candidates are the fused-axis passes, each with its fastest
+The candidates are the fused-axis passes and the passes of one axis each, where
+they take the step (``families``), each with its fastest
 ``kernels/fused_axis.PassShape``, and the step of the backend's own transform
 library. A shape is the points a thread holds, the columns a col_pass group
 takes, whether a line's real and imaginary parts cross local memory at once or
@@ -17,6 +18,7 @@ helpers of ``tuning_cache``. ``NLSE_FORCE_TUNING=1`` measures again.
 
 import dataclasses
 import enum
+import functools
 import itertools
 import math
 import os
@@ -28,7 +30,14 @@ from typing import TYPE_CHECKING, Any
 from ..kernels.fused_axis import GRID_AXES, PassShape
 from ..utils import CACHE_DIR_ENV, say
 from . import tuning_cache
-from .steady_step import SteadyStep, StepKind
+from .steady_step import (
+    AXIS_PASSES,
+    Body,
+    FusedPasses,
+    Scheme,
+    SteadyStep,
+    StepKind,
+)
 
 if TYPE_CHECKING:
     from .fused_axis import FusedAxisDevice
@@ -36,8 +45,8 @@ if TYPE_CHECKING:
 # Points per thread tried; the tiles and the layouts are the device's.
 SLOTS = (16, 8, 4, 2)
 # Bumped whenever a cached entry stops meaning what it meant. Both files take it:
-# "5" follows CUDA's "4" and OpenCL's "1", whose entries named no step.
-CACHE_VERSION = "5"
+# "6" races the one-axis passes, which "5" did not.
+CACHE_VERSION = "6"
 # Launches before and while timing a candidate, and rounds over all of them,
 # every other one in reverse order so a drifting load favours none.
 WARMUP_STEPS = 2
@@ -64,6 +73,11 @@ class Step(enum.Enum):
 
     LIBRARY = "library"  # the backend's own, on its transform library
     PASSES = "passes"  # a line pass, after a column pass on a grid
+    AXES = "axes"  # a grid's passes of one axis each, shared by the steps next to them
+
+
+# What the messages call the passes.
+WINNERS = {Step.PASSES: "the fused-axis passes", Step.AXES: "the one-axis passes"}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -73,11 +87,17 @@ class Choice:
     step: Step
     line: PassShape | None = None
     column: PassShape | None = None  # None for a batch of lines too
-    # False where the library's step could not be timed: kept out of the cache.
+    # False where a step had no room to be timed: kept out of the cache.
     raced: bool = dataclasses.field(default=True, compare=False)
 
 
 LIBRARY = Choice(Step.LIBRARY)
+
+
+def families(kind: StepKind) -> tuple[Step, ...]:
+    """Return the passes raced against the library's step, the first the fallback."""
+    fused = (Step.PASSES,) if kind.scheme is Scheme.LOCAL else ()
+    return (*fused, Step.AXES) if kind.per_axis else fused
 
 
 def choice(kind: StepKind, device: "FusedAxisDevice") -> Choice | None:
@@ -120,10 +140,12 @@ def _cache_key(kind: StepKind, device: "FusedAxisDevice") -> str:
 
     The axes tell a plane of lines from a batch of lines of the same shape;
     " V" a run with a potential, which reads it every step; ``stepped`` the
-    passes; " fused" the library's step raced, where it has two.
+    passes; " fused" the library's step raced, where it has two; ``scheme`` the
+    step; " per axis" a race the one-axis passes are in.
     """
     words = (" V" if kind.potential else "") + kind.stepped.value
     words += " fused" if kind.fused else ""
+    words += kind.scheme.value + (" per axis" if kind.per_axis else "")
     return f"{'x'.join(map(str, kind.shape))} {kind.axes}D{words} {device.identity()}"
 
 
@@ -153,7 +175,8 @@ def _usable(entry: Any, kind: StepKind, device: "FusedAxisDevice") -> Choice | N
         return None
     if entry.get("step") == Step.LIBRARY.value:
         return LIBRARY
-    if entry.get("step") != Step.PASSES.value:
+    named = [step for step in families(kind) if step.value == entry.get("step")]
+    if not named:
         return None
     grid = kind.axes == GRID_AXES
     lines = (kind.stepped.lines,)
@@ -163,7 +186,7 @@ def _usable(entry: Any, kind: StepKind, device: "FusedAxisDevice") -> Choice | N
         column = _shape_of(entry.get("column"), kind.shape[-2], device.tiles, device)
     if line is None or (grid and column is None):
         return None
-    return Choice(Step.PASSES, line, column)
+    return Choice(named[0], line, column)
 
 
 def _shape_of(
@@ -233,24 +256,57 @@ def _measured_in_turn(
 
 def _measured(kind: StepKind, device: "FusedAxisDevice") -> Choice:
     """Measure a kind of step, saying so before and after."""
-    shape, lines = kind.shape, (kind.stepped.lines,)
-    name = "x".join(map(str, shape))
+    name = "x".join(map(str, kind.shape)) + kind.scheme.value
     say(f"Tuning the {device.label} passes for {name}, once for this device...")
     steady = SteadyStep(device, kind)
-    grid = kind.axes == GRID_AXES
-    line = _fastest(shape[-1], lines, device, steady.line)
-    column = _fastest(shape[-2], device.tiles, device, steady.column) if grid else None
-    steps = {}  # what is raced against the library's step
-    if line is not None and not (grid and column is None):
-        passes = (device.built(line), column and device.built(column))
-        steps[Choice(Step.PASSES, line, column)] = steady.passes(*passes)
+    steps, failure, short = {}, None, False  # raced against the library's step
+    for step in families(kind):
+        try:
+            steps.update(_candidate(step, steady, device))
+        except device.errors as e:
+            say(f"{WINNERS[step]} were not timed ({type(e).__name__}: {e}).")
+            # its frames hold the arrays it was timed on
+            failure = e.with_traceback(None)
+            short = short or isinstance(e, device.out_of_memory)
+    if failure is not None and not steps:
+        raise failure  # a failure is not a win for the library
     best = _winner(steps, steady, device) if steps else LIBRARY
-    if best.step is Step.PASSES:
-        winner = "the fused-axis passes"
-    else:
-        winner = f"{device.library}'s step"
+    if short:
+        best = dataclasses.replace(best, raced=False)
+    winner = WINNERS.get(best.step, f"{device.library}'s step")
     say(f"{device.label} step on {name}: {winner}.")
     return best
+
+
+def _candidate(
+    step: Step, steady: SteadyStep, device: "FusedAxisDevice"
+) -> dict[Choice, Body]:
+    """Return a family of passes in its fastest shapes, its body run once.
+
+    Args:
+        step (Step): Which passes.
+        steady (SteadyStep): The step they take.
+        device (FusedAxisDevice): Whose passes are timed.
+
+    Returns:
+        dict: What a run repeats, by the ``Choice`` of it; empty where no shape fits.
+    """
+    kind = steady.kind
+    if step is Step.AXES:
+        passes = AXIS_PASSES[kind.scheme](steady)
+    else:
+        passes = FusedPasses(steady)
+    line = _fastest(kind.shape[-1], (kind.stepped.lines,), device, passes.line)
+    column = None
+    if kind.axes == GRID_AXES:
+        column = _fastest(kind.shape[-2], device.tiles, device, passes.column)
+        if column is None:
+            return {}
+    if line is None:
+        return {}
+    body = passes.body(device.built(line), column and device.built(column))
+    device.seconds_of(body.launch, 1, warmup=0)
+    return {Choice(step, line, column): body}
 
 
 def _winner(steps: dict, steady: SteadyStep, device: "FusedAxisDevice") -> Choice:
@@ -260,7 +316,7 @@ def _winner(steps: dict, steady: SteadyStep, device: "FusedAxisDevice") -> Choic
     has no room for them, or fails, the first of the steps, not ``raced``.
 
     Args:
-        steps (dict): The launch of each ``Choice`` raced.
+        steps (dict): The ``Body`` of each ``Choice`` raced.
         steady (SteadyStep): The step they take, for the library's.
         device (FusedAxisDevice): Whose steps they are.
     """
@@ -294,7 +350,8 @@ def _fastest(
         n (int): The length.
         tiles (tuple of int): Tiles to try, widest first.
         device (FusedAxisDevice): Whose passes are timed.
-        step_of (Callable): Returns the launch to time, of a shape's passes.
+        step_of (Callable): Returns the launch to time, of a shape's passes: a
+            family's own, as another's fastest shape is not its.
 
     Raises:
         Exception: One of ``device.errors``, the last refusal, where every
@@ -320,7 +377,7 @@ def _running(
     device: "FusedAxisDevice",
     step_of: Callable[[Any], Callable],
     refused: list,
-) -> Iterator[tuple[PassShape, Callable]]:
+) -> Iterator[tuple[PassShape, Body]]:
     """Yield the shapes the device runs, each with its launch, run once.
 
     A refused shape's error is appended to ``refused``.
@@ -333,7 +390,7 @@ def _running(
             except device.errors as e:
                 refused.append(e)
                 continue  # refused by this device: not a candidate
-            yield shape, step
+            yield shape, Body(step)
 
 
 def _race(steps: dict, device: "FusedAxisDevice") -> Any:
@@ -345,10 +402,10 @@ def _race(steps: dict, device: "FusedAxisDevice") -> Any:
 
 
 def _best_times(steps: dict, device: "FusedAxisDevice", seconds: float = 0.0) -> dict:
-    """Return each step's seconds a call in its best round.
+    """Return the seconds a step takes in its best round.
 
     Args:
-        steps (dict): The calls to time.
+        steps (dict): The ``Body`` of each to time.
         device (FusedAxisDevice): Where they launch.
         seconds (float): What a timing lasts at least.
     """
@@ -361,14 +418,17 @@ def _best_times(steps: dict, device: "FusedAxisDevice", seconds: float = 0.0) ->
     return best
 
 
-def _timed(step: Callable, device: "FusedAxisDevice", seconds: float) -> float:
-    """Return the seconds a call takes.
+def _timed(body: Body, device: "FusedAxisDevice", seconds: float) -> float:
+    """Return the seconds a step takes.
 
     ``TUNE_STEPS`` calls, then, where they were shorter than ``seconds``, enough
     more to last that long: those are timed instead.
     """
-    each = device.seconds_of(step, TUNE_STEPS, warmup=WARMUP_STEPS) / TUNE_STEPS
+    timed = functools.partial(
+        device.seconds_of, body.launch, warmup=WARMUP_STEPS, looped=body.looped
+    )
+    each = timed(TUNE_STEPS) / TUNE_STEPS
     calls = math.ceil(seconds / each)
     if calls > TUNE_STEPS:
-        return device.seconds_of(step, calls, warmup=WARMUP_STEPS) / calls
-    return each
+        each = timed(calls) / calls
+    return each / body.steps

@@ -171,7 +171,9 @@ class OpenCLFusedAxis(FusedAxisDevice):
         """Whether a group of the shape is within the device's limits."""
         return fits(self._queue.device, shape)
 
-    def seconds_of(self, step: Callable[[], Any], calls: int, *, warmup: int) -> float:
+    def seconds_of(
+        self, step: Callable[[], Any], calls: int, *, warmup: int, looped: bool = True
+    ) -> float:
         """Return the seconds the queue takes to run a step, its launches included."""
         for _ in range(warmup):
             step()

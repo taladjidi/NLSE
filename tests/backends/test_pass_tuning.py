@@ -12,7 +12,7 @@ import types
 import numpy as np
 import pytest
 from helpers import LINE_SOLVERS, make
-from NLSE import NLSE, NLSE_1d
+from NLSE import NLSE, Method, NLSE_1d
 from NLSE.backends import (
     get_backend,
     list_available_backends,
@@ -20,7 +20,14 @@ from NLSE.backends import (
     tuning_cache,
 )
 from NLSE.backends.pass_tuning import LIBRARY, Choice, Step
-from NLSE.backends.steady_step import SteadyStep, StepKind
+from NLSE.backends.steady_step import (
+    AXIS_PASSES,
+    Body,
+    FusedPasses,
+    Scheme,
+    SteadyStep,
+    StepKind,
+)
 from NLSE.kernels.fused_axis import PassShape, Stepped
 
 N = 256  # the shortest of LENGTHS
@@ -33,10 +40,19 @@ TILE_COST = 0.5  # a column off the cheapest tile, over a point off its slots
 # What is stepped, a grid's field, and a batch of lines.
 GRID = StepKind((N, N), 2)
 BATCH_OF_LINES = StepKind((LINES, N), 1)
-# The kernels a Lie step may launch on the backend's own path.
+# One field on a grid, its linear step known per axis, in each scheme.
+PER_AXIS, NONLOCAL, RK4 = (
+    StepKind((N, N), 2, scheme=scheme, per_axis=True) for scheme in Scheme
+)
+SMOOTHED = 60e-6  # m, a non-local response's length
+# The kernels a step may launch on the backend's own path.
 STEP_KERNELS = (
     "linear_increment_step",
     "linear_nonlinear_step",
+    "linear_step",
+    "nl_prop",
+    "nl_prop_without_V",
+    "rk4_stage_fused",
     "split_step_fused",
     "square_mod_nl_prop",
     "square_mod_nl_prop_v",
@@ -82,7 +98,7 @@ class StandInDevice:
         """Return the shape: a stand-in pass."""
         return shape
 
-    def seconds_of(self, step, calls, *, warmup):
+    def seconds_of(self, step, calls, *, warmup, looped=True):
         """Return what the calls cost."""
         self.calls.append(calls)
         return calls * self._cost(step)
@@ -136,6 +152,9 @@ def forbid(*args, **kwargs):
         StepKind((2, N, N), 2, stepped=Stepped.PAIR),
         StepKind((2, N), 1, stepped=Stepped.PAIR),
         StepKind((2, N, N), 2, stepped=Stepped.POLARITON),
+        PER_AXIS,
+        NONLOCAL,
+        RK4,
     ],
     ids=str,
 )
@@ -169,6 +188,7 @@ def test_runs_that_differ_have_entries_of_their_own():
         StepKind((2, N), 2, stepped=Stepped.PAIR),
         StepKind((2, N), 2, stepped=Stepped.POLARITON),
         StepKind((2, N), 2, fused=True),
+        *(StepKind((2, N), 2, scheme=scheme, per_axis=True) for scheme in Scheme),
     ]
     keys = {pass_tuning._cache_key(kind, StandInDevice()) for kind in kinds}
     keys.add(pass_tuning._cache_key(plane, StandInDevice(name="another")))
@@ -191,9 +211,12 @@ def as_library(kind, device, *, asked):
 
 @pytest.mark.parametrize("sweep", [False, True], ids=["one", "a sweep"])
 @pytest.mark.parametrize("well", [False, True], ids=["no V", "a potential"])
-@pytest.mark.parametrize("solver", [NLSE_1d, NLSE])
+@pytest.mark.parametrize(
+    ("solver", "scheme"),
+    [(NLSE_1d, Scheme.LOCAL), *((NLSE, scheme) for scheme in Scheme)],
+)
 def test_the_library_step_raced_is_the_solver_s(
-    solver, well, sweep, device, monkeypatch
+    solver, scheme, well, sweep, device, monkeypatch
 ):
     """The race launches the kernels a run of the kind asked about launches."""
     asked, calls = [], set()
@@ -212,13 +235,34 @@ def test_the_library_step_raced_is_the_solver_s(
         shape = (LINES, *grid)
         simu.n2 = simu.n2 * np.linspace(1, 2, LINES).reshape(-1, *(1 for _ in grid))
     field = np.ones(shape, np.complex64)
-    simu.out_field(field, STEP, STEP, verbose=False, plot=False)
+    method = Method.RK4 if scheme is Scheme.RK4 else Method.SPLIT_STEP
+    if scheme is Scheme.NONLOCAL:
+        simu.nl_length = SMOOTHED
+    simu.out_field(field, STEP, STEP, verbose=False, plot=False, method=method)
     run, kind = set(calls), asked[0]
     calls.clear()
     steady = SteadyStep(device, kind)
-    steady.on_library(steady.plans()[0])()
+    steady.on_library(steady.plans()[0]).launch()
     assert calls == run
     assert kind.shape == shape and not (kind.fused and len(grid) == 1)
+    assert kind.scheme is scheme and kind.per_axis == (len(grid) > 1)
+
+
+@pytest.mark.parametrize("batch", [(), (LINES,)], ids=["one", "a batch"])
+@pytest.mark.parametrize("scheme", Scheme)
+def test_the_one_axis_passes_raced_run_a_field_of_zeros(scheme, batch, device):
+    """A pass along each axis, and what a run repeats, within their buffers."""
+    shape = (*batch, N, 2 * N)
+    kind = StepKind(shape, 2, potential=True, scheme=scheme, per_axis=True)
+    steady = SteadyStep(device, kind)
+    passes = AXIS_PASSES[scheme](steady)
+    line = device.built(PassShape(2 * N, 8, pad_shift=0))
+    column = device.built(PassShape(N, 8, 2, pad_shift=0))
+    body = passes.body(line, column)
+    for launch in (passes.line(line), passes.column(column), body.launch):
+        launch()
+    assert not np.any(device.backend.to_numpy(steady.field))
+    assert body.steps == (1 if scheme is Scheme.RK4 else 2)
 
 
 def launch_small_groups(passes, name, *call, launch):
@@ -239,7 +283,7 @@ def test_a_shape_the_driver_refuses_is_passed_over(device, monkeypatch):
     small = functools.partialmethod(launch_small_groups, launch=passes._launch)
     monkeypatch.setattr(passes, "_launch", small)
     steady = SteadyStep(device, BATCH_OF_LINES)
-    line = pass_tuning._fastest(N, (1,), device, steady.line)
+    line = pass_tuning._fastest(N, (1,), device, FusedPasses(steady).line)
     assert line.threads <= SMALL_GROUP
 
 
@@ -289,7 +333,7 @@ class OnceDevice(StandInDevice):
         super().__init__(cost=cost_of_shape)
         self._probed = set()
 
-    def seconds_of(self, step, calls, *, warmup):
+    def seconds_of(self, step, calls, *, warmup, looped=True):
         """Return what the calls cost, a second probe refused."""
         if calls == 1:
             if step in self._probed or step.tile != self.widest:
@@ -305,11 +349,11 @@ def test_a_shape_whose_tiles_no_longer_run_keeps_its_widest():
     assert best == PassShape(N, CHEAPEST_SLOTS, device.widest, 1, pad_shift=4)
 
 
-class StandInStep:
-    """A ``SteadyStep`` whose passes and library's step are costs in s."""
+class StandInPasses:
+    """A family of passes whose launches are costs in s, its step ``share`` of 1 s."""
 
-    def __init__(self, device, kind, *, share, plans):
-        self._share, self._plans = share, plans
+    def __init__(self, steady, *, step):
+        self._share, self._steps = steady.shares[step], 2 if step is Step.AXES else 1
 
     def line(self, shape):
         """Return a line pass's cost."""
@@ -317,9 +361,18 @@ class StandInStep:
 
     column = line
 
-    def passes(self, line, column):
-        """Return the passes' step's cost."""
-        return self._share
+    def body(self, line, column):
+        """Return what a run repeats, or fail as a device does."""
+        if isinstance(self._share, Exception):
+            raise self._share
+        return Body(self._share * self._steps, self._steps)
+
+
+class StandInStep:
+    """A ``SteadyStep`` whose library's step costs 1 s."""
+
+    def __init__(self, device, kind, *, shares, plans):
+        self.kind, self.shares, self._plans = kind, shares, plans
 
     def plans(self):
         """Return the backend's plans, or fail as they do."""
@@ -329,13 +382,18 @@ class StandInStep:
 
     def on_library(self, plan):
         """Return the library's step's cost."""
-        return 1.0
+        return Body(1.0)
 
 
-def stand_in_step(monkeypatch, share, plans):
-    """Have the tuner time a ``StandInStep``."""
-    step = functools.partial(StandInStep, share=share, plans=plans)
+def stand_in_step(monkeypatch, plans, fused=None, axes=None):
+    """Have the tuner time stand-ins: each family's share of the library's step."""
+    shares = {Step.PASSES: fused, Step.AXES: axes}
+    step = functools.partial(StandInStep, shares=shares, plans=plans)
     monkeypatch.setattr(pass_tuning, "SteadyStep", step)
+    by_axis = functools.partial(StandInPasses, step=Step.AXES)
+    monkeypatch.setattr(pass_tuning, "AXIS_PASSES", dict.fromkeys(Scheme, by_axis))
+    passes = functools.partial(StandInPasses, step=Step.PASSES)
+    monkeypatch.setattr(pass_tuning, "FusedPasses", passes)
 
 
 @pytest.mark.parametrize(
@@ -346,7 +404,7 @@ def test_the_passes_serve_only_where_they_beat_the_library_clearly(
     share, winner, monkeypatch, capsys
 ):
     """By more than the rounds' noise; the message names the winner."""
-    stand_in_step(monkeypatch, share, ["a plan"])
+    stand_in_step(monkeypatch, ["a plan"], share)
     device = StandInDevice(cost=float)
     best = pass_tuning._measured(GRID, device)
     assert best.step is winner and best.raced
@@ -356,13 +414,63 @@ def test_the_passes_serve_only_where_they_beat_the_library_clearly(
     assert f"Stand-in step on {N}x{N}: {said}." in capsys.readouterr().out
 
 
-def test_the_fastest_of_several_steps_wins():
-    """The race takes any number of named steps."""
-    slow, fast = (Choice(Step.PASSES, PASS._replace(slots=slots)) for slots in (2, 4))
-    device = StandInDevice(cost=float)
-    steady = StandInStep(device, GRID, share=None, plans=["a plan"])
-    assert pass_tuning._winner({slow: 0.9, fast: 0.5}, steady, device) == fast
-    assert pass_tuning._winner({fast: 0.5, slow: 0.9}, steady, device) == fast
+@pytest.mark.parametrize(
+    ("kind", "fused", "axes", "winner"),
+    [
+        (PER_AXIS, 0.9, 0.5, Step.AXES),
+        (PER_AXIS, 0.5, 0.9, Step.PASSES),
+        (PER_AXIS, 1.0, 1.0, Step.LIBRARY),
+        (GRID, 0.9, 0.5, Step.PASSES),
+        (GRID, 1.0, 0.5, Step.LIBRARY),
+        (NONLOCAL, 0.5, 0.9, Step.AXES),
+        (NONLOCAL, 0.5, 1.0, Step.LIBRARY),
+        (RK4, 0.5, 0.9, Step.AXES),
+        (RK4, 0.5, 1.0, Step.LIBRARY),
+    ],
+)
+def test_the_fastest_step_a_kind_takes_wins(
+    kind, fused, axes, winner, tmp_path, monkeypatch
+):
+    """A step's time against a step's, and never by passes the kind is not in."""
+    device = StandInDevice(tmp_path / "tuning.json", cost=float)
+    stand_in_step(monkeypatch, ["a plan"], fused, axes)
+    best = pass_tuning.choice(kind, device)
+    assert best.step is winner
+    pass_tuning._SETTLED.clear()  # as a new process
+    monkeypatch.setattr(pass_tuning, "_measured", forbid)
+    assert pass_tuning.choice(kind, device) == best
+
+
+@pytest.mark.parametrize("error", [MemoryError("full"), RuntimeError("no build")])
+@pytest.mark.parametrize("failing", [Step.PASSES, Step.AXES])
+def test_a_family_that_fails_leaves_the_others_in_the_race(
+    failing, error, tmp_path, monkeypatch, capsys
+):
+    """The other wins, and is cached unless memory may be free in the next run."""
+    shares = {"fused": 0.5, "axes": 0.5}
+    shares["fused" if failing is Step.PASSES else "axes"] = error
+    device = StandInDevice(tmp_path / "tuning.json", cost=float)
+    stand_in_step(monkeypatch, ["a plan"], **shares)
+    best = pass_tuning.choice(PER_AXIS, device)
+    other = Step.AXES if failing is Step.PASSES else Step.PASSES
+    assert best.step is other
+    assert device.tuning_path().exists() == isinstance(error, RuntimeError)
+    assert f"{pass_tuning.WINNERS[failing]} were not timed" in capsys.readouterr().out
+
+
+def test_an_entry_of_passes_a_kind_is_not_in_is_measured_again(tmp_path, monkeypatch):
+    """A cache naming the one-axis passes for a step they do not take is no choice."""
+    device = StandInDevice(tmp_path / "tuning.json")
+    axes = dataclasses.replace(PASSES, step=Step.AXES)
+    kinds = {PER_AXIS: axes, NONLOCAL: axes, RK4: axes, GRID: LIBRARY}
+    entries = {
+        pass_tuning._cache_key(kind, device): pass_tuning._entry(axes) for kind in kinds
+    }
+    cache = {"version": pass_tuning.CACHE_VERSION, "entries": entries}
+    device.tuning_path().write_text(json.dumps(cache))
+    again = functools.partial(measured_as, LIBRARY)
+    monkeypatch.setattr(pass_tuning, "_measured", again)
+    assert {kind: pass_tuning.choice(kind, device) for kind in kinds} == kinds
 
 
 @pytest.mark.parametrize("error", [MemoryError("full"), RuntimeError("no plan")])
@@ -371,11 +479,11 @@ def test_a_library_step_that_cannot_be_timed_leaves_the_passes(
 ):
     """The passes measured serve this process, and the next measures again."""
     device = StandInDevice(tmp_path / "tuning.json", cost=float)
-    stand_in_step(monkeypatch, 0.5, error)
+    stand_in_step(monkeypatch, error, 0.5)
     best = pass_tuning.choice(GRID, device)
     assert best.step is Step.PASSES and best.line and best.column
     assert not device.tuning_path().exists()
-    stand_in_step(monkeypatch, 2.0, ["a plan"])
+    stand_in_step(monkeypatch, ["a plan"], 2.0)
     assert pass_tuning.choice(GRID, device) == best
     pass_tuning._SETTLED.clear()
     assert pass_tuning.choice(GRID, device) == LIBRARY
@@ -385,7 +493,7 @@ def test_a_library_step_that_cannot_be_timed_leaves_the_passes(
 @pytest.mark.parametrize("missing", [N, 2 * N], ids=["the line", "the column"])
 def test_the_library_steps_a_shape_a_pass_does_not_fit(missing, monkeypatch):
     """No line or no column shape: there is nothing to race."""
-    stand_in_step(monkeypatch, 0.5, ["a plan"])
+    stand_in_step(monkeypatch, ["a plan"], 0.5)
     device = StandInDevice(cost=float)
     monkeypatch.setattr(device, "fits", functools.partial(is_not_of_length, missing))
     assert pass_tuning._measured(StepKind((2 * N, N), 2), device) == LIBRARY
@@ -424,7 +532,7 @@ def forget(*args):
 def test_a_short_step_is_timed_over_more_calls():
     """A timing lasts the seconds asked for: a GPU just woken answers slowly."""
     device = StandInDevice(cost=float)
-    each = pass_tuning._timed(CALL_SECONDS, device, SECONDS)
+    each = pass_tuning._timed(Body(CALL_SECONDS), device, SECONDS)
     assert each == pytest.approx(CALL_SECONDS)
     more = pytest.approx(SECONDS / CALL_SECONDS, abs=1)
     assert device.calls == [pass_tuning.TUNE_STEPS, more]
@@ -433,7 +541,7 @@ def test_a_short_step_is_timed_over_more_calls():
 @pytest.mark.parametrize(
     "broken",
     [
-        {"version": "4"},
+        {"version": "5"},
         {"line": [N, 3, 1, 2, 0]},
         {"line": [N // 2, 8, 1, 2, 0]},
         {"line": [N, 8, 1, 2, 4]},
