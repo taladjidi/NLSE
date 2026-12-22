@@ -1232,15 +1232,12 @@ class NLSE(Propagator, StepSize, ChiRun, RungeKutta4):
             ValueError: Naming the parameter, if one does not broadcast against
                 the grid or its batch against the others, before anything runs.
         """
-        held = {
-            self._parameter_name(name): getattr(self, name)
-            for name in (*self._MEDIUM_SLOTS, *self._potential_attrs)
-        }
         batch = field_batch
         if self.chi is not None:
             batch = self._broadcast_batches(batch, self.chi.chi.shape[:-1], "chi")
         rank = len(self._last_axes)
-        for name, value in held.items():
+        for name in (*self._MEDIUM_SLOTS, *self._potential_attrs):
+            value = getattr(self, name)
             shape = np.shape(value)
             self._broadcast_batches(self._grid_shape, shape[len(shape) - rank :], name)
             batch = self._broadcast_batches(batch, self._parameter_batch(value), name)
@@ -1252,7 +1249,8 @@ class NLSE(Propagator, StepSize, ChiRun, RungeKutta4):
         Args:
             shape (tuple): The run's batch so far, or the grid.
             other (tuple): A parameter's batch, or its grid axes.
-            name (str): The parameter's public name, for the message.
+            name (str): The parameter's slot or public name; the message gives
+                the public one.
 
         Returns:
             tuple: Their broadcast.
@@ -1264,7 +1262,8 @@ class NLSE(Propagator, StepSize, ChiRun, RungeKutta4):
             return np.broadcast_shapes(shape, other)
         except ValueError:
             raise ValueError(
-                f"{name} of axes {other} does not broadcast against {shape}: a "
+                f"{self._parameter_name(name)} of axes {other} does not broadcast "
+                f"against {shape}: a "
                 f"parameter lines up with the field's batch or with its grid of "
                 f"{self._grid_shape}"
             ) from None

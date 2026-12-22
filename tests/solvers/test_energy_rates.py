@@ -6,7 +6,8 @@ from unittest import mock
 import numpy as np
 import pytest
 from helpers import AVAILABLE_BACKENDS, make
-from NLSE import CNLSE, DDGPE, NLSE, CNLSE_1d, Method, NLSE_1d, Splitting
+from NLSE import CNLSE, DDGPE, NLSE, CNLSE_1d, Method, NLSE_1d, Splitting, adapt_delta_z
+from NLSE.solvers.chi_medium import ChiTable
 
 N = 64
 L = 1e-3
@@ -563,3 +564,68 @@ def test_a_call_reduces_the_rates_once(backend_name, cls, method, splitting, del
         f"{cls.__name__} {method}/{splitting} on {backend_name} took the "
         f"kinetic rate {kinetic.call_count} times in one call"
     )
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+def test_adapt_delta_z_reduces_the_field_once(backend_name):
+    """The peak and the step's ceilings come from one pass over the field.
+
+    Args:
+        backend_name (str): Backend to run on.
+    """
+    simu, field = prepared(NLSE, backend_name, signed_potential(NLSE))
+    simu._current_delta_z = L / 100
+    with (
+        mock.patch.object(
+            NLSE, "_field_moments", autospec=True, side_effect=NLSE._field_moments
+        ) as reductions,
+        mock.patch.object(
+            NLSE,
+            "_interaction_peaks",
+            autospec=True,
+            side_effect=NLSE._interaction_peaks,
+        ) as peaks,
+    ):
+        assert adapt_delta_z(simu, field, 0.0, 0, 1, []) is not None
+    assert reductions.call_count == 1
+    assert peaks.call_count == 0
+
+
+def assert_reduced_alike(simu, field):
+    """``_peak_and_rates`` is the two reductions it replaces, to the bit."""
+    apart = simu._max_interaction_rate(field), simu._real_space_rates(field)
+    assert simu._peak_and_rates(field) == apart
+
+
+@pytest.mark.parametrize("batch", [False, True], ids=["one", "batch"])
+@pytest.mark.parametrize("cls", [NLSE, CNLSE])
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+def test_the_peak_and_rates_are_those_reduced_apart(backend_name, cls, batch):
+    """One simulation and a batch of ``n2``.
+
+    Args:
+        backend_name (str): Backend to run on.
+        cls (type): Solver class.
+        batch (bool): Whether ``n2`` carries a batch axis.
+    """
+    if batch:
+        assert_reduced_alike(*batched(backend_name, "n2", cls))
+    else:
+        assert_reduced_alike(*prepared(cls, backend_name))
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+def test_the_peak_leaves_out_the_chi_table_s_phase(backend_name):
+    """With a chi(I) table too, whose phase only the rates' ``peak`` holds.
+
+    Args:
+        backend_name (str): Backend to run on.
+    """
+    simu, field = prepared(NLSE, backend_name)
+    chi = np.full(2, 1e-6 + 0j)
+    simu.chi = ChiTable(
+        ln_intensity_min=0.0, ln_step=1.0, chi=chi, chi_zero=np.array(1e-6 + 0j)
+    )
+    assert_reduced_alike(simu, field)
+    peak, rates = simu._peak_and_rates(field)
+    assert rates["peak"] > peak
