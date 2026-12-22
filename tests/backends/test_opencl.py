@@ -659,7 +659,7 @@ def _record_upload(seen, original, values, device):
     return original(values, device)
 
 
-def _fixed_choice(shape, axes, device, *, potential):
+def _fixed_choice(shape, axes, device, *, potential, stepped):
     """Stand for the tuner: 8 points a thread, one column a group, the passes serve."""
     column = PassShape(shape[-2], 8, pad_shift=0)
     return cl_tuning.Choice(PassShape(shape[-1], 8, pad_shift=0), column)
@@ -761,7 +761,7 @@ splitting = Splitting.STRANG if case == "coupled" else Splitting.LIE
 nl_length = 1e-4 if case == "nonlocal" else 0
 
 
-def fixed_choice(shape, axes, device, *, potential):
+def fixed_choice(shape, axes, device, *, potential, stepped):
     column = PassShape(shape[-2], 8, pad_shift=0)
     return cl_tuning.Choice(PassShape(shape[-1], 8, pad_shift=0), column)
 

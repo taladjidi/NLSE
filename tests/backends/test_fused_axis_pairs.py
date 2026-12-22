@@ -131,7 +131,7 @@ def on_device(gpu, seg):
     steps = tuple(
         dataclasses.replace(
             step,
-            propagator=put(gpu, step.propagator),
+            linear=put(gpu, step.propagator),
             # a flat exciton's factor stays on the host
             factors=step.factors if is_flat(step) else put(gpu, step.factors),
         )
