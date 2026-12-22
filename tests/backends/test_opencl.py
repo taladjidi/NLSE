@@ -4,6 +4,7 @@ import functools
 import gc
 import subprocess
 import sys
+import threading
 import weakref
 from pathlib import Path
 
@@ -23,6 +24,8 @@ OpenCLBackend = pytest.importorskip("NLSE.backends.opencl").OpenCLBackend
 cl = pytest.importorskip("pyopencl")
 cla = pytest.importorskip("pyopencl.array")
 cl_kernels = pytest.importorskip("NLSE.kernels.cl")
+cl_fused_axis = pytest.importorskip("NLSE.kernels.cl_fused_axis")
+cl_backend = pytest.importorskip("NLSE.backends.opencl")
 VkFFTApp = pytest.importorskip("pyvkfft.opencl").VkFFTApp
 
 # Relative error of add_to_component against numpy: float32 rounding of one
@@ -758,15 +761,140 @@ def test_every_launch_holds_the_lock(monkeypatch):
     assert not cl_kernels.LAUNCH_LOCK._is_owned()
 
 
+def _record_hook(held, kernel, queue, global_size, local_size, *args, wait_for=None):
+    """A user's array-kernel hook that notes whether the launch lock is held."""
+    held.append(cl_kernels.LAUNCH_LOCK._is_owned())
+    return kernel(queue, global_size, local_size, *args, wait_for=wait_for)
+
+
+def test_a_hook_set_before_ours_runs_under_the_lock(monkeypatch):
+    """The array-kernel hook NLSE found at import is still called, lock held."""
+    held = []
+    hook = functools.partial(_record_hook, held)
+    monkeypatch.setattr(cl_kernels, "_ARRAY_KERNEL_HOOK", hook)
+    field = get_backend("CL").from_numpy(np.ones(4, np.complex64))
+    field * field
+    assert held == [True]
+
+
+class HoldCounter:
+    """A re-entrant lock counting the times it is taken from free; one thread only."""
+
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.depth = 0
+        self.holds = 0
+
+    def __enter__(self):
+        """Take the lock, counting a new hold where it was free."""
+        self.lock.acquire()
+        self.holds += self.depth == 0
+        self.depth += 1
+
+    def __exit__(self, *exc):
+        """Release one level."""
+        self.depth -= 1
+        self.lock.release()
+
+
+def _record_hold(counter, transfers, original, *args, **kwargs):
+    """A transfer that also notes the hold it runs in, 0 where in none."""
+    transfers.append(counter.holds if counter.depth else 0)
+    return original(*args, **kwargs)
+
+
+def _scratch_call(method, backend, value):
+    """Return a kernels method, bound to arguments that make it launch.
+
+    Args:
+        method (str): Name of the OpenCLKernels method.
+        backend (OpenCLBackend): The backend.
+        value (float): The held scales' value: a new one is uploaded again.
+
+    Returns:
+        functools.partial: The call.
+    """
+    kernels = backend.kernels
+    grid = (LOCK_GRID, LOCK_GRID)
+    pair = backend.from_numpy(np.ones((2, *grid), np.complex64))
+    field = backend.from_numpy(np.ones(grid, np.complex64))
+    zeros = backend.from_numpy(np.zeros(grid, np.complex64))
+    plan = backend.build_fft(grid, (-2, -1), np.complex64)[0]
+    pair_plan = backend.build_fft((2, *grid), (-2, -1), np.complex64)[0]
+    match method:
+        case "linear_increment_step":
+            args = (field, zeros, plan)
+        case "intensity_moments":
+            args = (pair, 2)
+        case "split_step_fused":
+            args = (field, zeros, None, *INCREMENT_PHYSICS, Splitting.LIE, plan)
+        case "split_step_coupled_fused":
+            physics = COUPLED_PHYSICS[:-1]
+            args = (pair, zeros, None, None, LOCK_STEP, *physics, Splitting.LIE)
+            args = (*args, pair_plan)
+        case "radial_multiply":
+            real = np.ones(grid, np.float32)
+            matrix, scale = backend.from_numpy(real), backend.from_numpy(real[0].copy())
+            multiplier = backend.from_numpy(np.ones(LOCK_GRID, np.complex64))
+            args = (field, multiplier, matrix, scale, False)
+        case "add_to_component":
+            batch = backend.from_numpy(np.zeros((3, 2, *grid), np.complex64))
+            scales = np.full(3, value, np.complex64)
+            args = (batch, 1, 2, field, scales)
+        case "add_noise":
+            args = (pair, 2, np.full(2, value, np.float32), 0, 0)
+    return functools.partial(getattr(kernels, method), *args)
+
+
+@pytest.mark.parametrize(
+    "method",
+    [
+        "linear_increment_step",
+        "intensity_moments",
+        "split_step_fused",
+        "split_step_coupled_fused",
+        "radial_multiply",
+        "add_to_component",
+        "add_noise",
+    ],
+)
+def test_a_scratch_buffer_is_filled_and_read_in_one_hold(monkeypatch, method):
+    """No other thread gets in between the launches that share a held buffer."""
+    backend = get_backend("CL")
+    # Built before counting: only the launches' holds are left.
+    _scratch_call(method, backend, 1.0)()
+    call = _scratch_call(method, backend, 2.0)
+    counter, transfers = HoldCounter(), []
+    for module in (cl_kernels, cl_fused_axis, cl_backend):
+        monkeypatch.setattr(module, "LAUNCH_LOCK", counter)
+    # The host transfers take no lock of their own, so the count alone misses
+    # them where there is one launch: the scales' upload, and the moments'
+    # saturation written and partials read back.
+    match method:
+        case "add_to_component" | "add_noise":
+            owner, name, expected = backend.kernels, "_upload_scales", [1]
+        case "intensity_moments":
+            owner, name, expected = cl_kernels.cl, "enqueue_copy", [1, 1]
+        case _:
+            owner, name, expected = backend.kernels, "_upload_scales", []
+    transfer = functools.partial(_record_hold, counter, transfers, getattr(owner, name))
+    monkeypatch.setattr(owner, name, transfer)
+    call()
+    assert counter.holds == 1
+    assert transfers == expected
+
+
 # Run in a child Python: a race here is a segfault, which would take pytest down.
 TWO_THREADS = """
+import functools
 import sys
 import threading
 
 import numpy as np
-from helpers import fixed_choice
+from helpers import fixed_choice, spy_open_segment
 from NLSE import CNLSE, NLSE, Method, Splitting
 from NLSE.backends import pass_tuning
+from NLSE.backends.opencl import OpenCLBackend
 
 N, STEPS, STEP, ROUNDS, RTOL = 128, 100, 1e-4, 3, 1e-6
 case, dtype = sys.argv[1], np.dtype(sys.argv[2])
@@ -775,9 +903,14 @@ splitting = Splitting.STRANG if case == "coupled" else Splitting.LIE
 nl_length = 1e-4 if case == "nonlocal" else 0
 
 
+opened = []
+
 if case == "passes":
     N, STEPS = 256, 50
     pass_tuning.choice = fixed_choice
+    OpenCLBackend.open_segment = functools.partialmethod(
+        spy_open_segment, serve=OpenCLBackend.open_segment, taken=opened
+    )
 
 
 def build(power):
@@ -822,6 +955,8 @@ for _ in range(ROUNDS):
         tol = 0 if exact else RTOL * np.abs(expected).max()
         error = np.abs(got - expected).max()
         assert error <= tol, f"off by {error} (tolerance {tol})"
+if case == "passes":
+    assert opened and all(opened), f"the passes did not serve: {opened}"
 """
 
 

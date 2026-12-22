@@ -85,9 +85,12 @@ INCREMENT_DTYPE = np.dtype(np.complex64)
 # dropped first: a run steps one shape, and a second solver sharing the backend
 # from another thread steps without allocating (256 MiB a buffer at 2048² x8).
 INCREMENT_BUFFERS = 2
-# Held by every launch, which sets arguments and then enqueues, and across the
-# launches that share a held scratch buffer: all threads share the kernels.
+# Held by every launch (arguments set, then enqueued) and across launches sharing
+# a scratch buffer. Not covered: PyOpenCL's reductions and take/put launch their
+# own kernels directly, so a callback using them from two threads takes it itself.
 LAUNCH_LOCK = threading.RLock()
+# The array kernels' hook set before this import, or None: run under LAUNCH_LOCK.
+_ARRAY_KERNEL_HOOK = cla.ARRAY_KERNEL_EXEC_HOOK
 
 
 def _check_double_support(context):
@@ -309,12 +312,16 @@ class LockedKernel:
 def _launch_array_kernel(kernel, queue, global_size, local_size, *args, wait_for=None):
     """Launch one of PyOpenCL's array kernels as it would, one thread at a time."""
     with LAUNCH_LOCK:
-        return kernel(queue, global_size, local_size, *args, wait_for=wait_for)
+        if _ARRAY_KERNEL_HOOK is None:
+            return kernel(queue, global_size, local_size, *args, wait_for=wait_for)
+        else:
+            return _ARRAY_KERNEL_HOOK(
+                kernel, queue, global_size, local_size, *args, wait_for=wait_for
+            )
 
 
-# PyOpenCL caches its array kernels per context. A hook already set is its owner's.
-if cla.ARRAY_KERNEL_EXEC_HOOK is None:
-    cla.ARRAY_KERNEL_EXEC_HOOK = _launch_array_kernel
+# PyOpenCL caches its array kernels per context.
+cla.ARRAY_KERNEL_EXEC_HOOK = _launch_array_kernel
 
 
 def _typed_kernel(program, name, dtypes):
@@ -514,7 +521,7 @@ class OpenCLKernels:
             V (cla.Array or None): The potential.
 
         Returns:
-            cl.Kernel: The no-V, real-V or complex-V twin.
+            LockedKernel: The no-V, real-V or complex-V twin.
         """
         if V is None:
             return kernels[base]
@@ -1081,7 +1088,7 @@ class OpenCLKernels:
             dtype (np.dtype): Complex type of the field.
 
         Returns:
-            tuple: The ``cl.Kernel``, and the items of a group.
+            tuple: The ``LockedKernel``, and the items of a group.
         """
         dtype = np.dtype(dtype)
         if dtype not in self._moment_kernels:
@@ -1129,7 +1136,7 @@ class OpenCLKernels:
             dtype (np.dtype): Complex type of the field.
 
         Returns:
-            tuple: The ``cl.Kernel``, and the items of a group: ``RADIAL_GROUP``
+            tuple: The ``LockedKernel``, and the items of a group: ``RADIAL_GROUP``
                 or the largest power of two the kernel may run on this device.
         """
         dtype = np.dtype(dtype)
@@ -1248,7 +1255,7 @@ class OpenCLKernels:
             name (str): ``"chi_medium"`` or ``"chi_noise_scales"``.
 
         Returns:
-            tuple: The ``cl.Kernel``, and the items of a group: ``moments.GROUP``
+            tuple: The ``LockedKernel``, and the items of a group: ``moments.GROUP``
                 or the largest power of two the kernel may run on this device.
         """
         dtype = np.dtype(dtype)

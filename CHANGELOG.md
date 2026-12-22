@@ -130,6 +130,10 @@
   `TypeError` on a window-sized CuPy intensity in 6.0.0 and 6.0.1: alkalichi
   `5844853` reads a device intensity through `ak_cuda_copy` instead of
   `np.asarray`, one host copy of the window per slab.
+- **Two threads may run solvers on the OpenCL backend at once.** They shared
+  kernel objects and VkFFT plans whose arguments are set just before each
+  launch: RK4 in two threads crashed Python, a split step could return a wrong
+  field. Every launch now holds one lock.
 
 ## 6.0.1 — 2026-12-18
 
