@@ -1632,6 +1632,35 @@ It now holds the factors, and builds the grid at the first read. Propagators
 held after three step sizes at 4096², complex64 (M3 Max): MLX 512 to 0.4 MiB,
 OpenCL 640 to 384 MiB, whose last, shorter step still reads its grid.
 
+### An adapted step reads the field once, on the device (2026-12-22)
+
+`adapt_delta_z` asks two things of the field at each call: its peak interaction
+rate, for the step's cap, and its three energy rates, for the step. Each came
+from a reduction of its own, and a coupled field was copied to the host for the
+first.
+
+- **One reduction.** `intensity_moments` holds the peak beside the sums, so the
+  scalar solvers take both answers from one launch.
+- **The pair's peak on the device.** The coupled rate, max(|g11| I1 + |g12| I2,
+  |g21| I1 + |g22| I2) / (1 + I1/Isat1 + I2/Isat2), need not peak where either
+  intensity does, so no moment gives it: `pair_peak` reduces it point by point,
+  with the moments' 64 groups a member, and a batch and its members alone agree
+  to the bit. The GPUs carry the rate's square root, scaled by the point's
+  largest part, so |A|² may leave float32's range. They are within 2.1e-7 of the
+  float64 host result, the CPU within 4.1e-16. The RK4 limit reads it too. At
+  1024² `complex64` on the M3 Max: 4.7 to 0.93 ms on MLX, 5.9 to 1.0 on OpenCL,
+  4.4 to 0.44 on the CPU.
+- **The propagator from its factors.** A new step size uploads one factor an
+  axis, and the grid is built only where a kernel reads it.
+- **Small OpenCL uploads.** PyOpenCL's `to_device` waited 0.72 ms on the M3 Max
+  for a factor of 8 KB, behind the work in the queue. Where the device shares the
+  host's memory, an array of 8 MB or less goes in at the buffer's creation, which
+  copies it at once ([`CL_MEM_COPY_HOST_PTR`](https://registry.khronos.org/OpenCL/sdk/3.0/docs/man/html/clCreateBuffer.html)):
+  0.010 to 0.015 ms. On the RTX 3050 creation was no faster (0.25 against 0.21 ms
+  for 8 KB, 68 to 70 against 23 for 128 MB), so `to_device` stays there.
+
+@@ADAPT@@
+
 ### The split step's limit in closed form (2026-12-22)
 
 **Problem.** The limit of 1 rad of linear phase at the grid's corner set the step
@@ -4521,11 +4550,31 @@ The tuner measures the thread count and the unblocked step
 (`cpu_blocking.json`, version 11: one more measure a grid), not the three FFTW
 passes: they never win where both can run. On the Ryzen, at the threads each
 tuner picked, they take 3.90, 15.7 and 68.1 ms at 1024², 2048² and 4096²,
-the new passes 1.82, 8.26 and 37.3. A run opens and closes with a pass of its own, so
-short ones gain less: 2.75 and 12.1 ms a step at 1024² and 2048² in runs of one
-step, 2.11 and 9.59 in runs of 4 (4 threads, best median of 5 rounds, load 5 to 8).
+the new passes 1.82, 8.26 and 37.3. A run opens and closes with
+a pass of its own, so short ones gain less: 2.75 and 12.1 ms a step at 1024² and
+2048² in runs of one step, 2.11 and 9.59 in runs of 4 (4 threads, best median of 5
+rounds, load 5 to 8).
 FFTW and the three blocked passes keep the other lengths. The linear step of
 coupled, non-local and chi(I) runs goes through the same passes, one step at a time.
+
+**A run on the CPU goes 0.5 s between two chances to stop** (2026-12-22).
+`out_field` cut a run into native calls of 0.1 s so that Ctrl-C lands between two:
+at 4096² on the Ryzen that is two steps a call, each call paying its opening and
+closing passes, about 12 ms. ms a step by the length of a call, `complex64`, loss
+and saturation in the medium, minimum and median of 4 rounds in one process (time
+of 2n steps less that of n, load 9 to 10):
+
+| run | grid | 0.1 s | 0.25 s | 0.5 s | 1 s |
+|---|---|---|---|---|---|
+| Lie | 1024² | 1.79, 1.79 | 1.79, 1.89 | 1.76, 1.76 | 1.75, 1.76 |
+| Lie | 2048² | 8.53, 8.50 | 8.18, 8.20 | 8.06, 8.07 | 8.02, 8.05 |
+| Lie | 4096² | 44.8, 44.6 | 38.6, 39.1 | 36.3, 37.3 | 35.8, 35.0 |
+| RK4 | 2048² | 53.8, 55.0 | 48.2, 48.4 | 47.7, 47.8 | 47.1, 47.1 |
+| RK4 | 4096² | 265, 280 | 261, 284 | 274, 279 | 249, 265 |
+
+At 0.5 s a Lie step is within 7 % of the 1 s one at 4096² and Ctrl-C still answers
+in half a second; RK4 at 4096² takes one step a call up to 0.5 s. The GPU
+backends keep 0.1 s, since a longer launch holds the display.
 
 @@TABLE1@@
 
@@ -8039,18 +8088,10 @@ cannot fuse, because CuPy's one-dimensional plan path raises on the way into
 not a cuFFT limit, so it may fix itself. Reaching `PlanNd` for a rank-1
 transform, if it accepts one, would sidestep it without waiting.
 
-**An `alpha == 0` branch for `_nl_prop` and `_square_mod_nl_prop_v`.** They call
-`_mul_cexp` unconditionally, but with a real potential and no loss their
-exponent is purely imaginary, so they could take `_rotate` alone and skip the
-exponential entirely — the branch `_nl_prop_without_V` and `_square_mod_nl_prop`
-already have. Closed on CPU since: those numba functions are gone, and the
-native kernels take a lossless real potential as a rotation alone
-(`SolvedV<false>` with `mul_cis`, `native/cpu/kernels_isa.cpp`).
-
 **RK4's copy before each CPU transform.** Closed for the grids of powers of two
-("RK4 in the mixed domain on the CPU"); what follows holds for the runs still on
-the host path. A slope starts with `k[:] = A_in`
-(`_RK4_rhs` in `solvers/nlse.py`), a single-threaded numpy copy, because the
+("RK4 in the mixed domain on the CPU"); left for the other lengths and for coupled,
+non-local and chi(I) runs. A slope starts with `k[:] = A_in`
+(`_RK4_rhs` in `solvers/rk4.py`), a single-threaded numpy copy, because the
 CPU plans transform in place; CUPY and OpenCL transform inside their fused stage and
 never run this slope when `nl_length` is 0 (a non-local run still does), and MLX's
 whole-step kernel skips it for a plain field. It is

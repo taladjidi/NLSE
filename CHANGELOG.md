@@ -4,7 +4,7 @@
 
 Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11
 (10 in 6.0.1), `cuda_tuning.json` version 7 (3), `metal_tuning.json` version 6
-(5), `cl_tuning.json` version 7, new; `libnlse_cpu` ABI 25 (19) and
+(5), `cl_tuning.json` version 7, new; `libnlse_cpu` ABI 26 (19) and
 `libnlse_metal` ABI 24 (20). Each grid is measured once more, at its first run.
 
 ### Added
@@ -80,9 +80,10 @@ Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11
   import `matplotlib.pyplot` or `matplotlib.style` has to import them itself.
 - **OpenCL steps in fused-axis passes on a GPU**, as CUPY does: a complex64
   Lie, Strang or Yoshida step of a line or a grid of 256 to 4096 points per
-  axis runs in one or two passes from real space to real space instead of
-  VkFFT's separate transforms (2.5, 3.3 and 3.4 times faster at 1024², 2048²
-  and 4096² on an RTX 3050, 1.5, 2.2 and 2.3 on an M3 Max). One source serves
+  axis runs in passes that transform and step at once instead of VkFFT's separate
+  transforms: a Lie step goes from 0.632 to 0.146, 3.57 to 0.70 and 19.4 to 3.8 ms
+  at 1024², 2048² and 4096² on an RTX 3050, and from 0.216 to 0.100, 1.27 to 0.40
+  and 6.57 to 2.15 on an M3 Max. One source serves
   both (`kernels/shared_source/fused_axis.h`, in place of
   `cuda_source/fused_axis.cu`); CUPY's step takes the time it did. The first
   run on a grid measures the passes against VkFFT's step and keeps the faster
@@ -106,8 +107,8 @@ Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11
   holds four more fields.
 - **A run on a grid takes one pass an axis on CUPY and OpenCL**, n + 1 for n
   steps, where that is faster: 0.265 to 0.169, 1.17 to 0.74 and 6.17 to 3.55 ms
-  a step at 1024², 2048² and 4096² (CUPY, RTX 3050, `complex64`), 0.249 to 0.164,
-  1.07 to 0.71 and 5.70 to 3.83 on OpenCL. Non-local and RK4 runs step so too.
+  a step at 1024², 2048² and 4096² (CUPY, RTX 3050, `complex64`; OpenCL's times are
+  above). Non-local and RK4 runs step so too.
   Passes are built without the tests for a potential, a loss or a saturation the
   medium lacks: a lossless step with no saturation takes 11 to 12 % less
   (OpenCL, M3 Max) (`docs/optimization-log.md`, "A pass an axis, and no
