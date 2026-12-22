@@ -401,6 +401,48 @@ def test_a_run_changed_on_its_way_is_the_solver_s(
     assert np.abs(got - expected).max() <= bound
 
 
+class Refilled(NLSE_1d):
+    """A solver returning one buffer of its own, refilled at each build."""
+
+    sign = 1
+    buffer: np.ndarray | None = None
+
+    def _build_propagator(self, dtype, delta_z):
+        built = super()._build_propagator(dtype, self.sign * delta_z)
+        if self.buffer is None:
+            self.buffer = np.empty_like(built)
+        self.buffer[...] = built
+        return self.buffer
+
+
+def flip_steps(simu, A, z, i):
+    """Turn the hook's sign, ask for half the step, then the whole one again."""
+    simu.sign = -1
+    return SOLVER_STEP / (2 if i < 2 else 1)
+
+
+def solve_flipped(cls):
+    """Return the output of a ``cls`` solver's run under ``flip_steps``."""
+    x = np.linspace(-WINDOW / 2, WINDOW / 2, N)
+    return make(cls, "CPU", n=N).out_field(
+        np.exp(-((x / WAIST) ** 2)).astype(np.complex64),
+        SOLVER_STEPS * SOLVER_STEP,
+        delta_z=SOLVER_STEP,
+        verbose=False,
+        plot=False,
+        callback=flip_steps,
+    )
+
+
+def test_a_refilled_propagator_is_the_solver_s(counting, monkeypatch):
+    """Catches a copy of the buffer kept for a step size seen before."""
+    expected = on_the_host(monkeypatch, solve_flipped, Refilled)
+    assert np.array_equal(solve_flipped(Refilled), expected)
+    assert not CountingStepper.runs
+    solve_flipped(NLSE_1d)
+    assert CountingStepper.runs
+
+
 class Norms(Ahead):
     """An Ahead that records the field's norm at each call."""
 

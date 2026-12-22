@@ -150,6 +150,8 @@ class LinearStep:
     # as a term an axis (_axis_operator), or None: called by the passes that step so
     # alone, as it builds them. None where none are known.
     increments: Callable[[], tuple | None] | None = None
+    # Whether the solver built linear and would build the same now (_built_now).
+    built: bool = False
 
     @property
     def propagator(self) -> Any:

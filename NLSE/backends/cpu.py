@@ -372,6 +372,8 @@ def _linear_factors(linear: LinearStep, step: SpectralStep | LineStep) -> Any:
     """Return what ``step`` reads of one linear sub-step, or None where it cannot."""
     if not linear.unnorm_ifft:
         return None
+    elif isinstance(step, LineStep) and not linear.built:
+        return None  # a copy of another's array would miss its refills
     elif isinstance(step, LineStep):
         own = linear.propagator
         takes = own.shape == step.shape and own.dtype == step.dtype

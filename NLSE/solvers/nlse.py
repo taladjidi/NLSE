@@ -3268,7 +3268,8 @@ class NLSE(Propagator, StepSize):
         """Return the linear sub-step of ``delta_z`` that ``step`` takes."""
         factors = self._propagator_factors(step, rows)
         increments = partial(self._axis_increments, step)
-        return LinearStep(delta_z, step, step.unnorm, factors, increments)
+        built = self._built_now(step) is not None
+        return LinearStep(delta_z, step, step.unnorm, factors, increments, built)
 
     def _adopt_step(self, requested, method, dtype):
         """Make the step a callback asked for the one in force.
