@@ -1,6 +1,7 @@
 import functools
 import inspect
 import math
+import operator
 import warnings
 from collections.abc import Callable
 from types import ModuleType
@@ -88,7 +89,7 @@ def sample(
     """Save samples of the field.
 
     This callback will save samples every save_every steps into the E_samples
-    array.
+    array. The run takes the steps between two samples in one launch.
 
     Args:
         simu (NLSE): Simulation object.
@@ -115,7 +116,7 @@ def norm(
     """Save the norm of the field.
 
     This callback will save the norm of the field every save_every steps into the
-    norms array.
+    norms array. The run takes the steps between two samples in one launch.
 
     Args:
         simu (NLSE): Simulation object.
@@ -128,6 +129,31 @@ def norm(
     if i % save_every == 0:
         # Reduced where the field is, in float64: one number crosses.
         norms[i // save_every] = simu._field_norm(A)
+
+
+def _steps_to_save(
+    simu: NLSE, z: float, i: int, save_every: int, saved: np.ndarray
+) -> int:
+    """Return the steps from step i to the next one saved, itself counted.
+
+    The ``steps_ahead`` of ``sample`` and ``norm``.
+
+    Args:
+        simu (NLSE): Simulation object.
+        z (float): Where the next step starts.
+        i (int): The next step's number.
+        save_every (int): Steps between two samples.
+        saved (np.ndarray): Where the callback stores them.
+
+    Returns:
+        int: At least 1, up to the next multiple of save_every.
+    """
+    return -i % operator.index(save_every) + 1
+
+
+# setattr: ty refuses the attribute's assignment on a function.
+setattr(sample, "steps_ahead", _steps_to_save)
+setattr(norm, "steps_ahead", _steps_to_save)
 
 
 def adapt_delta_z(
@@ -743,7 +769,7 @@ class NonlocalChi:
             self._set_chi(simu, _middle(simu, A, half))
             self._slab_end = abs(z) + self.slab_length
 
-    def steps_ahead(self, simu: NLSE, z: float) -> int:
+    def steps_ahead(self, simu: NLSE, z: float, i: int) -> int:
         """Return the whole steps from z to the next one after which the callback acts.
 
         The first step end at a slab's end or past it, as ``__call__`` tests
@@ -754,6 +780,7 @@ class NonlocalChi:
         Args:
             simu (NLSE): The solver, in a run.
             z (float): Where the next step starts.
+            i (int): The next step's number.
 
         Returns:
             int: At least 1.

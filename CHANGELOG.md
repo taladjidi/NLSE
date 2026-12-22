@@ -4,9 +4,10 @@
 
 ### Added
 
-- **A callback may skip steps.** An optional `steps_ahead(simu, z)` says how
-  many steps pass before it acts next, and the run may take them in one launch
-  ([Callbacks](docs/callbacks.md#skipping-steps-steps_ahead)).
+- **A callback may skip steps.** An optional `steps_ahead(simu, z, i, *args)`
+  says how many steps pass before it acts next, and the run may take them in one
+  launch ([Callbacks](docs/callbacks.md#skipping-steps-steps_ahead)). `sample`
+  and `norm` have it: a run that saves every 100 steps calls back once in 100.
 
 ### Changed
 

@@ -59,10 +59,15 @@ E_out = simu.out_field(
 A run that calls back after every step issues its steps one at a time, and
 a cheap step then costs mostly the call. A callback that acts after some steps
 only can say when it next does, through an optional attribute
-`steps_ahead(simu, z)`: the number of whole steps from `z`, where the next step
-starts, to the one after which it acts next, at least 1; or `None` where it
-needs the next one. A class with `__call__` and a `steps_ahead` method is such
-a callback.
+`steps_ahead(simu, z, i, *args)`: the number of whole steps from `z`, where the
+next step starts, to the one after which it acts next, at least 1; or `None`
+where it needs the next one. `z` and `i` are the position the next step starts
+from and that step's number (the `i` the callback gets after it), and `args` are
+the callback's own `callback_args`. A function carrying a `steps_ahead`
+attribute, or a class with `__call__` and a `steps_ahead` method, is such a
+callback. A wrapper made with `functools.wraps` around `sample` or `norm` takes
+their `steps_ahead` too, so one that does work of its own at every step must
+drop it (`del wrapper.steps_ahead`).
 
 The run takes the fewest steps its callbacks ask for (and at most what is
 left to `L`, then to `z`, and about 0.1 s of them, so that Ctrl-C stops it
@@ -76,8 +81,9 @@ callbacks, sized it, so a `steps_ahead` of 1 costs what no `steps_ahead` does.
 
 `steps_ahead` is asked before each run, the callbacks in their list's order,
 until one has no attribute or returns `None`: the later ones are not asked
-that time. It should only count, from `z` and what `__call__` kept: changing
-the callback's state there would depend on whether it was asked.
+that time. It should only count, from `z`, `i`, its arguments and what
+`__call__` kept: changing the callback's state there would depend on whether it
+was asked.
 
 The field is the one a step a call gives, bit for bit, on CPU, on CL and for
 `NLSE_radial` on MLX. Elsewhere a launch's steps round as the backend's
@@ -86,7 +92,8 @@ adds a linear step's result in the next step's nonlinear pass, measured within
 $1.3 \times 10^{-9}$ of the peak, and CuPy's fused-axis passes join the
 nonlinear halves of consecutive Strang and Yoshida steps.
 
-`NonlocalChi`'s callback asks for the steps to its next slab's end;
+`sample` and `norm` have it: the run takes the steps between two samples in one
+launch. `NonlocalChi`'s callback asks for the steps to its next slab's end;
 [How to write a callback](how-to/write-a-callback.md#performance-considerations)
 writes one that samples every N steps.
 

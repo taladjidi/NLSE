@@ -56,7 +56,7 @@ class Ahead:
     def __call__(self, simu, A, z, i):
         self.seen.append((z, i))
 
-    def steps_ahead(self, simu, z):
+    def steps_ahead(self, simu, z, i):
         return self.steps
 
 

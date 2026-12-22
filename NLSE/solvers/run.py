@@ -7,7 +7,7 @@ calling the callbacks between steps.
 
 import numbers
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
 from typing import TYPE_CHECKING, Any
@@ -45,35 +45,65 @@ def _add_compensated(total: float, lost: float, term: float) -> tuple[float, flo
     return new, lost
 
 
+def _with_arguments(
+    callback: Callable | list | tuple, callback_args: tuple | list
+) -> list[tuple[Callable, tuple | list]]:
+    """Pair each of a run's callbacks with its own extra arguments.
+
+    Args:
+        callback (callable, list or tuple of callable): The run's callbacks.
+        callback_args (tuple or list of tuples): The arguments of the one, or a
+            tuple for each; empty for none.
+
+    Returns:
+        list of (callable, tuple or list): The callbacks in their order, each
+        with the caller's own sequence, so a change to it during the run shows.
+
+    Raises:
+        ValueError: If callback is not callables, or a non-empty callback_args
+            does not match a list of them in length.
+    """
+    if callable(callback):
+        return [(callback, callback_args)]
+    elif isinstance(callback, (list, tuple)) and all(map(callable, callback)):
+        # Left at its default, the arguments are none for every callback,
+        # as for a single one; a list given must match in length.
+        per_callback = callback_args if callback_args else [()] * len(callback)
+        return list(zip(callback, per_callback, strict=True))
+    else:
+        raise ValueError("callbacks should be a callable or a list of callables")
+
+
 def _steps_ahead(
-    callback: Callable | Sequence[Callable], solver: "NLSE", z: float
+    callbacks: list[tuple[Callable, tuple | list]], solver: "NLSE", z: float, i: int
 ) -> int | None:
     """Return the fewest whole steps a run's callbacks let it take from z unseen.
 
-    A callback says how many through an optional ``steps_ahead(solver, z)``
-    attribute: the whole steps from z to the next one after which it acts,
-    the steps before that leaving it nothing to do; None for every step. A
-    callback without the attribute acts after every step.
+    A callback says how many through an optional
+    ``steps_ahead(solver, z, i, *args)`` attribute: the whole steps from z to
+    the next one after which it acts, the steps before that leaving it nothing
+    to do; None for every step. A callback without the attribute acts after
+    every step.
 
     Args:
-        callback (callable or list of callable): The run's callbacks.
+        callbacks (list of (callable, tuple or list)): The run's callbacks, each with
+            its arguments.
         solver (NLSE): The solver, as the callbacks get it.
         z (float): Where the next step starts, signed like the step.
+        i (int): The next step's number.
 
     Returns:
         int or None: The fewest steps any callback asks for, None where one
-        needs every step (or ``callback`` is neither: ``_run_callbacks``
-        refuses it after the first step).
+        needs every step.
 
     Raises:
         ValueError: If a steps_ahead returns neither None nor a whole number
             of at least 1.
     """
-    each = callback if isinstance(callback, (list, tuple)) else (callback,)
     asked = []
-    for one in each:
+    for one, args in callbacks:
         ahead = getattr(one, "steps_ahead", None)
-        steps = None if ahead is None else ahead(solver, z)
+        steps = None if ahead is None else ahead(solver, z, i, *args)
         if steps is None:
             return None
         elif not isinstance(steps, numbers.Integral) or steps < 1:
@@ -282,13 +312,15 @@ class Propagation:
     ) -> None:
         solver = steps.solver
         self._steps = steps
-        self._callback, self._callback_args = callback, callback_args
+        self._callbacks = (
+            [] if callback is None else _with_arguments(callback, callback_args)
+        )
         # The solver's excitation, () for none: called on each half of a step.
         self._excitation: tuple = solver._excitation or ()
         self._dtype = solver._field_dtype(steps.state[0])
         # RK4 does not split, and a callback is shown whole Strang steps.
         self._merged = (
-            callback is None
+            not self._callbacks
             and steps.method is not Method.RK4
             and solver._merges_strang_halves(steps.splitting)
         )
@@ -338,7 +370,7 @@ class Propagation:
         n_steps, remainder = steps.solver._whole_steps(end - origin, self._delta_z)
         stepper = steps.solver._stepper(steps, self._segment(n_steps, origin))
         excited = bool(self._excitation)
-        called_back = self._callback is not None or excited
+        called_back = bool(self._callbacks) or excited
         done, runs, opened, kicked = 0, 0, False, False
         while done < n_steps:
             most = self._run_most(n_steps - done)
@@ -381,7 +413,7 @@ class Propagation:
             runs (int): The runs taken so far.
             field (Any): The field after the last of them.
         """
-        if runs % LAZY_RUNS == 0 and (self._callback is not None or self._excitation):
+        if runs % LAZY_RUNS == 0 and (self._callbacks or self._excitation):
             self._steps.solver._backend.start_evaluation(field)
 
     def _pace(self, k: int, most: int | None, began: float) -> None:
@@ -398,7 +430,7 @@ class Propagation:
             most (int or None): The most it could take, as ``_run_most``.
             began (float): ``time.perf_counter()`` as it was issued.
         """
-        if most is None or (self._callback is not None and k == most):
+        if most is None or (self._callbacks and k == most):
             return
         else:
             self._steps.solver._backend.synchronize(self._steps.state[0])
@@ -428,11 +460,11 @@ class Propagation:
         """
         if self._excitation:
             return None  # called on each half of every step
-        elif self._callback is None:
+        elif not self._callbacks:
             return left
         else:
             at = self._z_sum + self._z_lost
-            ahead = _steps_ahead(self._callback, self._steps.solver, at)
+            ahead = _steps_ahead(self._callbacks, self._steps.solver, at, self._calls)
             return None if ahead is None else min(ahead, left)
 
     def _move_steps(self, k: int, *, called_back: bool) -> None:
@@ -497,7 +529,7 @@ class Propagation:
         if tail is not None:
             state[0] = tail.add(state[0], tail.kicks[0])
         self._move(remainder)
-        if excited or self._callback is not None:
+        if excited or self._callbacks:
             self._end_step(remainder)
 
     def _end_step(self, taken: float) -> bool:
@@ -511,7 +543,7 @@ class Propagation:
         """
         if self._excitation:
             self._excite(0.0, taken)
-        if self._callback is None:
+        if not self._callbacks:
             self._calls += 1
             return False
         else:
@@ -552,13 +584,7 @@ class Propagation:
         # The callbacks see the step just taken, cut or whole: DDGPE's pump
         # and noise integrate over it.
         solver._current_delta_z = taken
-        requested = solver._run_callbacks(
-            self._callback,
-            self._callback_args,
-            self._steps.state[0],
-            self._z_sum + self._z_lost,
-            self._calls,
-        )
+        requested = self._ask_callbacks()
         self._calls += 1
         if requested is not None and abs(requested) != abs(self._delta_z):
             self._delta_z = solver._adopt_step(
@@ -568,6 +594,22 @@ class Propagation:
         else:
             solver._current_delta_z = self._delta_z
             return self._media_set != solver._media_set
+
+    def _ask_callbacks(self) -> float | None:
+        """Call every callback, each with its arguments, on the field now.
+
+        Returns:
+            float or None: The last step a callback asked for by returning it;
+            None where none did, which all but the adaptive ones never do.
+        """
+        solver, field = self._steps.solver, self._steps.state[0]
+        z = self._z_sum + self._z_lost
+        requested = None
+        for callback, args in self._callbacks:
+            got = callback(solver, field, z, self._calls, *args)
+            if got is not None:
+                requested = got
+        return requested
 
     def _move(self, step: float) -> None:
         """Add step to the position."""
