@@ -504,6 +504,10 @@ class CNLSE(NLSE):
             self._interaction_rates(A_sq[self._component(0)], A_sq[self._component(1)])
         )
 
+    def _peak_and_rates(self, A: np.ndarray) -> tuple[float, dict[str, float]]:
+        """Return both reduced apart: the pair's peak is not at its intensity's."""
+        return self._max_interaction_rate(A), self._real_space_rates(A)
+
     def _host_intensity(self, A: np.ndarray) -> np.ndarray:
         """Return ``|A|^2`` on the host, in float64.
 

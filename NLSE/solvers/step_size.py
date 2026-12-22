@@ -258,8 +258,10 @@ class StepSize:
             dict: ``potential``, ``interaction``, ``loss`` and ``peak``, in
                 radians per metre.
         """
-        trailing = self._field_ndim
-        blocks = self._field_moments(A, trailing)
+        return self._rates_of(self._field_moments(A, self._field_ndim))
+
+    def _rates_of(self, blocks: np.ndarray) -> dict[str, float]:
+        """Return ``_real_space_rates`` from the field's moments, one row per simulation."""
         rows = blocks.reshape(-1, moments.MOMENTS).sum(axis=0)
         total = rows[moments.SUM]
         if total == 0:
@@ -654,6 +656,15 @@ class StepSize:
             float: The largest of ``_interaction_peaks``.
         """
         return float(np.max(self._interaction_peaks(A)))
+
+    def _peak_and_rates(self, A: np.ndarray) -> tuple[float, dict[str, float]]:
+        """Return ``_max_interaction_rate`` and ``_real_space_rates`` of A, reduced once.
+
+        The first leaves out the chi(I) table's phase, which the second's ``peak`` holds.
+        """
+        blocks = self._field_moments(A, self._field_ndim)
+        peaks = self._peak_interaction_rates(blocks[..., moments.PEAK])
+        return float(np.max(peaks)), self._rates_of(blocks)
 
     def _loss_peaks(self, A: np.ndarray) -> Any:
         """Return each simulation's loss rate: its peak ``alpha / 2`` and absorption.
