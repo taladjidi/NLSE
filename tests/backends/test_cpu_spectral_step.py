@@ -70,6 +70,13 @@ PLANE_BINS = (5, 3)
 PLANE_STEPS = 10_000
 PLANE_WAIST_FRACTION = 20
 PLANE_PHASE_ATOL = 2e-5  # rad
+# The same wave in a Kerr medium turning it by KERR_PHASE a step: its modulus
+# after KERR_STEPS, within 1e-8 a step. Twiddles each rounded to nearest lose 2e-8
+# to 3.5e-8, 1/sqrt(2) in one float32 1.5e-8.
+KERR_BINS = [(1, 0), (0, 1), (5, 3), (7, 2)]
+KERR_STEPS = 1000
+KERR_PHASE = 1.0  # rad
+KERR_ATOL = 1e-5
 # s a step takes in the scripted tuning, 1 s unblocked, and whether it is taken.
 DUELS = [(0.85, True), (0.92, False), (1.1, False)]
 RUN_AHEAD = 3  # steps a callback lets pass unseen
@@ -766,6 +773,23 @@ def test_a_complex64_plane_wave_keeps_its_phase(stepping):
     )
     got = float(np.max(np.abs(np.angle(np.asarray(out) / exact))))
     assert got < PLANE_PHASE_ATOL, f"{got:.2e} rad off after {PLANE_STEPS} steps"
+
+
+@pytest.mark.parametrize("bins", KERR_BINS, ids=str)
+def test_a_complex64_plane_wave_keeps_its_modulus_in_a_kerr_medium(isa, bins):
+    """``|A|`` is constant whatever the nonlinearity: the wave only turns.
+
+    Catches twiddles rounded one by one: a step adds the transform of what the
+    medium changed, so ``|w|^2 - 1`` is lost from the field at every step.
+    """
+    turns = np.arange(PLANE_N) / PLANE_N
+    wave = np.exp(2j * np.pi * (bins[0] * turns + bins[1] * turns[:, None]))
+    field = wave.astype(np.complex64)
+    ones = np.ones(PLANE_N, np.complex128)
+    program = program_of(Splitting.LIE, (factors_of(ones, ones, np.complex64),))
+    step = SpectralStep(field.shape, np.complex64, SHARES)
+    step.run(field, program, None, (0.0, KERR_PHASE / DZ, np.inf), KERR_STEPS)
+    assert np.linalg.norm(field) / PLANE_N == pytest.approx(1, abs=KERR_ATOL)
 
 
 # ── Its tuning ───────────────────────────────────────────────────────────────
