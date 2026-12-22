@@ -66,9 +66,9 @@ ACCUMULATE_PASS = 3
 # Array-sized reads and writes of a whole blocked CPU step: three passes, each
 # reading and writing the field once (NLSE/kernels/cpu_blocked.py).
 BLOCKED_STEP_PASSES = 6
-# Array-sized reads and writes of a CUPY fused-axis step before the increment's
-# read: the column pass and the line pass, each reading and writing the field
-# (kernels/cupy_fused_axis.py).
+# Array-sized reads and writes of a fused-axis step (CUPY, CL) before the
+# increment's read: the column pass and the line pass, each reading and writing the field
+# (kernels/shared_source/fused_axis.h).
 FUSED_AXIS_PASSES = 4
 # Array-sized reads and writes of a Metal step (native/metal/step.cpp): the
 # nonlinear pass, four 1D transforms and the propagator, 2 each; as a
@@ -720,9 +720,9 @@ def step_path(simu, method):
 
     Returns:
         str: "blocked" where the CPU takes its three-pass step, "fused" where
-            CUPY's fused-axis passes stepped the last run, "callbacks" where its
-            cuFFT store callbacks carry the propagator (forward transform) and
-            the nonlinear step (inverse transform), "accumulated" for its
+            the fused-axis passes of CUPY or CL stepped the last run, "callbacks"
+            where CUPY's cuFFT store callbacks carry the propagator (forward
+            transform) and the nonlinear step (inverse transform), "accumulated" for its
             complex64 cuFFT step without them, "convolution" or "native"
             where the Metal step ran (`metal_path`), "separate" everywhere else.
             A native stepper that hands a run back after a failure, which it

@@ -16,14 +16,15 @@ if "CUPY" not in list_available_backends():
     pytest.skip("the fused-axis step is a CUPY path", allow_module_level=True)
 
 import cupy as cp
-from NLSE.backends import cuda_tuning, cupy_backend
+from NLSE.backends import cuda_tuning, cupy_backend, fused_axis
 from NLSE.backends.cupy_backend import CUPYBackend
 from NLSE.kernels import cupy_fused_axis
+from NLSE.kernels.fused_axis import LENGTHS, FusedAxisMedium, KerrMedium
 
 LINES = 4  # lines of a 1D batch: any count is served
 COLUMN_GRIDS = 2  # grids of the col_pass checks: one launch spans them
 COLUMN_AXIS = -2  # the axis col_pass transforms, down each column
-N = 256  # the shortest of cupy_fused_axis.LENGTHS
+N = 256  # the shortest of LENGTHS
 # Steps per segment: execute_loop captures a graph from 3, and a closing run
 # loops n - 1 of them.
 STEPS = 5
@@ -147,8 +148,7 @@ GRID_MEDIA = {
 }
 CUPY = get_backend("CUPY")
 SERVE = CUPYBackend.open_segment  # before any test hands it over
-BUILD = cupy_fused_axis.FusedAxisKernels  # before any test counts its builds
-MODULE = cupy_fused_axis._module  # before any test refuses a build
+BUILD = cupy_fused_axis.FusedAxisKernels._build  # before any test refuses a build
 # Runs of a segment whose passes fail to build: more than SLOTS has kernels,
 # each built at most once, and a run after all failed.
 FAILED_RUNS = 2 * len(cuda_tuning.SLOTS)
@@ -229,13 +229,13 @@ def built(n, slots, tile=None):
 
 
 @pytest.mark.parametrize("slots", cuda_tuning.SLOTS)
-@pytest.mark.parametrize("n", cupy_fused_axis.LENGTHS)
+@pytest.mark.parametrize("n", LENGTHS)
 def test_line_pass_is_the_transform(n, slots):
     """line_pass's forward and inverse transforms are cupy.fft's, unnormalized."""
     k = built(n, slots)
     x = random_field((LINES, n))
     forward, inverse = cp.empty_like(x), cp.empty_like(x)
-    vacuum = cupy_fused_axis.kerr_medium(None, VACUUM)
+    vacuum = KerrMedium(None, np.array([VACUUM], np.float32))
     k.line_pass(x, forward, None, vacuum, fwd_first=True)
     k.line_pass(x, inverse, None, vacuum, inv=True)
     assert relative_l2(forward, cp.fft.fft(x, axis=-1)) < FFT_RTOL
@@ -243,14 +243,14 @@ def test_line_pass_is_the_transform(n, slots):
 
 
 @pytest.mark.parametrize("slots", cuda_tuning.SLOTS)
-@pytest.mark.parametrize("n", cupy_fused_axis.LENGTHS)
+@pytest.mark.parametrize("n", LENGTHS)
 def test_col_pass_propagates_each_column(n, slots):
     """col_pass is ifft(fft(.) x rows) down each column, of each grid."""
     check_col_pass(built(n, slots), n)
 
 
 @pytest.mark.parametrize("tile", cupy_fused_axis.COLUMN_TILES)
-@pytest.mark.parametrize("n", cupy_fused_axis.LENGTHS)
+@pytest.mark.parametrize("n", LENGTHS)
 def test_col_pass_propagates_each_column_at_each_tile(n, tile):
     """Each tile the tuner may choose gives the same columns, at the most slots."""
     check_col_pass(built(n, max(cuda_tuning.SLOTS), tile), n)
@@ -748,7 +748,7 @@ def test_what_it_does_not_serve_is_handed_back(case):
 
 def solver_runs(make_solver, field, splitting, monkeypatch):
     """Return (native, cuFFT) fields of STEPS steps, the native one checked taken."""
-    monkeypatch.setattr(cupy_backend, "_warn_fused_axis_failure", fail_on_hand_back)
+    monkeypatch.setattr(fused_axis, "_warn_fused_axis_failure", fail_on_hand_back)
     taken = []
     results = []
     for hook in (functools.partialmethod(spy, taken=taken), hand_back):
@@ -1185,7 +1185,7 @@ def test_a_pass_that_fails_to_build_is_warned_once_and_handed_back(
     monkeypatch.setenv("NLSE_CACHE_DIR", str(tmp_path))
     monkeypatch.setattr(cupy_fused_axis, "NVRTC_OPTIONS", ("--no-such-option",))
     monkeypatch.setattr(cupy_fused_axis, "_KERNELS", {})
-    monkeypatch.setattr(cupy_backend, "_WARNED", set())
+    monkeypatch.setattr(fused_axis, "_WARNED", set())
     ones = cp.ones(N, cp.complex64)
     seg = line_segment(ones / N, random_field((LINES, N)))
     with pytest.warns(UserWarning, match="fused-axis passes failed"):
@@ -1199,7 +1199,7 @@ def test_a_run_out_of_memory_is_warned_once_and_handed_back(monkeypatch):
     """A pass that cannot allocate leaves the run to cuFFT, the field exact."""
     monkeypatch.setattr(cuda_tuning, "slots", fused_wins)
     monkeypatch.setattr(cupy_fused_axis.FusedAxisKernels, "line_pass", out_of_memory)
-    monkeypatch.setattr(cupy_backend, "_WARNED", set())
+    monkeypatch.setattr(fused_axis, "_WARNED", set())
     field = random_field(N).get()
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
@@ -1218,9 +1218,9 @@ def test_a_pass_that_fails_to_build_is_built_once(tmp_path, monkeypatch):
     monkeypatch.setattr(cupy_fused_axis, "_KERNELS", {})
     attempts = []
     monkeypatch.setattr(
-        cupy_fused_axis,
-        "FusedAxisKernels",
-        functools.partial(attempted, attempts=attempts),
+        cupy_fused_axis.FusedAxisKernels,
+        "_build",
+        functools.partialmethod(attempted, attempts=attempts),
     )
     ones = cp.ones(N, cp.complex64)
     seg = line_segment(ones / N, random_field((LINES, N)))
@@ -1232,27 +1232,27 @@ def test_a_pass_that_fails_to_build_is_built_once(tmp_path, monkeypatch):
     assert len(attempts) == len(set(attempts)), attempts
 
 
-def refusing_late_builds(code, defines, attempts, define):
-    """Build a module as _module does, the one with ``define`` refused and counted."""
-    if defines.get(define):
-        attempts.append(tuple(sorted(defines.items())))
-        raise RuntimeError(f"no build with {define}")
+def refusing_late_builds(kernels, name, defines, *, attempts, medium):
+    """Build a kernel, the one of ``medium`` refused and counted."""
+    if defines["MEDIUM_"] == medium:
+        attempts.append((name, *defines.items()))
+        raise RuntimeError(f"no build of {medium!r}")
     else:
-        return MODULE(code, defines)
+        return BUILD(kernels, name, defines)
 
 
-@pytest.mark.parametrize("define", ["SWEEP_", "GRID_"])
-def test_a_late_build_that_fails_is_built_once(define, monkeypatch):
+@pytest.mark.parametrize("medium", [FusedAxisMedium.SWEEP, FusedAxisMedium.GRID])
+def test_a_late_build_that_fails_is_built_once(medium, monkeypatch):
     """A sweep or grid medium whose line_pass does not build goes to cuFFT, asked once."""
     attempts = []
     monkeypatch.setattr(cuda_tuning, "slots", fused_wins)
     monkeypatch.setattr(cupy_fused_axis, "_KERNELS", {})
     monkeypatch.setattr(
-        cupy_fused_axis,
-        "_module",
-        functools.partial(refusing_late_builds, attempts=attempts, define=define),
+        cupy_fused_axis.FusedAxisKernels,
+        "_build",
+        functools.partialmethod(refusing_late_builds, attempts=attempts, medium=medium),
     )
-    if define == "SWEEP_":
+    if medium == FusedAxisMedium.SWEEP:
         shape, axes, shapes = SWEEPS["lines"]
         seg = sweep_segment(random_field(shape), axes, False, **swept_values(shapes))
     else:
@@ -1318,7 +1318,7 @@ def fused_wins(shape, axes, backend, *, potential):
 
 def narrowest_tile_wins(kernels, field):
     """Time the narrowest tile's column pass fastest, every other one alike."""
-    return 0.0 if kernels.tile == cupy_fused_axis.COLUMN_TILES[-1] else 1.0
+    return 0.0 if kernels.shape.tile == cupy_fused_axis.COLUMN_TILES[-1] else 1.0
 
 
 def but_the_widest(n, slots, *, tiles):
@@ -1331,10 +1331,10 @@ def out_of_memory(*args, **kwargs):
     raise cp.cuda.memory.OutOfMemoryError(OOM_BYTES, 0, 0)
 
 
-def attempted(n, slots, tile, min_blocks, *, attempts):
+def attempted(kernels, name, defines, *, attempts):
     """Note the kernel, then build it."""
-    attempts.append((n, slots, tile))
-    return BUILD(n, slots, tile, min_blocks)
+    attempts.append((name, *defines.items()))
+    return BUILD(kernels, name, defines)
 
 
 def counted(shape, axes, backend, *, potential, calls, measure):
@@ -1428,7 +1428,7 @@ def test_a_retargeted_stepper_matches_one_opened_on_the_new_step():
     assert cp.array_equal(back, CUPY.run_segment(first))
 
 
-def fail_on_rebuilt_medium(segment):
+def fail_on_rebuilt_medium(*_):
     """Fail the test where a retarget builds a medium again."""
     raise AssertionError("a retarget rebuilt the medium")
 
@@ -1439,7 +1439,7 @@ def test_a_retarget_keeps_the_medium_of_the_opening(monkeypatch):
     seg = grid_segment(ones / N**2, ones, random_field((N, N)), g=KERR, n_steps=3)
     stepper = CUPY.open_segment(seg)
     other = dataclasses.replace(seg, delta_z=seg.delta_z / 2)
-    monkeypatch.setattr(cupy_backend, "_medium", fail_on_rebuilt_medium)
+    monkeypatch.setattr(fused_axis, "_medium", fail_on_rebuilt_medium)
     stepper.retarget(other)
     assert stepper.advance(seg.field, 1, opening=True, closing=True) is not None
 
@@ -1460,6 +1460,6 @@ def test_a_retarget_no_pass_serves_is_declined(monkeypatch):
     seg = grid_segment(ones / N**2, ones, random_field((N, N)), g=KERR, n_steps=3)
     stepper = CUPY.open_segment(seg)
     other = dataclasses.replace(seg, delta_z=seg.delta_z / 2)
-    monkeypatch.setattr(cupy_backend, "_fused_axis_args", lambda *_: None)
+    monkeypatch.setattr(fused_axis, "_fused_axis_args", lambda *_: None)
     stepper.retarget(other)
     assert stepper.advance(seg.field, 1, opening=True, closing=True) is None
