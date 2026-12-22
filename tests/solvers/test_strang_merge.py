@@ -22,8 +22,8 @@ COUPLED_ALPHA = 20
 COUPLED_LOSS_RATIO = 0.35
 # Each component's loss over COUPLED_ALPHA (COUPLED_LOSS_RATIO times it for the
 # second), one per batch member: unequal, one gain, one lossless each.
-BATCH_LOSS_1 = np.array([1, 0, -0.5]).reshape(3, 1, 1)
-BATCH_LOSS_2 = np.array([-1, 1, 0]).reshape(3, 1, 1)
+BATCH_LOSS_1 = np.array([1, 0, -0.5]).reshape(3, 1, 1, 1)
+BATCH_LOSS_2 = np.array([-1, 1, 0]).reshape(3, 1, 1, 1)
 RABI = 1e3  # rad/m
 # A potential well for both components, dimensionless.
 COUPLED_POTENTIAL = 1e-4 * np.exp(
