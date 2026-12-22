@@ -77,6 +77,7 @@ NORM_PARAMETERS = {
 NORM_SOLVERS = [NLSE, NLSE_1d, NLSE_3d, CNLSE, CNLSE_1d, GPE, DDGPE]
 RUN_STEPS = 4  # steps of DZ_TEST: a run short enough to repeat
 CUT_STEPS = 4.5  # a run that ends on half a step
+WEAK_AMPLITUDE = 1e-36  # V/m: its factor to the power is past float32's range
 NORM_BATCH = 3  # fields side by side in a batched run
 NORM_POWER2_RATIO = 0.25  # second component's power over the first's
 CACHE_CHANGES = [
@@ -255,6 +256,17 @@ def test_normalization_holds_the_power_to_the_field_precision(
     )
 
 
+def test_a_very_weak_field_is_normalized(backend):
+    """A factor past float32's range still scales the field to its power."""
+    simu = make_solver(backend, n=CACHE_N)
+    gaussian = np.exp(-(simu.XX**2 + simu.YY**2) / WAIST**2)
+    field = (WEAK_AMPLITUDE * gaussian).astype(np.complex64)
+    got = as_numpy(simu, simu._prepare_output_array(field, True)[0])
+    assert np.all(np.isfinite(got))
+    rtol = float(NORM_EPS * np.finfo(np.complex64).eps)
+    assert exact_power(simu, got) == pytest.approx(simu.power, rel=rtol)
+
+
 def test_the_separability_residual_reads_every_slab(monkeypatch):
     """Slabs of two rows over five: zero when separable, the cross term when not."""
     from NLSE.solvers import nlse
@@ -306,8 +318,14 @@ def test_a_fortran_ordered_field_runs_as_its_row_major_copy(backend, normalize):
     simu = make_solver(backend, n=CACHE_N)
     field = random_field(simu.XX.shape)
     expected = short_run(simu, field, normalize=normalize)
-    got = short_run(simu, np.asfortranarray(field), normalize=normalize)
-    np.testing.assert_array_equal(got, expected)
+    layouts = [np.asfortranarray(field)]
+    if backend == "CL":
+        import pyopencl.array as cla
+
+        layouts.append(cla.to_device(simu._backend.queue, np.asfortranarray(field)))
+    for given in layouts:
+        got = short_run(simu, given, normalize=normalize)
+        np.testing.assert_array_equal(as_numpy(simu, got), expected)
 
 
 @pytest.mark.parametrize("on_device", [False, True], ids=["numpy", "backend-array"])

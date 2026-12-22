@@ -2869,7 +2869,7 @@ class NLSE(StepSize):
         else:
             A = field
         if normalize:
-            A = self._backend.scaled_field(A, self._normalization_factors(A))
+            A = self._normalized_field(A)
         A_sq = self._backend.allocate_real_field(E_in.shape, E_in.real.dtype)
         return A, A_sq
 
@@ -2891,22 +2891,41 @@ class NLSE(StepSize):
         """Return ``_field_sums`` of the whole field, the ``norm`` callback's value."""
         return float(self._field_sums(A, 1)[0])
 
-    def _normalization_factors(self, A: Any) -> np.ndarray:
-        """Return what scales each grid of A to ``_norm_target``, at A's real width.
+    def _normalized_field(self, A: Any) -> Any:
+        """Return a new field, each grid of A scaled to ``_norm_target``.
 
         Args:
             A (Any): The field, ``(*lead, *grid)``, where the backend keeps it.
 
         Returns:
-            np.ndarray: Host array ``(*lead, 1, ...)``, one factor per grid.
+            Any: The scaled field, at A's width.
+        """
+        factors = self._normalization_factors(A)
+        real = self._real_dtype(self._field_dtype(A))
+        if factors.max(initial=0.0) <= np.finfo(np.dtype(real)).max:
+            return self._backend.scaled_field(A, factors.astype(real))
+        # Past the width's range in one factor: its square root, twice.
+        root = np.sqrt(factors).astype(real)
+        return self._backend.scaled_field(self._backend.scaled_field(A, root), root)
+
+    def _normalization_factors(self, A: Any) -> np.ndarray:
+        """Return what scales each grid of A to ``_norm_target``.
+
+        Args:
+            A (Any): The field, ``(*lead, *grid)``, where the backend keeps it.
+
+        Returns:
+            np.ndarray: Host float64 ``(*lead, 1, ...)``, one factor per grid.
         """
         rank = len(self._last_axes)
         lead = tuple(A.shape[: A.ndim - rank])
-        sums = self._field_sums(A, math.prod(lead)).reshape(lead)
+        members = math.prod(lead)
+        # An empty batch has no member to reduce.
+        sums = self._field_sums(A, members) if members else np.zeros(0)
+        sums = sums.reshape(lead)
         integral = sums * self._norm_grid_factor * self._norm_constant
         factors = self._normalization_factor(self._norm_target(len(lead)), integral)
-        real = self._real_dtype(self._field_dtype(A))
-        return np.broadcast_to(factors, lead).reshape(*lead, *(1,) * rank).astype(real)
+        return np.broadcast_to(factors, lead).reshape(*lead, *(1,) * rank)
 
     @staticmethod
     def _normalization_factor(target, integral):

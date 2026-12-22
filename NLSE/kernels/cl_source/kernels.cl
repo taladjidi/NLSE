@@ -102,6 +102,16 @@ __kernel void apply_propagator(
     );
 }
 
+// Each grid of A times its own real factor, into out.
+__kernel void scaled_field(
+    __global {{FP2_TYPE}}* out,
+    __global const {{FP2_TYPE}}* A,
+    __global const {{FP_TYPE}}* factors
+) {
+    size_t idx = get_global_id(1) * get_global_size(0) + get_global_id(0);
+    out[idx] = A[idx] * factors[get_global_id(1)];
+}
+
 // SEPARATE KERNELS (required when nl_length > 0 or for coupled solvers)
 // Convolution between square_mod and nl_prop requires separate kernel calls
 
