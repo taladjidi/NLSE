@@ -60,6 +60,7 @@ SWITCH_INTERVAL = 1e-6  # s, sys.setswitchinterval: threads interleave in a laun
 CHI_NODES = np.geomspace(1e-3, 1e8, 705)
 RNG = np.random.default_rng(0)
 SERVE = OpenCLBackend.open_segment  # before any test hands it over
+SPREAD = OpenCLFusedAxis.spread  # before any test counts it
 
 
 def random_field(shape):
@@ -366,6 +367,24 @@ def test_a_field_at_an_offset_is_read_there(served):
         out = stepper.advance(opened_on, STEPS, opening=True, closing=True)
         outs.append(out.get())
     assert np.array_equal(*outs)
+
+
+def count_spread(device, spreads, array, shape, axes):
+    """Spread a map over the batch, noting the shape asked for."""
+    spreads.append(shape)
+    return SPREAD(device, array, shape, axes)
+
+
+def test_a_potential_is_spread_once_an_opening(served, monkeypatch):
+    """A potential the batch needs spread is copied over it once."""
+    spreads = []
+    counting = functools.partialmethod(count_spread, spreads)
+    monkeypatch.setattr(OpenCLFusedAxis, "spread", counting)
+    field = CL.from_numpy(random_field((2, 3, N, N)))
+    V = CL.from_numpy(np.zeros((2, 1, N, N), np.float32))
+    CL.open_segment(grid_segment(field, V_scaled=V))
+    assert served == [True]
+    assert spreads == [field.shape]
 
 
 def propagate_at(power):
