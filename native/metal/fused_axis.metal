@@ -14,13 +14,14 @@
 
 constant uint AXIS_POINTS [[function_constant(AXIS_POINTS_CONSTANT)]];   // the axis' points, a power of two
 constant uint AXIS_COLUMNS [[function_constant(AXIS_COLUMNS_CONSTANT)]];  // columns a group transforms, column_pass'
+constant uint LINE_LENGTHS [[function_constant(LINE_LENGTHS_CONSTANT)]];  // nonlinear lengths line_pass takes
 constant bool AXIS_SPLIT = AXIS_POINTS * AXIS_COLUMNS > AXIS_WHOLE_POINTS;
 
 struct AxisParams {
     uint ny;
     uint nx;
     uint factors;  // factor vectors one after the other: 1 for every member, PAIR for each of a pair
-    float scale;   // the factors' 1 / (ny nx) to the pass' own 1 / ny or 1 / nx
+    float scale;   // the factors' 1 / (ny nx) to the pass' own 1 / ny or 1 / nx: line_pass' in its factors
 };
 
 typedef thread float2* Slots;
@@ -41,9 +42,11 @@ inline void swap_slots(Slots x, int a, int b) {
     x[b] = t;
 }
 
-constant float ROOT_HALF = 0.70710678118654752f;  // cos(pi / 4)
-constant float COS_16TH = 0.92387953251128674f;   // cos(pi / 8)
-constant float SIN_16TH = 0.38268343236508977f;   // sin(pi / 8)
+// cos(pi / 4) and cos(pi / 8), the floats below in the forward transform and those above in the inverse:
+// rounded to the nearest, both below, they take 1.4e-7 of the norm at every pass.
+template <int DIR> constexpr float root_half() { return DIR > 0 ? 0x1.6a09e8p-1f : 0x1.6a09e6p-1f; }
+template <int DIR> constexpr float cos_16th() { return DIR > 0 ? 0x1.d906bep-1f : 0x1.d906bcp-1f; }
+constant float SIN_16TH = 0.38268343236508977f;  // sin(pi / 8)
 
 // The discrete Fourier transform of R points in place, natural order both ways.
 template <int R, int DIR> struct Dft;
@@ -62,7 +65,7 @@ template <int DIR> struct Dft<8, DIR> {
         dft4<DIR>(x, 0, 2, 4, 6);
         dft4<DIR>(x, 1, 3, 5, 7);
         const float2 i3 = turn_i<DIR>(x[3]), i7 = turn_i<DIR>(x[7]);
-        const float2 o0 = x[1], o1 = ROOT_HALF * (x[3] + i3), o2 = turn_i<DIR>(x[5]), o3 = ROOT_HALF * (i7 - x[7]);
+        const float2 o0 = x[1], o1 = root_half<DIR>() * (x[3] + i3), o2 = turn_i<DIR>(x[5]), o3 = root_half<DIR>() * (i7 - x[7]);
         const float2 e0 = x[0], e1 = x[2], e2 = x[4], e3 = x[6];
         x[0] = e0 + o0;
         x[1] = e1 + o1;
@@ -77,15 +80,15 @@ template <int DIR> struct Dft<8, DIR> {
 template <int DIR> struct Dft<16, DIR> {
     static void run(Slots x) {
         UNROLL for (int k = 0; k < 4; ++k) { dft4<DIR>(x, k, k + 4, k + 8, k + 12); }
-        const float2 first = float2(COS_16TH, DIR * SIN_16TH), third = float2(SIN_16TH, DIR * COS_16TH);
+        const float2 first = float2(cos_16th<DIR>(), DIR * SIN_16TH), third = float2(SIN_16TH, DIR * cos_16th<DIR>());
         x[5] = cmul(x[5], first);
-        x[6] = ROOT_HALF * (x[6] + turn_i<DIR>(x[6]));
+        x[6] = root_half<DIR>() * (x[6] + turn_i<DIR>(x[6]));
         x[7] = cmul(x[7], third);
-        x[9] = ROOT_HALF * (x[9] + turn_i<DIR>(x[9]));
+        x[9] = root_half<DIR>() * (x[9] + turn_i<DIR>(x[9]));
         x[10] = turn_i<DIR>(x[10]);
-        x[11] = ROOT_HALF * (turn_i<DIR>(x[11]) - x[11]);
+        x[11] = root_half<DIR>() * (turn_i<DIR>(x[11]) - x[11]);
         x[13] = cmul(x[13], third);
-        x[14] = ROOT_HALF * (turn_i<DIR>(x[14]) - x[14]);
+        x[14] = root_half<DIR>() * (turn_i<DIR>(x[14]) - x[14]);
         x[15] = cmul(x[15], -first);
         UNROLL for (int k = 0; k < 16; k += 4) { dft4<DIR>(x, k, k + 1, k + 2, k + 3); }
         // output k1 + 4 k2 sits in slot 4 k1 + k2
@@ -104,11 +107,13 @@ template <int DIR> inline float2 axis_root(constant float2* table, uint k) {
     return float2(w.x, DIR > 0 ? -w.y : w.y);
 }
 
-// v[r] times root^(r step), r < R: from the table's step and 4 step, three products deep at most.
+// v[r] times root^(r step), r < R: from the table's step, 3 step and 8 step, three products deep at most.
+// The powers' moduli stray from 1 by the entries' roundings, the same at each pass: of the sets of three
+// these stray least, 2e-8 of the norm a pass where step and 4 step alone take up to 1.4e-7.
 template <int R, int DIR> inline void twiddle(Slots v, uint step, constant float2* table) {
-    const float2 w1 = axis_root<DIR>(table, step), w4 = axis_root<DIR>(table, 4u * step);
-    const float2 w2 = cmul(w1, w1), w8 = cmul(w4, w4);
-    const float2 low[4] = {float2(1.0f, 0.0f), w1, w2, cmul(w2, w1)};
+    const float2 w1 = axis_root<DIR>(table, step), w3 = axis_root<DIR>(table, 3u * step);
+    const float2 w4 = cmul(w3, w1), w8 = R > 8 ? axis_root<DIR>(table, 8u * step) : float2(0.0f);
+    const float2 low[4] = {float2(1.0f, 0.0f), w1, cmul(w3, float2(w1.x, -w1.y)), w3};
     const float2 high[4] = {float2(1.0f, 0.0f), w4, w8, cmul(w8, w4)};
     UNROLL for (int r = 1; r < R; ++r) {
         const float2 w = r < 4 ? low[r] : r % 4 == 0 ? high[r / 4] : cmul(high[r / 4], low[r % 4]);
@@ -234,7 +239,28 @@ kernel void column_pass(device float2* field [[buffer(0)]],
     }
 }
 
-// A += IFFTx((C - 1) FFTx A) of one line a group, then nl.count nonlinear lengths as nl_step's,
+// lines <- (C - 1) / nx, line_pass' factors, from the separable P - 1's columns and offsets: once a run,
+// where the product in line_pass costs it 25% at 1024x1024 (M3 Max).
+kernel void line_factors(device float2* lines [[buffer(0)]],
+                         device const float2* columns [[buffer(AXIS_FACTOR_SLOT)]],
+                         device const float2* offsets [[buffer(AXIS_OFFSETS_SLOT)]],
+                         constant AxisParams& p [[buffer(AXIS_PARAMS_SLOT)]],
+                         uint k [[thread_position_in_grid]]) {
+    lines[k] = p.scale * cmul(offsets[k], columns[k]);
+}
+
+// a + pending through nl's LINE_LENGTHS lengths in order, each reading the |A|^2 of the field it is
+// given; medium is (alpha, g, inv_isat).
+inline float2 interact(float2 a, float2 pending, constant NlParams& nl, float v_re, float v_im, packed_float3 medium) {
+    UNROLL for (uint k = 0; k < LINE_LENGTHS; ++k) {
+        const float2 now = a + pending;
+        a = apply(a, pending, now.x * now.x + now.y * now.y, nl.dz[k], v_re, v_im, medium.x, medium.y, medium.z);
+        pending = float2(0.0f);
+    }
+    return LINE_LENGTHS > 0u ? a : a + pending;
+}
+
+// A += IFFTx((C - 1) FFTx A) of one line a group, then LINE_LENGTHS nonlinear lengths as nl_step's,
 // the first's change added to the linear one's before A: group.x is the line, group.y the member.
 kernel void line_pass(device float2* field [[buffer(0)]],
                       device const float* real_v [[buffer(1), function_constant(REAL_V)]],
@@ -242,8 +268,7 @@ kernel void line_pass(device float2* field [[buffer(0)]],
                       device const float2* complex_v [[buffer(3), function_constant(COMPLEX_V)]],
                       device const packed_float3* members [[buffer(4)]],
                       constant float2* table [[buffer(AXIS_TWIDDLE_SLOT)]],
-                      constant float2* columns [[buffer(AXIS_FACTOR_SLOT)]],
-                      constant float2* offsets [[buffer(AXIS_OFFSETS_SLOT)]],
+                      constant float2* factors [[buffer(AXIS_FACTOR_SLOT)]],
                       constant AxisParams& p [[buffer(AXIS_PARAMS_SLOT)]],
                       device const float* alpha_map [[buffer(MEDIUM_FIRST_SLOT), function_constant(GRID_MEDIUM)]],
                       device const float* g_map [[buffer(MEDIUM_FIRST_SLOT + 1), function_constant(GRID_MEDIUM)]],
@@ -260,12 +285,10 @@ kernel void line_pass(device float2* field [[buffer(0)]],
         x[m] = a[m];
     }
     axis_fft<AXIS_RADIX, FFT_FORWARD>(x, j, 0u, 1u, table, shared);
-    const uint first = group.y % p.factors * p.nx;
-    UNROLL for (int m = 0; m < AXIS_RADIX; ++m) {
-        const uint k = first + j + m * stride;
-        x[m] = cmul(x[m], p.scale * cmul(offsets[k], columns[k]));
-    }
+    factors += group.y % p.factors * p.nx;
+    UNROLL for (int m = 0; m < AXIS_RADIX; ++m) { x[m] = cmul(x[m], factors[j + m * stride]); }
     axis_fft<AXIS_RADIX, FFT_INVERSE>(x, j, 0u, 1u, table, shared);
+    const packed_float3 row = members[group.y];  // alpha, g, inv_isat: read once, ahead of the stores
     UNROLL for (int m = 0; m < AXIS_RADIX; ++m) {
         const uint i = j + m * stride;
         const uint point = group.x * p.nx + i;
@@ -278,7 +301,7 @@ kernel void line_pass(device float2* field [[buffer(0)]],
             v_re = complex_v[v].x;
             v_im = complex_v[v].y;
         }
-        packed_float3 medium = members[group.y];  // alpha, g, inv_isat
+        packed_float3 medium = row;
         if (GRID_MEDIUM) {
             medium = medium_row(medium, alpha_map, g_map, isat_map, mp, 0u, group.y, point);
         }

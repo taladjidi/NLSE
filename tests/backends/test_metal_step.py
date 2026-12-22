@@ -2013,6 +2013,10 @@ FUSED_GRIDS = [
 FUSED_TOL = 5e-6
 FUSED_COLUMNS = 4  # columns a group on the test grid
 FUSED_STEPS = 3
+FUSED_NORM_STEPS = 100
+FUSED_NORM_PHASE = 0.37  # radians at wave number 1: every other turns by any angle
+# Relative norm change a lossless step may leave, TODO
+FUSED_NORM_TOL = 1.2e-7
 # id: (before, after, open, close), in units of NL_DZ: Lie, Strang merged and as
 # its halves, two applications a line pass, and Yoshida's three sub-steps.
 FUSED_SPLITTINGS = {
@@ -2056,6 +2060,23 @@ def test_a_fused_linear_step_matches_numpy_on_every_length(ny, nx, columns):
         assert_fused(step, field, params)
     finally:
         step.close()
+
+
+@pytest.mark.parametrize(("n", "columns"), [(512, 8), (1024, 4), (2048, 4)])
+def test_a_fused_step_keeps_the_norm(n, columns):
+    """Catches twiddles or butterflies whose moduli are short of 1, at every step alike."""
+    rng = np.random.default_rng(27)
+    field = np.exp(2j * np.pi * rng.random((n, n))).astype(np.complex64)
+    waves = np.fft.fftfreq(n) * n
+    factor = np.exp(-1j * FUSED_NORM_PHASE * waves**2)
+    step = MetalStep((n, n), fused_columns=columns)
+    try:
+        fill_factors(step, [(factor, factor)])
+        out = run_on(step, field, run_params(FUSED_NORM_STEPS, after=(0.0,)))
+    finally:
+        step.close()
+    drift = np.sum(np.abs(out.astype(np.complex128)) ** 2) / n**2 - 1
+    assert abs(drift) / FUSED_NORM_STEPS <= FUSED_NORM_TOL
 
 
 def split_reference(field, propagators, params, turn) -> np.ndarray:
@@ -2177,6 +2198,28 @@ def test_a_fused_step_is_two_passes_and_steps_as_unprofiled(nonlocal_response, p
         assert step.transform_uploads()[1] == [-1, -1, -1]
     finally:
         step.close()
+
+
+def test_a_fused_batch_takes_the_loss_its_members_gain_between_runs():
+    """A lossless run's line pass leaves the loss out: one lossy member must drop it."""
+    fields = member_fields((NY, NX), BATCH, 26)
+    factors = member_factors((NY, NX), 1, 26)
+    params = run_params(1, after=(NL_DZ,))
+    step = MetalStep((NY, NX), fused_columns=FUSED_COLUMNS, batch=BATCH)
+    try:
+        fill_factors(step, factors)
+        step.members()[...] = (0.0, NL_G, NL_INV_ISAT)
+        lossless = run_on(step, fields, params)
+        step.members()[-1, 0] = LOSS_ALPHA
+        out = run_on(step, fields, params)
+    finally:
+        step.close()
+    np.testing.assert_allclose(out[:-1], lossless[:-1], rtol=0, atol=FUSED_TOL)
+    turn = functools.partial(nonlinear_reference, alpha=LOSS_ALPHA, g=NL_G)
+    propagators = [np.outer(rows, columns) for rows, columns in factors]
+    expected = split_reference(fields[-1], propagators, params, turn)
+    assert relative_error(out[-1], expected) <= NONLOCAL_TOL + FUSED_TOL
+    assert relative_error(out[-1], lossless[-1]) > 10 * (NONLOCAL_TOL + FUSED_TOL)
 
 
 def test_a_fused_context_keeps_vkffts_step_on_a_grid_propagator():
