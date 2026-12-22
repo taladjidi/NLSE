@@ -3,6 +3,7 @@
 import functools
 import gc
 import threading
+import types
 import weakref
 
 import numpy as np
@@ -265,9 +266,22 @@ def test_an_uploaded_array_keeps_its_values(kind):
 
 def test_an_array_over_the_limit_round_trips(monkeypatch):
     """One past CREATED_UPLOAD_LIMIT goes by to_device."""
-    monkeypatch.setattr(cl_backend, "CREATED_UPLOAD_LIMIT", 8)
+    monkeypatch.setattr(cl_kernels, "CREATED_UPLOAD_LIMIT", 8)
     host = np.arange(12, dtype=np.float32).reshape(3, 4)
     np.testing.assert_array_equal(OpenCLBackend().from_numpy(host).get(), host)
+
+
+def test_a_device_not_sharing_memory_uploads_by_to_device(monkeypatch):
+    """Where the GPU has its own memory, a small array goes by to_device."""
+    device = types.SimpleNamespace(host_unified_memory=0)
+    queue = types.SimpleNamespace(device=device)
+    calls = []
+    monkeypatch.setattr(cla, "to_device", lambda *args: calls.append(args))
+    host = np.zeros(4, np.float32)
+    cl_kernels.upload(queue, host)
+    assert len(calls) == 1
+    assert calls[0][0] is queue
+    assert calls[0][1] is host
 
 
 def test_an_empty_array_round_trips():

@@ -90,8 +90,28 @@ INCREMENT_BUFFERS = 2
 # a scratch buffer. Not covered: PyOpenCL's reductions and take/put launch their
 # own kernels directly, so a callback using them from two threads takes it itself.
 LAUNCH_LOCK = threading.RLock()
+# Bytes. Sharing the host's memory, an upload up to here is a buffer created with it, no
+# wait for the GPU: 0.014 ms, to_device 0.7 while it computes; at 128 MB 11 against 6-8
+# (M3 Max). RTX 3050: to_device wins at every size (0.21 against 0.25 ms). PyOpenCL
+# 2026.1.2, 2026-12-22.
+CREATED_UPLOAD_LIMIT = 8 << 20
 # The array kernels' hook set before this import, or None: run under LAUNCH_LOCK.
 _ARRAY_KERNEL_HOOK = cla.ARRAY_KERNEL_EXEC_HOOK
+
+
+def upload(queue: cl.CommandQueue, array: Any) -> cla.Array:
+    """Return a host array on the queue's device."""
+    if (
+        isinstance(array, np.ndarray)
+        and queue.device.host_unified_memory
+        and 0 < array.nbytes <= CREATED_UPLOAD_LIMIT
+        and array.flags.c_contiguous
+        and not array.dtype.hasobject  # to_device refuses it; a buffer would not
+    ):
+        flags = cl.mem_flags.READ_WRITE | cl.mem_flags.COPY_HOST_PTR
+        buffer = cl.Buffer(queue.context, flags, hostbuf=array)
+        return cla.Array(queue, array.shape, array.dtype, data=buffer)
+    return cla.to_device(queue, array)
 
 
 def _check_double_support(context):
@@ -1077,12 +1097,7 @@ class OpenCLKernels:
         inverse_host = (1 / moments.member_isat(isat, members)).astype(real)
         with LAUNCH_LOCK:
             partials = self._moment_scratch(members, real)
-            # created with its contents: a copy into one kept would wait for the GPU
-            inverse = cl.Buffer(
-                self.context,
-                cl.mem_flags.READ_ONLY | cl.mem_flags.COPY_HOST_PTR,
-                hostbuf=inverse_host,
-            )
+            inverse = upload(self.queue, inverse_host)
             kernel(
                 self.queue,
                 (group * moments.GROUPS, members),
@@ -1090,7 +1105,7 @@ class OpenCLKernels:
                 A.data,
                 A.data if first is None else first.data,
                 A.data if second is None else second.data,
-                inverse,
+                inverse.data,
                 partials.data,
                 size,
                 int(first is not None),
