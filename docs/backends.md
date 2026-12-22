@@ -121,6 +121,14 @@ Only its thread count is measured, against the unblocked step it must beat by
 field; the linear step of the other runs goes through its passes too. While it
 lasts, a run holds one more field in memory, four with RK4.
 
+A line of a power of two points, 64 or more (`NLSE_1d`, and the pairs of
+`CNLSE_1d`, with their Rabi coupling), fits in one core's cache. A thread takes
+one line, or one pair, through all the steps of a run, or up to the next callback,
+with the same transforms, then takes the next of the batch
+([optimization log](optimization-log.md#a-line-stays-in-its-core-2026-12-22)).
+Nothing is tuned there. Each parameter must have one value a line; V may vary
+along it.
+
 On the other grids, a 2D split step can run in blocks sized to the processor's
 caches.
 

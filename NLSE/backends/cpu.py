@@ -425,7 +425,8 @@ class CPUBackend(Backend):
     """CPU backend using NumPy, and FFTW in the native core for transforms.
 
     Steps a split-step or RK4 segment of uncoupled 2D fields natively on the
-    grids a ``SpectralStep`` holds (``open_segment``). Declares two blocked entry
+    grids a ``SpectralStep`` holds, and the split step of lines, alone or coupled
+    in pairs, a line to a thread (``open_segment``). Declares two blocked entry
     points, taken where ``cpu_tuning`` measured a gain for the 2D grid: the split
     step (``has_linear_nonlinear_step``) and, plane by plane, the linear step
     alone (``has_blocked_linear_step``) for coupled, batched, non-local and
@@ -553,10 +554,9 @@ class CPUBackend(Backend):
     def open_segment(self, segment: Segment) -> SpectralStepper | None:
         """Open split or RK4 steps of uncoupled 2D fields, or split steps of lines.
 
-        Lines may be coupled in pairs.
-
-        None where the grid has no ``SpectralStep`` (``cpu_tuning.blocked_step``),
-        and for every other segment: the solver steps those.
+        Lines may be coupled in pairs. None where the grid has no ``SpectralStep``
+        (``cpu_tuning.blocked_step``), and for every other segment: the solver steps
+        those.
         """
         axes, dtype = segment.transform_axes, segment.field.dtype
         grid = segment.field.shape[-axes:]
