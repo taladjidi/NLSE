@@ -375,7 +375,7 @@ class NLSE(Propagator, StepSize):
     # runs: a callback's makes the run reopen its segment, which holds them as it opened.
     _media_set = 0
     # Whether this solver's Lie step is exactly the inside of its Strang step.
-    # DDGPE's is not: it drives and it adds noise. The coupled solvers opt out too.
+    # DDGPE's is not: it drives and it adds noise.
     _lie_step_is_strang_body = True
 
     # Set per run rather than derived from the parameters, so they are None
