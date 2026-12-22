@@ -16,7 +16,15 @@ from helpers import (
     gaussian_beam,
     make,
 )
-from NLSE import NLSE, ChiTable, Method, Splitting, progress
+from NLSE import (
+    NLSE,
+    ChiTable,
+    Method,
+    NLSE_3d,
+    Splitting,
+    adapt_delta_z,
+    progress,
+)
 from NLSE.backends import (
     fused_axis,
     get_backend,
@@ -85,6 +93,22 @@ SMOOTHED = 60e-6  # m, the non-local response's length: 5 points of the grid
 RIPPLE = 0.6  # of the mean, the modulation of the intensity the passes smooth
 STEPPERS = (fused_axis.OneAxisStepper, fused_axis.Rk4Stepper)
 RK4 = {"method": Method.RK4}
+VOLUME = (64, 128, 256)  # points along y, x and t: no two axes alike
+PIXEL = WAIST / 128  # m, across the beam
+DURATION = 1e-12  # s, the time window
+D0 = 2e-26  # s^2/m, 0.7 rad a step at the time axis's highest frequency
+PULSE_PIXELS = 6  # points in the 1/e radius of the closed form's pulse
+RAYLEIGH_LENGTHS = 0.7  # the closed form's distance, along y, x and t alike
+SKEW = 1e-15  # s, a volume's cross term K_x Omega in rad/m for K_x in 1/m
+VOLUME_CASES = (
+    "a volume",
+    "lossless",
+    "a batch",
+    "a sweep",
+    "a well",
+    "a well a member",
+    "a medium on the grid",
+)
 
 
 def relative_l2(got, expected):
@@ -581,4 +605,178 @@ def test_rk4_in_a_non_local_medium_keeps_the_library_s_step(backend, runs):
     """No pass smooths a stage's intensity."""
     simu, field = case_of("a grid", backend, SMOOTHED)
     assert np.isfinite(stepped(simu, field, **RK4)).all()
+    assert runs == []
+
+
+def volume(backend, cls=NLSE_3d, shape=VOLUME, **changes):
+    """Return a 3D solver of square pixels, in steps of DZ."""
+    ny, nx, nt = shape
+    grid = {"NY": ny, "NX": nx, "NZ": nt}
+    pulse = {"energy": 1e-6, "D0": D0, "vg": c}
+    window = (nx * PIXEL, ny * PIXEL, DURATION)
+    simu = make(cls, backend, window=window, **{**grid, **pulse, **changes})
+    simu.delta_z = DZ
+    return simu
+
+
+def volume_case(case, backend, **options):
+    """Return a case's 3D solver and complex128 field, off the centre of its grid."""
+    members = MEMBERS[..., None]
+    ramp = np.linspace(0.5, 1.5, np.prod(VOLUME)).reshape(VOLUME)
+    changes = {
+        "lossless": {"alpha": 0.0, "Isat": np.inf},
+        "a sweep": {
+            "n2": PHYSICS["n2"] * members,
+            "alpha": PHYSICS["alpha"] * members,
+        },
+        "a medium on the grid": {"n2": PHYSICS["n2"] * ramp},
+    }
+    simu = volume(backend, **changes.get(case, {}), **options)
+    y, x, t = simu.YY / np.ptp(simu.Y), simu.XX / np.ptp(simu.X), simu.TT / DURATION
+    if "well" in case:
+        well = -WELL_DEPTH * np.exp(-((4 * x) ** 2) - (2 * y) ** 2 - (3 * t) ** 2)
+        simu.V = (well * (members if "a member" in case else 1)).astype(np.float32)
+    # a quarter of a turn a point along each axis: each increment matters
+    ny, nx, nt = VOLUME
+    turns = (ny * y + nx * x + nt * t) / 4
+    envelope = np.exp(-((6 * x) ** 2) - (6 * y - 0.5) ** 2 - (6 * t + 0.3) ** 2)
+    field = AMPLITUDE * envelope * np.exp(2j * np.pi * turns)
+    if case == "a batch":
+        field = field * np.linspace(0.5, 1, 4).reshape(2, 2, 1, 1, 1)
+    elif case in ("a sweep", "a well a member"):
+        field = np.stack([field] * len(MEMBERS))
+    return simu, field
+
+
+def on_the_cpu(case, z=STEPS * DZ, **options):
+    """Return the field the CPU steps in complex128."""
+    simu, field = volume_case(case, "CPU")
+    return simu.out_field(field, z, **QUIET, delta_z=DZ, normalize=False, **options)
+
+
+def volume_stepped(case, backend, z=STEPS * DZ, **options):
+    """Return the field a backend steps in complex64."""
+    simu, field = volume_case(case, backend)
+    return stepped(simu, field, z, normalize=False, **options)
+
+
+def test_a_pulse_spreads_by_its_closed_form(backend, runs):
+    """A Gaussian pulse in vacuum diffracts across the beam and disperses in time."""
+    simu = volume(backend, alpha=0.0, n2=0.0)
+    waist, duration = PULSE_PIXELS * PIXEL, PULSE_PIXELS * DURATION / simu.NZ
+    z = RAYLEIGH_LENGTHS * simu.k * waist**2 / 2
+    simu = volume(backend, alpha=0.0, n2=0.0, D0=duration**2 / (simu.k * waist**2))
+    simu.delta_z = z
+    r_sq, t_sq = simu.XX**2 + simu.YY**2, simu.TT**2
+    before, after = (
+        gaussian_beam(r_sq, waist, simu.k, far, 2)
+        * gaussian_beam(t_sq, duration, -1 / simu.D0, far, 1)
+        for far in (0.0, z)
+    )
+    out = stepped(simu, before, z, normalize=False)
+    assert runs, "the passes did not step it"
+    assert relative_l2(before, after) > 0.1
+    assert relative_l2(out, after) < RUN_RTOL
+
+
+@pytest.mark.filterwarnings("ignore:splitting=Splitting.YOSHIDA on a complex64")
+@pytest.mark.parametrize("splitting", list(Splitting))
+@pytest.mark.parametrize("case", VOLUME_CASES)
+def test_a_volume_steps_as_in_double_precision(case, splitting, backend, runs):
+    """Each medium, batch and splitting gives the CPU's complex128 field."""
+    out = volume_stepped(case, backend, splitting=splitting)
+    assert runs == [STEPS], "the passes did not step it"
+    assert relative_l2(out, on_the_cpu(case, splitting=splitting)) < RUN_RTOL
+
+
+@pytest.mark.parametrize("shape", [(256, 64, 128), (128, 256, 64)])
+def test_a_volume_of_any_order_keeps_its_axes(shape, backend, runs, monkeypatch):
+    """Each length is served along each axis."""
+    monkeypatch.setattr(f"{__name__}.VOLUME", shape)
+    out = volume_stepped("a well", backend)
+    assert runs == [STEPS]
+    assert relative_l2(out, on_the_cpu("a well")) < RUN_RTOL
+
+
+def noted_state(simu, A, z, i, states):
+    """A callback that keeps the field it is shown."""
+    states.append(as_numpy(simu, A).copy())
+
+
+@pytest.mark.parametrize("splitting", [Splitting.LIE, Splitting.STRANG])
+def test_a_callback_sees_the_volume_between_steps(splitting, backend, runs):
+    """What each call is shown, and the output, are the CPU's."""
+    seen, expected = [], []
+    options = {"callback": noted_state, "splitting": splitting}
+    out = volume_stepped("a well", backend, callback_args=(seen,), **options)
+    assert runs == [1] * STEPS
+    reference = on_the_cpu("a well", callback_args=(expected,), **options)
+    assert len(seen) == len(expected) == STEPS
+    for got, exact in zip((*seen, out), (*expected, reference)):
+        assert relative_l2(got, exact) < RUN_RTOL
+
+
+def test_a_volume_follows_an_adapted_step(backend, runs):
+    """Steps the callback changes give the CPU's field."""
+    taken, expected = [], []
+    z = 4 * STEPS * DZ
+    options = {"callback": adapt_delta_z}
+    out = volume_stepped("a well", backend, z, callback_args=(1, taken), **options)
+    reference = on_the_cpu("a well", z, callback_args=(1, expected), **options)
+    assert runs and taken[0] != pytest.approx(DZ)
+    assert taken == pytest.approx(expected)
+    assert relative_l2(out, reference) < RUN_RTOL
+
+
+def test_one_step_of_a_volume(backend, runs):
+    """A run of a single step takes the three passes that begin and end one."""
+    out = volume_stepped("a well", backend, DZ)
+    assert runs == [1]
+    assert relative_l2(out, on_the_cpu("a well", DZ)) < RUN_RTOL
+
+
+class SkewedVolume(NLSE_3d):
+    """A volume whose dispersion couples x to t."""
+
+    def _compute_propagator_rk4(self):
+        return super()._compute_propagator_rk4() - 1j * SKEW * self.Kxx * self.Omega
+
+
+class VolumePerMember(NLSE_3d):
+    """A volume whose dispersion is one factor a member of a batch."""
+
+    def _compute_propagator_rk4(self):
+        return super()._compute_propagator_rk4() * MEMBERS[..., None]
+
+
+@pytest.mark.parametrize(
+    ("options", "run"),
+    [
+        ({}, RK4),
+        ({"nl_length": SMOOTHED}, {}),
+        ({"V": np.full(VOLUME, 1e-6 + 1e-7j, np.complex64)}, {}),
+        ({"shape": (32, 64, 64)}, {}),
+        ({"shape": (96, 64, 64)}, {}),
+        ({"cls": SkewedVolume}, {}),
+        ({"cls": VolumePerMember}, {}),
+    ],
+    ids=[
+        "RK4",
+        "non-local",
+        "a complex potential",
+        "a short axis",
+        "no power of two",
+        "a cross term",
+        "a propagator a member",
+    ],
+)
+def test_what_no_pass_takes_of_a_volume_keeps_the_library_s_step(
+    options, run, backend, runs
+):
+    """It is stepped, without a word, by the vendor's transforms."""
+    simu = volume(backend, **options)
+    shape = (simu.NY, simu.NX, simu.NZ)
+    if options.get("cls") is VolumePerMember:
+        shape = (len(MEMBERS), *shape)
+    assert np.isfinite(stepped(simu, np.ones(shape), **run)).all()
     assert runs == []

@@ -44,14 +44,14 @@ class StepKind:
 
     Attributes:
         shape (tuple): The field's, its last ``axes`` transformed.
-        axes (int): Transformed axes, 1 or 2.
+        axes (int): Transformed axes, 1 to 3.
         potential (bool): Whether the run applies a potential.
         stepped (fa.Stepped): What the passes step.
         fused (bool): Whether the backend's own path would take the nonlinear step
             inside its transform, where it has the two (``library_fuses``).
         scheme (Scheme): The step repeated.
         per_axis (bool): Whether passes of one axis each may take it: one field on a
-            grid, its linear step known as an increment per axis.
+            grid or a volume, its linear step known as an increment per axis.
     """
 
     shape: tuple
@@ -332,7 +332,7 @@ class FusedPasses:
                 column.col_pass, self._steady.field, self._part, rows
             )
 
-    def body(self, line: Any, column: Any) -> Body:
+    def body(self, line: Any, column: Any = None) -> Body:
         """Return the step.
 
         Args:
@@ -391,15 +391,47 @@ class AxisPasses:
             after=P,
         )
 
-    def body(self, line: Any, column: Any) -> Body:
+    def body(self, *passes: Any) -> Body:
         """Return two steps, one along each axis.
 
         Args:
-            line (fa.FusedAxisPasses): The last axis's passes.
-            column (fa.FusedAxisPasses): The first axis's.
+            *passes (fa.FusedAxisPasses): Each axis's, the last axis's first.
         """
+        line, column = passes
         both = functools.partial(in_turn, self.column(column), self.line(line))
         return Body(both, steps=fa.PASS_AXES)
+
+
+class VolumePasses(AxisPasses):
+    """The split step of a volume: ``VolumeStepper``'s, two passes a step."""
+
+    def __init__(self, steady: SteadyStep) -> None:
+        """Take the field as the middle pass reads it."""
+        super().__init__(steady)
+        self._slabs = steady.field.reshape(fa.slab_shape(steady.kind.shape))
+        self._bare = steady.medium._replace(V=None)
+
+    def middle(self, middle: Any) -> Callable[[], None]:
+        """Return the launch a step takes along the first axis, its increment alone.
+
+        Args:
+            middle (fa.FusedAxisPasses): Its passes.
+        """
+        slabs, P = self._slabs, self._steady.zeros((middle.n,))
+        return functools.partial(
+            middle.axis_pass, slabs, slabs, self._bare, column=True, after=P
+        )
+
+    def body(self, *passes: Any) -> Body:
+        """Return two steps, the first axis's pass before each of the other two's.
+
+        Args:
+            *passes (fa.FusedAxisPasses): Each axis's, the last axis's first.
+        """
+        line, column, middle = passes
+        between = self.middle(middle)
+        launches = (between, self.column(column), between, self.line(line))
+        return Body(functools.partial(in_turn, *launches), steps=fa.PASS_AXES)
 
 
 class NonlocalPasses(AxisPasses):
@@ -460,8 +492,9 @@ class Rk4Passes(AxisPasses):
             dz=TUNE_DZ,
         )
 
-    def body(self, line: Any, column: Any) -> Body:
+    def body(self, *passes: Any) -> Body:
         """Return the step, as ``AxisPasses`` does its two."""
+        line, column = passes
         stages = range(1, fa.RK4_STAGES + 1)
         launches = (
             self._stage(column if stage % fa.PASS_AXES else line, stage)

@@ -27,7 +27,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from ..kernels.fused_axis import GRID_AXES, PassShape
+from ..kernels.fused_axis import GRID_AXES, VOLUME_AXES, PassShape
 from ..utils import CACHE_DIR_ENV, say
 from . import tuning_cache
 from .steady_step import (
@@ -37,6 +37,7 @@ from .steady_step import (
     Scheme,
     SteadyStep,
     StepKind,
+    VolumePasses,
 )
 
 if TYPE_CHECKING:
@@ -73,7 +74,7 @@ class Step(enum.Enum):
 
     LIBRARY = "library"  # the backend's own, on its transform library
     PASSES = "passes"  # a line pass, after a column pass on a grid
-    AXES = "axes"  # a grid's passes of one axis each, shared by the steps next to them
+    AXES = "axes"  # passes of one axis each, shared by the steps next to them
 
 
 # What the messages call the passes.
@@ -87,8 +88,9 @@ class Choice:
     step: Step
     line: PassShape | None = None
     column: PassShape | None = None  # None for a batch of lines too
+    middle: PassShape | None = None  # a volume's first axis's
     # False where a step had no room to be timed: kept out of the cache.
-    raced: bool = dataclasses.field(default=True, compare=False)
+    raced: bool = dataclasses.field(default=True, compare=False, kw_only=True)
 
 
 LIBRARY = Choice(Step.LIBRARY)
@@ -96,8 +98,22 @@ LIBRARY = Choice(Step.LIBRARY)
 
 def families(kind: StepKind) -> tuple[Step, ...]:
     """Return the passes raced against the library's step, the first the fallback."""
-    fused = (Step.PASSES,) if kind.scheme is Scheme.LOCAL else ()
+    fused = ()
+    if kind.scheme is Scheme.LOCAL and kind.axes <= GRID_AXES:
+        fused = (Step.PASSES,)
     return (*fused, Step.AXES) if kind.per_axis else fused
+
+
+def _passes_of(kind: StepKind, device: "FusedAxisDevice") -> list[tuple]:
+    """Return each pass a step takes: ``Choice``'s name of it, its length, its tiles.
+
+    Args:
+        kind (StepKind): What is stepped.
+        device (FusedAxisDevice): Whose tiles they are.
+    """
+    names = ("line", "column", "middle")[: kind.axes]
+    tiles = ((kind.stepped.lines,), device.tiles, device.tiles)
+    return list(zip(names, reversed(kind.shape), tiles))
 
 
 def choice(kind: StepKind, device: "FusedAxisDevice") -> Choice | None:
@@ -178,15 +194,11 @@ def _usable(entry: Any, kind: StepKind, device: "FusedAxisDevice") -> Choice | N
     named = [step for step in families(kind) if step.value == entry.get("step")]
     if not named:
         return None
-    grid = kind.axes == GRID_AXES
-    lines = (kind.stepped.lines,)
-    line = _shape_of(entry.get("line"), kind.shape[-1], lines, device)
-    column = None
-    if grid:
-        column = _shape_of(entry.get("column"), kind.shape[-2], device.tiles, device)
-    if line is None or (grid and column is None):
-        return None
-    return Choice(named[0], line, column)
+    shapes = [
+        _shape_of(entry.get(name), n, tiles, device)
+        for name, n, tiles in _passes_of(kind, device)
+    ]
+    return None if None in shapes else Choice(named[0], *shapes)
 
 
 def _shape_of(
@@ -213,6 +225,7 @@ def _entry(best: Choice) -> dict:
         "step": best.step.value,
         "line": best.line and list(best.line),
         "column": best.column and list(best.column),
+        "middle": best.middle and list(best.middle),
         "timestamp": datetime.now().isoformat(timespec="seconds"),
     }
 
@@ -292,21 +305,21 @@ def _candidate(
         dict: What a run repeats, by the ``Choice`` of it; empty where no shape fits.
     """
     kind = steady.kind
-    if step is Step.AXES:
-        passes = AXIS_PASSES[kind.scheme](steady)
-    else:
+    if step is Step.PASSES:
         passes = FusedPasses(steady)
-    line = _fastest(kind.shape[-1], (kind.stepped.lines,), device, passes.line)
-    column = None
-    if kind.axes == GRID_AXES:
-        column = _fastest(kind.shape[-2], device.tiles, device, passes.column)
-        if column is None:
+    elif kind.axes == VOLUME_AXES:
+        passes = VolumePasses(steady)
+    else:
+        passes = AXIS_PASSES[kind.scheme](steady)
+    shapes = []
+    for name, n, tiles in _passes_of(kind, device):
+        shape = _fastest(n, tiles, device, getattr(passes, name))
+        if shape is None:
             return {}
-    if line is None:
-        return {}
-    body = passes.body(device.built(line), column and device.built(column))
+        shapes.append(shape)
+    body = passes.body(*map(device.built, shapes))
     device.seconds_of(body.launch, 1, warmup=0)
-    return {Choice(step, line, column): body}
+    return {Choice(step, *shapes): body}
 
 
 def _winner(steps: dict, steady: SteadyStep, device: "FusedAxisDevice") -> Choice:
