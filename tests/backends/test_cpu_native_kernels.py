@@ -1349,13 +1349,15 @@ def test_moments_of_sizes_no_field_has_are_refused():
 @pytest.mark.parametrize("status", sorted(cpu._NATIVE_STATUS))
 def test_each_status_raises_with_its_reason(status):
     """Catches a status of nlse_cpu.h raised as an unknown one."""
-    with pytest.raises(RuntimeError, match=cpu._NATIVE_STATUS[status]):
+    error = MemoryError if status == cpu.CPU_NO_MEMORY else RuntimeError
+    with pytest.raises(error, match=cpu._NATIVE_STATUS[status]):
         cpu._check(status, "a kernel")
 
 
 HEADER = Path(__file__).parents[2] / "native" / "cpu" / "include" / "nlse_cpu.h"
 STATUS_DEFINE = re.compile(
-    r"#define NLSE_CPU_(OK|NO_THREADS|BAD_ARGUMENT|TRANSFORM_FAILED) \(?(-?\d+)\)?"
+    r"#define NLSE_CPU_"
+    r"(OK|NO_THREADS|BAD_ARGUMENT|TRANSFORM_FAILED|NO_MEMORY) \(?(-?\d+)\)?"
 )
 
 
@@ -1369,6 +1371,7 @@ def test_the_status_constants_are_the_headers():
         "NO_THREADS": cpu.CPU_NO_THREADS,
         "BAD_ARGUMENT": cpu.CPU_BAD_ARGUMENT,
         "TRANSFORM_FAILED": cpu.CPU_TRANSFORM_FAILED,
+        "NO_MEMORY": cpu.CPU_NO_MEMORY,
     }
 
 

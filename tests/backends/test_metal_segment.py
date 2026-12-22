@@ -1077,7 +1077,7 @@ def test_yoshida_is_fourth_order_natively(runs):
     assert np.log2(coarse / fine) > YOSHIDA_ORDER
 
 
-def raise_runtime_error(*args):
+def raise_runtime_error(*args, **kwargs):
     """Fail as the library does."""
     raise RuntimeError("libnlse_metal: injected")
 

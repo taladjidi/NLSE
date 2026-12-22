@@ -571,8 +571,11 @@ def test_the_solver_s_rk4_runs_natively_to_the_host_result(
 
 
 def ask_steps(simu, A, z, i):
-    """Ask for half the step for two calls, then the whole one, and so on."""
-    return SOLVER_STEP / (2 if i % 4 < 2 else 1)
+    """Ask for an eighth of the step for two calls, then a quarter, and so on.
+
+    Both under RK4's limit, 3.4e-5 m here: an asked step is not lowered to it.
+    """
+    return SOLVER_STEP / (8 if i % 4 < 2 else 4)
 
 
 def edit_field(simu, A, z, i):
@@ -720,6 +723,7 @@ def declined_solver(case):
         response = CHI / (1 + intensity / 1e4)
         simu.chi = ChiTable.from_arrays(intensity, response, CHI)
         simu.n2 = simu.alpha = 0  # the table's
+        simu.I_sat = np.inf
     return simu, field
 
 
