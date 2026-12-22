@@ -11,8 +11,8 @@ from ..kernels import moments
 from ..kernels.batching import scalar_value
 from ..kernels.templating import RabiPlacement, Rk4StageMode
 from ..utils import __BACKEND__
+from .chi_run import CHI_WAVELENGTH_RTOL
 from .nlse import (
-    CHI_WAVELENGTH_RTOL,
     MM_PER_M,
     NLSE,
     PHASE_STYLE,

@@ -38,9 +38,9 @@ from NLSE import (
 )
 from NLSE.backends import DeviceError, get_backend
 from NLSE.backends.backend import LinearStep, Segment
+from NLSE.solvers.chi_run import CHI_PEAK_RTOL
 from NLSE.solvers.cnlse import COUPLED_BYPASSED, COUPLED_RK4_BYPASSED
 from NLSE.solvers.nlse import (
-    CHI_PEAK_RTOL,
     NATIVE_BYPASSED,
     NONLOCAL_BYPASSED,
     RK4_BYPASSED,
