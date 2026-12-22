@@ -38,6 +38,12 @@ _SCALAR_CACHE_SIZE = 128
 COUPLED_MEDIUM_SCALARS = 8
 # Potentials of a coupled step that has them: one per component.
 COUPLED_POTENTIAL_COUNT = 2
+# Taylor coefficients of loss_series.h, lowest order first.
+LOSS_ROOT_SERIES = (-1 / 2, -1 / 8, -1 / 16, -5 / 128, -7 / 256)
+MEAN_DECAY_SERIES = (1, -1 / 2, 1 / 6, -1 / 24)
+HALF_DECAY_SERIES = (-1 / 2, 1 / 8, -1 / 48, 1 / 384)
+SATURATION_SQUARE = (-1 / 3, 1 / 2)
+SATURATION_CUBE = (-1 / 4, 5 / 6, -5 / 8)
 
 # chi_medium's body: chi_medium.h's group under MLX's signature (A, table:
 # complex64_t; potential: float or complex64_t; reals dz, offset, step; ints
@@ -171,32 +177,35 @@ def _stepped(A, dz, phase_rate, loss_rate=None, V=None):
 
 
 # loss_series.h's formulas in MLX operations, term by term.
+def _polynomial(x, coefficients):
+    """Return the polynomial of ``x``, coefficients lowest order first (Horner)."""
+    total = coefficients[-1]
+    for coefficient in reversed(coefficients[:-1]):
+        total = x * total + coefficient
+    return total
+
+
 def _loss_saturation(sat, u):
     """Return a field's saturation averaged over a lossy step: sat at u = 0."""
     w = sat * u
-    cubic = sat * (-sat * 5 / 8 + 5 / 6) - 1 / 4
-    square = sat * (1 / 2) - 1 / 3
+    cubic = _polynomial(sat, SATURATION_CUBE)
+    square = _polynomial(sat, SATURATION_SQUARE)
     return sat * (sat * w) * (w * (w * cubic + square) - 1 / 2) + sat
 
 
 def _loss_root(z):
     """Return ``sqrt(1 - z) - 1`` up to ``z^5``."""
-    series = z * (-7 / 256) - 5 / 128
-    series = z * series - 1 / 16
-    series = z * series - 1 / 8
-    return z * (z * series - 1 / 2)
+    return z * _polynomial(z, LOSS_ROOT_SERIES)
 
 
 def _mean_decay(v):
     """Return ``(1 - exp(-v)) / v`` up to ``v^3``."""
-    series = v * (-1 / 24) + 1 / 6
-    return v * (v * series - 1 / 2) + 1
+    return _polynomial(v, MEAN_DECAY_SERIES)
 
 
 def _half_decay(v):
     """Return ``exp(-v / 2) - 1`` up to ``v^4``."""
-    series = v * (v * (1 / 384) - 1 / 48) + 1 / 8
-    return v * (v * series - 1 / 2)
+    return v * _polynomial(v, HALF_DECAY_SERIES)
 
 
 def _pair_saturation(sat, x1, x2, u1, u2):
