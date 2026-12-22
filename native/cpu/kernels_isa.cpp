@@ -421,35 +421,9 @@ void multiply(F &re, F &im, F pr, F pi) {
     re = x;
 }
 
-template <class T>
-void propagate(T *field, const T *propagator, std::size_t start, std::size_t stop) {
-    using F = typename Vec<T>::type;
-    constexpr std::size_t W = F::lanes;
-    std::size_t i = start;
-    for (; i + W <= stop; i += W) {
-        F re, im, pr, pi;
-        load_complex(field + 2 * i, re, im);
-        load_complex(propagator + 2 * i, pr, pi);
-        multiply(re, im, pr, pi);
-        store_complex(field + 2 * i, re, im);
-    }
-    if (i < stop) {
-        T part[2 * W] = {}, p_part[2 * W] = {};
-        std::size_t bytes = 2 * (stop - i) * sizeof(T);
-        __builtin_memcpy(part, field + 2 * i, bytes);
-        __builtin_memcpy(p_part, propagator + 2 * i, bytes);
-        F re, im, pr, pi;
-        load_complex(part, re, im);
-        load_complex(p_part, pr, pi);
-        multiply(re, im, pr, pi);
-        store_complex(part, re, im);
-        __builtin_memcpy(field + 2 * i, part, bytes);
-    }
-}
-
-template <class T>
-void propagate_offset(T *field, const T *propagator, T offset_re, T offset_im,
-                      std::size_t start, std::size_t stop) {
+template <bool Offset, class T>
+void propagate_lanes(T *field, const T *propagator, T offset_re, T offset_im,
+                     std::size_t start, std::size_t stop) {
     using F = typename Vec<T>::type;
     constexpr std::size_t W = F::lanes;
     const F shift_re(offset_re), shift_im(offset_im);
@@ -458,7 +432,11 @@ void propagate_offset(T *field, const T *propagator, T offset_re, T offset_im,
         F re, im, pr, pi;
         load_complex(field + 2 * i, re, im);
         load_complex(propagator + 2 * i, pr, pi);
-        multiply(re, im, pr + shift_re, pi + shift_im);
+        if constexpr (Offset) {
+            multiply(re, im, pr + shift_re, pi + shift_im);
+        } else {
+            multiply(re, im, pr, pi);
+        }
         store_complex(field + 2 * i, re, im);
     }
     if (i < stop) {
@@ -469,10 +447,25 @@ void propagate_offset(T *field, const T *propagator, T offset_re, T offset_im,
         F re, im, pr, pi;
         load_complex(part, re, im);
         load_complex(p_part, pr, pi);
-        multiply(re, im, pr + shift_re, pi + shift_im);
+        if constexpr (Offset) {
+            multiply(re, im, pr + shift_re, pi + shift_im);
+        } else {
+            multiply(re, im, pr, pi);
+        }
         store_complex(part, re, im);
         __builtin_memcpy(field + 2 * i, part, bytes);
     }
+}
+
+template <class T>
+void propagate(T *field, const T *propagator, std::size_t start, std::size_t stop) {
+    propagate_lanes<false>(field, propagator, T(0), T(0), start, stop);
+}
+
+template <class T>
+void propagate_offset(T *field, const T *propagator, T offset_re, T offset_im,
+                      std::size_t start, std::size_t stop) {
+    propagate_lanes<true>(field, propagator, offset_re, offset_im, start, stop);
 }
 
 // |A|^2 of elements [start, stop) of the field, into sq.
