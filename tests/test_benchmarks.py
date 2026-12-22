@@ -76,6 +76,10 @@ FUSED_BYTES = 40  # CUPY's column and line passes, each reading and writing, + c
 # Metal: the nonlinear pass, 4 transforms of one axis and the propagator, + c:
 # 13c; convolved, the y transforms and the propagator are one pass and its
 # kernel: 10c.
+ONE_AXIS_BYTES = 16  # one pass, reading and writing the field: 2c
+IN_PLACE_BYTES = 32  # Metal's two passes, each reading and writing: 4c
+# 22c: u p to s p; u s p to s y p; y p u s to u y p; y p u to u p.
+ONE_AXIS_RK4_BYTES = 176
 NATIVE_BYTES = 104
 CONVOLUTION_BYTES = 80
 # The store callbacks a cuFFT plan builds (NLSE/kernels/templating.py).
@@ -324,6 +328,8 @@ def test_a_case_that_fails_is_a_failed_run(monkeypatch, capsys):
         ("fused", FUSED_BYTES),
         ("native", NATIVE_BYTES),
         ("convolution", CONVOLUTION_BYTES),
+        ("one-axis", ONE_AXIS_BYTES),
+        ("in place", IN_PLACE_BYTES),
     ],
 )
 @pytest.mark.parametrize("splitting", [Splitting.LIE, Splitting.STRANG])
@@ -334,7 +340,12 @@ def test_a_split_step_is_charged_what_its_path_moves(path, expected, splitting):
 
 
 @pytest.mark.parametrize(
-    "path,expected", [("separate", RK4_BYTES), ("mixed", MIXED_RK4_BYTES)]
+    "path,expected",
+    [
+        ("separate", RK4_BYTES),
+        ("mixed", MIXED_RK4_BYTES),
+        ("one-axis", ONE_AXIS_RK4_BYTES),
+    ],
 )
 def test_rk4_is_charged_its_passes(path, expected):
     """Four slopes and the stage updates; in the mixed domain, two passes a stage."""
@@ -353,6 +364,40 @@ def test_a_step_with_no_charge_is_refused(splitting, path, message):
     """A charge for another step would be a floor for the wrong one."""
     with pytest.raises(ValueError, match=message):
         roofline.step_cost(Method.SPLIT_STEP, splitting, 1024, COMPLEX64, path=path)
+
+
+def test_an_rk4_path_with_no_charge_is_refused():
+    """RK4 has no "fused" passes: they must not be charged as separate ones."""
+    with pytest.raises(ValueError, match="path must be one of"):
+        roofline.step_cost(Method.RK4, Splitting.LIE, 1024, COMPLEX64, path="fused")
+
+
+@pytest.mark.parametrize(
+    "backend,stepper,method,path",
+    [
+        ("CUPY", "OneAxisStepper", Method.SPLIT_STEP, "one-axis"),
+        ("CL", "Rk4Stepper", Method.RK4, "one-axis"),
+        ("CL", "FusedAxisStepper", Method.SPLIT_STEP, "fused"),
+    ],
+)
+def test_the_path_is_named_after_the_stepper(backend, stepper, method, path):
+    """The stepper that ran the last run says which passes to charge."""
+    simu = types.SimpleNamespace(
+        _backend=types.SimpleNamespace(name=backend),
+        _stepper=types.SimpleNamespace(last=stepper),
+    )
+    assert roofline.step_path(simu, method) == path
+
+
+def test_the_metal_path_follows_the_grid_setting(monkeypatch):
+    """Fused columns take the step in place; without them, VkFFT's convolution."""
+    pytest.importorskip("mlx.core")
+    from NLSE.backends import metal_tuning
+
+    for columns, path in ((4, "in place"), (0, "convolution")):
+        chosen = metal_tuning.Setting(8, columns)
+        monkeypatch.setattr(metal_tuning, "setting", lambda grid, c=chosen: c)
+        assert roofline.metal_path(1024) == path
 
 
 class StubRuns:

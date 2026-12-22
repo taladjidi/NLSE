@@ -82,6 +82,21 @@ MIXED_RK4_PASSES = (
 # increment's read: the column pass and the line pass, each reading and writing the field
 # (kernels/shared_source/fused_axis.h).
 FUSED_AXIS_PASSES = 4
+# The same of a split step in passes of one axis each (CUPY, CL): one pass a step,
+# the run's one more not counted (kernels/shared_source/fused_axis.h, axis_pass).
+ONE_AXIS_PASSES = 2
+# The same of an RK4 step there, four passes: what each stage reads and writes of
+# the field u, the stage's y, the sum s and the open slope p
+# (kernels/shared_source/fused_axis.h, rk4_pass).
+ONE_AXIS_RK4_PASSES = (
+    (2 + 2)  # u and p to s and p
+    + (3 + 3)  # u, s and p to s, y and p
+    + (4 + 3)  # y, p, u and s to u, y and p
+    + (3 + 2)  # y, p and u to u and p
+)
+# The same of the Metal step's two passes in place, the add inside
+# (native/metal/fused_axis.metal).
+METAL_FUSED_PASSES = 4
 # Array-sized reads and writes of a Metal step (native/metal/step.cpp): the
 # nonlinear pass, four 1D transforms and the propagator, 2 each; as a
 # convolution the y transforms and the propagator are one pass that also reads
@@ -144,6 +159,17 @@ def fft_flops(n):
     return 10 * math.log2(n)
 
 
+def charge_of(charges, path):
+    """Return the bytes ``charges`` holds for ``path``.
+
+    Raises:
+        ValueError: For a path with no charge.
+    """
+    if path not in charges:
+        raise ValueError(f"path must be one of {sorted(charges)}, got {path!r}")
+    return charges[path]
+
+
 def step_cost(method, splitting, n, itemsize, path):
     """Return (bytes, flops, transcendentals) per grid point for one step.
 
@@ -157,7 +183,7 @@ def step_cost(method, splitting, n, itemsize, path):
         n (int): Points per axis.
         itemsize (int): Bytes of a complex element.
         path (str): How the step ran, as `step_path` names it ("accumulated"
-            is complex64 only). RK4 is charged its separate passes unless "mixed".
+            is complex64 only). RK4 takes "separate", "mixed" or "one-axis".
 
     Returns:
         tuple of float: Bytes, flops and sin+cos+exp evaluations per grid point.
@@ -190,21 +216,25 @@ def step_cost(method, splitting, n, itemsize, path):
             "blocked": BLOCKED_STEP_PASSES * c + added,
             "mixed": MIXED_STEP_PASSES * c,
             "fused": FUSED_AXIS_PASSES * c + added,
+            "one-axis": ONE_AXIS_PASSES * c,
+            "in place": METAL_FUSED_PASSES * c,
             "native": METAL_STEP_PASSES * c + added,
             "convolution": METAL_CONVOLUTION_PASSES * c + added,
         }
-        if path not in moved:
-            raise ValueError(f"path must be one of {sorted(moved)}, got {path!r}")
         flops = 2 * ffts + PROPAGATOR_FLOPS + NONLINEAR_FLOPS
-        return moved[path], flops, NONLINEAR_TRANSCENDENTALS
+        return charge_of(moved, path), flops, NONLINEAR_TRANSCENDENTALS
 
     # RK4: four right-hand sides, each a transform pair plus an additive
     # nonlinear term, and the stage updates between them.
     rhs_b = 2 * f + 3 * c + 3 * c
     stages = 5 * c + 6 * c + 6 * c + 5 * c
-    moved = MIXED_RK4_PASSES * c if path == "mixed" else RK4_STAGES * rhs_b + stages
+    moved = {
+        "separate": RK4_STAGES * rhs_b + stages,
+        "mixed": MIXED_RK4_PASSES * c,
+        "one-axis": ONE_AXIS_RK4_PASSES * c,
+    }
     flops = RK4_STAGES * (2 * ffts + PROPAGATOR_FLOPS + SLOPE_FLOPS)
-    return moved, flops, float(RK4_STAGES)
+    return charge_of(moved, path), flops, float(RK4_STAGES)
 
 
 # ── Ceiling probes ───────────────────────────────────────────────────────────
@@ -736,6 +766,8 @@ def step_path(simu, method):
 
     Returns:
         str: "mixed" where the CPU ran in the mixed domain, either method,
+            "one-axis" where CUPY or CL stepped in passes of one axis each, either
+            method, "in place" where the Metal step took two passes (`metal_path`),
             "blocked" where it takes its three-pass split step, "fused" where
             the fused-axis passes of CUPY or CL stepped the last run, "callbacks"
             where CUPY's cuFFT store callbacks carry the propagator (forward
@@ -754,6 +786,8 @@ def step_path(simu, method):
     match simu._backend.name, simu._stepper.last:
         case _, "SpectralStepper":
             path = "mixed"
+        case _, "OneAxisStepper" | "Rk4Stepper":
+            path = "one-axis"
         case _ if method is not Method.SPLIT_STEP:
             pass  # the callbacks in CUPY's slopes are not counted
         case "CPU", _ if simu.plans[0].blocked_step() is not None:
@@ -798,12 +832,17 @@ def cufft_path(plan):
 
 
 def metal_path(ny):
-    """Name the Metal step of a lone ny x ny plane: "convolution" or "native".
+    """Name the Metal step of a lone ny x ny plane.
 
-    The library convolves a lone plane whose y length is a power of two
+    "in place" where the grid's tuned setting, settled by the run just timed,
+    takes the two passes in place; else "convolution" or "native": the library convolves a lone plane whose y length is a power of two
     (``convolves`` and ``make_convolution`` in native/metal/step.cpp) and
     does not report it, so this repeats its rule for the square grids timed here.
     """
+    from NLSE.backends import metal_tuning
+
+    if metal_tuning.setting((ny, ny)).fused_columns:
+        return "in place"
     # shortcut: misses a y axis VkFFT splits into uploads under the grid's tuned
     # setting (none on an M3 Max up to 4096); ask the library once it reports it.
     return "convolution" if ny & (ny - 1) == 0 else "native"
