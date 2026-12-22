@@ -7,7 +7,7 @@ import numpy as np
 from scipy.constants import c, epsilon_0
 
 from ..backends.backend import Coupling, LinearStep, Splitting
-from ..kernels import moments
+from ..kernels import moments, pair_peak
 from ..kernels.batching import scalar_value
 from ..kernels.templating import RabiPlacement, Rk4StageMode
 from ..utils import __BACKEND__
@@ -30,6 +30,7 @@ from .step_size import (
     AMPLIFYING_POTENTIALS,
     COMPONENT_ABSORPTIONS,
     COMPONENT_POTENTIALS,
+    PAIR_MEDIUM,
     _loss_rate,
 )
 from .units import Unit, in_units
@@ -312,16 +313,15 @@ class CNLSE(NLSE):
         component's own ``|Re V|`` and ``SECOND`` by its own ``|Im V|``; the
         loss rate is the larger component's.
         """
-        A = self._on_backend(A)
-        rates = super()._real_space_rates(A)
+        A = self._broadcast_to_run_batch(self._on_backend(A))
         real_dtype = self._real_dtype(self._field_dtype(A))
         member_rows = self._component_rows(A, real_dtype)
         rows = member_rows.sum(axis=0)
         totals = rows[:, moments.SUM]
         if not np.any(totals > 0):
-            return rates
-        rates["loss"] = float(
-            np.max(_loss_rate(self._peak_loss_half(), rows[:, moments.SECOND], totals))
+            return super()._real_space_rates(A)
+        loss = np.max(
+            _loss_rate(self._peak_loss_half(), rows[:, moments.SECOND], totals)
         )
         means = np.divide(
             rows, totals[:, None], out=np.zeros_like(rows), where=totals[:, None] > 0
@@ -330,24 +330,24 @@ class CNLSE(NLSE):
             self._as_host_array(V) is not None
             for V in (self._V_scaled, self._V2_scaled)
         ]
-        rates["potential"] = float(
-            max(
-                (means[c, moments.FIRST] for c in range(COMPONENTS) if present[c]),
-                default=0.0,
-            )
+        potential = max(
+            (means[c, moments.FIRST] for c in range(COMPONENTS) if present[c]),
+            default=0.0,
         )
         # Batched runs carry one value per simulation; reduce with max so the
         # step satisfies the fastest component of the fastest simulation.
-        rates["interaction"] = float(
-            np.max(
-                self._interaction_rates(
-                    means[0, moments.SATURATED], means[1, moments.SATURATED]
-                )
+        interaction = np.max(
+            self._interaction_rates(
+                means[0, moments.SATURATED], means[1, moments.SATURATED]
             )
         )
         batch = A.shape[: A.ndim - self._field_ndim]
-        rates["peak"] = self._corner_rate(member_rows[:, :, moments.PEAK], batch)
-        return rates
+        return {
+            "potential": float(potential),
+            "interaction": float(interaction),
+            "loss": float(loss),
+            "peak": self._corner_rate(member_rows[:, :, moments.PEAK], batch),
+        }
 
     def _corner_rate(self, peaks: np.ndarray, batch: tuple) -> float:
         """Return the fastest interaction rate at the components' peak intensities.
@@ -495,36 +495,49 @@ class CNLSE(NLSE):
     def _interaction_peaks(self, A: np.ndarray) -> Any:
         """Return each simulation's fastest interaction rate of either component.
 
-        Point by point on the host: the two intensities peak in different
-        places and the coupled rate need not grow with either, so it does not
-        peak where they do.
+        ``_interaction_rates`` point by point, where the field is: the two
+        intensities peak in different places and the coupled rate need not
+        grow with either, so it does not peak where they do.
         """
-        A_sq = self._host_intensity(A)
-        return self._member_max(
-            self._interaction_rates(A_sq[self._component(0)], A_sq[self._component(1)])
-        )
+        A = self._broadcast_to_run_batch(self._on_backend(A))
+        if self._in_run():
+            key = (A.shape, np.dtype(self._field_dtype(A)).str, PAIR_MEDIUM)
+            terms = self._dispersion_cached(key, self._pair_terms, A)
+        else:
+            terms = self._pair_terms(A)
+        peaks = self._backend.kernels.pair_peak(A, terms)
+        return peaks.reshape(terms.batch)
 
     def _peak_and_rates(self, A: np.ndarray) -> tuple[float, dict[str, float]]:
         """Return both reduced apart: the pair's peak is not at its intensity's."""
         return self._max_interaction_rate(A), self._real_space_rates(A)
 
-    def _host_intensity(self, A: np.ndarray) -> np.ndarray:
-        """Return ``|A|^2`` on the host, in float64.
-
-        In float64 so that a batch and its members alone reduce alike: a
-        complex64 intensity times a scalar stays float32, times an array of
-        one value per member it becomes float64.
+    def _pair_terms(self, A: np.ndarray) -> pair_peak.PairTerms:
+        """Return the coupled medium as ``pair_peak`` reads it.
 
         Args:
-            A (np.ndarray): Field, possibly on a device.
+            A (np.ndarray): The field on the backend.
 
         Returns:
-            np.ndarray: The intensity.
+            pair_peak.PairTerms: On a device at the field's width, else in float64.
         """
-        A_host = self._as_host_array(A)
-        return np.square(A_host.real, dtype=np.float64) + np.square(
-            A_host.imag, dtype=np.float64
+        rank = len(self._last_axes)
+        # All but the two losses, in the order pair_peak takes them.
+        constants = [
+            self._as_host_array(self._constant(name))
+            for name in self._MEDIUM_CONSTANTS[-pair_peak.TERMS :]
+        ]
+        couplings = [np.abs(g) for g in constants[: pair_peak.COUPLINGS]]
+        terms = pair_peak.host_terms(
+            couplings + constants[pair_peak.COUPLINGS :],
+            A.shape[: A.ndim - self._field_ndim],
+            A.shape[A.ndim - rank :],
         )
+        if not self._backend.is_device_backend:
+            return terms
+        real_dtype = self._real_dtype(self._field_dtype(A))
+        sent = self._backend.from_numpy(terms.values.astype(real_dtype))
+        return terms._replace(values=sent)
 
     def _nonlocal_response(self) -> np.ndarray:
         """Return the response for both components, laid out as the propagator."""

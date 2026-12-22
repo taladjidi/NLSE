@@ -21,12 +21,13 @@ from pathlib import Path
 
 import numpy as np
 
-from . import moments
+from . import moments, pair_peak
 
 CALLBACK_SOURCE = Path(__file__).parent / "cuda_source" / "fft_callbacks.cu"
 KERNEL_SOURCE = Path(__file__).parent / "cuda_source" / "kernels.cu"
 NONLINEAR_SOURCE = Path(__file__).parent / "cuda_source" / "nonlinear_step.cuh"
 MOMENTS_SOURCE = Path(__file__).parent / "shared_source" / "intensity_moments.h"
+PAIR_PEAK_SOURCE = Path(__file__).parent / "shared_source" / "pair_peak.h"
 CHI_SOURCE = Path(__file__).parent / "shared_source" / "chi_medium.h"
 RADIAL_SOURCE = Path(__file__).parent / "shared_source" / "radial_product.h"
 FUSED_AXIS_SOURCE = Path(__file__).parent / "shared_source" / "fused_axis.h"
@@ -489,7 +490,7 @@ FLOAT_TYPES = {
     },
 }
 
-# The words intensity_moments.h is written in, by dialect: memory spaces as a
+# The words intensity_moments.h and pair_peak.h are written in, by dialect: memory spaces as a
 # pointer names them (GLOBAL, LOCAL, PRIVATE) and as a group array is declared
 # (SHARED), a group barrier, and the kernel and ids of a launch of groups by
 # members. Metal has no KERNEL: MLX writes the signature (mlx_kernels).
@@ -564,6 +565,34 @@ def moments_source(dtype, dialect: str) -> str:
         }
         defines = "".join(f"#define {word} {value}\n" for word, value in words.items())
         return fill_types(defines + MOMENTS_SOURCE.read_text(), dtype, dialect)
+
+
+def pair_peak_source(dtype, dialect: str) -> str:
+    """Return pair_peak.h, ready to compile, at a field's width.
+
+    The dialect's words (``MOMENTS_DIALECTS``), the terms of a point and the
+    largest group (``moments.GROUP``), as ``#define`` lines.
+
+    Args:
+        dtype (npt.DTypeLike): Complex type of the field.
+        dialect (str): ``"OpenCL"``, ``"CUDA"`` or ``"Metal"``.
+
+    Returns:
+        str: The source.
+
+    Raises:
+        ValueError: If the dialect or the width has no source.
+    """
+    if dialect not in MOMENTS_DIALECTS:
+        raise ValueError(f"no pair_peak for {dialect!r}")
+    else:
+        words = {
+            **MOMENTS_DIALECTS[dialect],
+            "PAIR_TERMS": pair_peak.TERMS,
+            "PAIR_GROUP": moments.GROUP,
+        }
+        defines = "".join(f"#define {word} {value}\n" for word, value in words.items())
+        return fill_types(defines + PAIR_PEAK_SOURCE.read_text(), dtype, dialect)
 
 
 # chi_medium.h's words beyond MOMENTS_DIALECTS': a 64-bit INDEX (CUDA's long is

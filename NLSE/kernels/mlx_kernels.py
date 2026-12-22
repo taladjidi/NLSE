@@ -16,7 +16,7 @@ import mlx.core as mx
 import numpy as np
 
 from ..backends.backend import Splitting, multiplier_of
-from . import moments, templating
+from . import moments, pair_peak as pair, templating
 from .batching import (
     check_device_map,
     check_reservoir_operands,
@@ -989,7 +989,7 @@ def _device_input(x: mx.array) -> mx.array:
     The kernel reads only x's own elements, so the padding is never read.
 
     Args:
-        x (mx.array): An input of intensity_moments.
+        x (mx.array): An input of intensity_moments or pair_peak.
 
     Returns:
         mx.array: x, or a flat copy of it padded with zeros.
@@ -1065,6 +1065,57 @@ def intensity_moments(
         output_dtypes=[mx.float32],
     )[0]
     return moments.fold_partials(np.array(partials))
+
+
+# pair_peak's body: shared_source/pair_peak.h's group, under the signature MLX
+# writes, with the scalars as params (size, set_step, point_step).
+PAIR_PEAK_BODY = """
+    threadgroup float shared[PAIR_GROUP];
+    pair_peak_group((device const float2 *)A, terms, partials,
+                    params[0], params[1], params[2], shared,
+                    thread_index_in_threadgroup, threads_per_threadgroup.x,
+                    threadgroup_position_in_grid.x, threadgroups_per_grid.x,
+                    threadgroup_position_in_grid.y);
+"""
+
+
+@functools.cache
+def _pair_peak_kernel():
+    """Return the pair_peak Metal kernel, built on first use."""
+    return mx.fast.metal_kernel(
+        name="nlse_pair_peak",
+        input_names=["A", "terms", "params"],
+        output_names=["partials"],
+        source=PAIR_PEAK_BODY,
+        header=templating.pair_peak_source(np.complex64, "Metal"),
+    )
+
+
+def pair_peak(A: mx.array, terms: pair.PairTerms) -> np.ndarray:
+    """Return each member's fastest interaction rate (kernels/pair_peak.py).
+
+    The OpenCL and CUDA kernel's groups, ``moments.GROUPS`` per member.
+
+    Args:
+        A (mx.array): The coupled field, complex64.
+        terms (pair.PairTerms): Its medium, float32.
+
+    Returns:
+        np.ndarray: ``(members,)`` float64.
+    """
+    size, members = pair.member_points(A, terms), len(terms.scale)
+    partials = _pair_peak_kernel()(
+        inputs=[
+            _device_input(A),
+            _device_input(terms.values),
+            mx.array((size, *terms.steps), dtype=mx.int32),
+        ],
+        grid=(_MOMENTS_THREADS * moments.GROUPS, members, 1),
+        threadgroup=(_MOMENTS_THREADS, 1, 1),
+        output_shapes=[(members, moments.GROUPS)],
+        output_dtypes=[mx.float32],
+    )[0]
+    return pair.fold_roots(np.array(partials), terms.scale)
 
 
 @functools.cache

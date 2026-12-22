@@ -215,6 +215,7 @@ def test_a_table_that_is_not_there_is_not_invented():
             "transform",
         ),
         ("intensity_moments", "moments"),
+        ("pair_peak", "moments"),
         (
             "void cub::CUB_300102_SM_750::detail::reduce::DeviceFixedSizeSegmentedReduceKernel<int>()",
             "cupy reduction",

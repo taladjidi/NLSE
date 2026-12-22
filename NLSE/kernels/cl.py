@@ -17,7 +17,7 @@ import pyopencl as cl
 from pyopencl import array as cla
 
 from ..backends.backend import INCREMENT_WEIGHT, Splitting, multiplier_of
-from . import moments, templating
+from . import moments, pair_peak, templating
 from .batching import (
     check_device_map,
     check_reservoir_operands,
@@ -54,6 +54,14 @@ LOCAL_SIZE = 256
 # intensity_moments' arguments' types (shared_source/intensity_moments.h):
 # four buffers, the partials, then size, weighted_first and weighted_second.
 MOMENTS_ARG_DTYPES = [None] * 5 + [np.int32] * 3
+# pair_peak's (shared_source/pair_peak.h): the field, the terms and the partials,
+# then size, set_step and point_step.
+PAIR_PEAK_ARG_DTYPES = [None] * 3 + [np.int32] * 3
+# The source and the argument types of each reduction to the host, by kernel.
+REDUCTIONS = {
+    "intensity_moments": (templating.moments_source, MOMENTS_ARG_DTYPES),
+    "pair_peak": (templating.pair_peak_source, PAIR_PEAK_ARG_DTYPES),
+}
 
 # chi_medium's integer arguments' types after its five buffers and three
 # floats (shared_source/chi_medium.h): potential_kind, potential_size, size,
@@ -405,9 +413,9 @@ class OpenCLKernels:
         self._noise_scales = {}
         # The drive's last set of scales per member, by shape and dtype (held_scales)
         self._drive_scales = {}
-        # intensity_moments' kernel and group size, by field dtype
-        self._moment_kernels = {}
-        # Its saturations and partials, by members and dtype
+        # Each of REDUCTIONS' kernel and group size, by name and field dtype
+        self._reduction_kernels = {}
+        # intensity_moments' saturations and partials, by members and dtype
         self._moment_buffers = {}
         # chi_medium's and chi_noise_scales' kernels and group sizes, by
         # field dtype then kernel name: one program builds both
@@ -1091,7 +1099,7 @@ class OpenCLKernels:
         Returns:
             np.ndarray: ``(members, MOMENTS)`` float64.
         """
-        kernel, group = self._moments_kernel(A.dtype)
+        kernel, group = self._reduction_kernel("intensity_moments", A.dtype)
         size = moments.member_size(A, members)
         real = np.dtype(A.dtype).type(0).real.dtype
         inverse_host = (1 / moments.member_isat(isat, members)).astype(real)
@@ -1114,34 +1122,62 @@ class OpenCLKernels:
             host = partials.get(queue=self.queue)
         return moments.fold_partials(host)
 
-    def _moments_kernel(self, dtype):
-        """Return the intensity_moments kernel for a width, and its group size.
+    def pair_peak(self, A, terms):
+        """Return each member's fastest interaction rate (kernels/pair_peak.py).
+
+        One launch, ``moments.GROUPS`` groups per member; each group's peak
+        comes back in a buffer of the call's own.
+
+        Args:
+            A (cla.Array): The coupled field, contiguous.
+            terms (pair_peak.PairTerms): Its medium, at A's real width.
+
+        Returns:
+            np.ndarray: ``(members,)`` float64.
+        """
+        kernel, group = self._reduction_kernel("pair_peak", A.dtype)
+        size, members = pair_peak.member_points(A, terms), len(terms.scale)
+        roots = np.empty((members, moments.GROUPS), terms.values.dtype)
+        partials = cl.Buffer(self.context, cl.mem_flags.WRITE_ONLY, roots.nbytes)
+        kernel(
+            self.queue,
+            (group * moments.GROUPS, members),
+            (group, 1),
+            A.data,
+            terms.values.data,
+            partials,
+            size,
+            *terms.steps,
+        )
+        cl.enqueue_copy(self.queue, roots, partials)
+        return pair_peak.fold_roots(roots, terms.scale)
+
+    def _reduction_kernel(self, name, dtype):
+        """Return one of ``REDUCTIONS`` for a width, and its group size.
 
         The group is ``moments.GROUP`` items, or the largest power of two the
         kernel may run on this device.
 
         Args:
+            name (str): The kernel.
             dtype (np.dtype): Complex type of the field.
 
         Returns:
             tuple: The ``LockedKernel``, and the items of a group.
         """
-        dtype = np.dtype(dtype)
-        if dtype not in self._moment_kernels:
+        key = (name, np.dtype(dtype))
+        if key not in self._reduction_kernels:
             with LAUNCH_LOCK:
-                if dtype not in self._moment_kernels:
-                    self._require_width(dtype)
-                    program = _compile_shared(
-                        self.context, dtype, templating.moments_source
-                    )
-                    kernel = _typed_kernel(
-                        program, "intensity_moments", MOMENTS_ARG_DTYPES
-                    )
+                if key not in self._reduction_kernels:
+                    self._require_width(key[1])
+                    render, arg_dtypes = REDUCTIONS[name]
+                    program = _compile_shared(self.context, dtype, render)
+                    kernel = _typed_kernel(program, name, arg_dtypes)
                     limit = kernel.get_work_group_info(
                         cl.kernel_work_group_info.WORK_GROUP_SIZE, self.queue.device
                     )
-                    self._moment_kernels[dtype] = (kernel, moments.group_size(limit))
-        return self._moment_kernels[dtype]
+                    self._reduction_kernels[key] = (kernel, moments.group_size(limit))
+        return self._reduction_kernels[key]
 
     def _moment_scratch(self, members, real):
         """Return the partials buffer for this many members.

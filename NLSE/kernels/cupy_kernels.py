@@ -14,7 +14,7 @@ import cupy as cp
 import numpy as np
 
 from ..backends.backend import INCREMENT_WEIGHT, Splitting, multiplier_of
-from . import moments, templating
+from . import moments, pair_peak, templating
 from .batching import (
     RESERVOIR_FIELDS,
     RESERVOIR_PARAMS,
@@ -49,7 +49,8 @@ NOISE_OPTIONS = ("--fmad=false",)
 _NOISE_KERNELS = {}
 
 # Module-level cache: (device id, complex dtype name, kernel name) -> a
-# shared_source kernel and its group size (intensity_moments, chi_medium): a
+# shared_source kernel and its group size (intensity_moments, pair_peak,
+# chi_medium): a
 # RawModule loads on the device current when it compiles, and the size is that
 # device's.
 _SHARED_KERNELS = {}
@@ -157,9 +158,9 @@ def _compile_shared(dtype, render, name):
     Args:
         dtype (str): Complex dtype name of the field: 'complex64' or 'complex128'.
         render (Callable): The templating function that writes its source at a
-            width and dialect: ``templating.moments_source`` or ``chi_source``.
-        name (str): The kernel: ``"intensity_moments"``, ``"chi_medium"`` or
-            ``"chi_noise_scales"``.
+            width and dialect: ``templating.moments_source``, say.
+        name (str): The kernel: ``"intensity_moments"``, ``"pair_peak"``,
+            ``"chi_medium"`` or ``"chi_noise_scales"``.
 
     Returns:
         tuple: The ``cp.RawKernel``, and the threads of a group.
@@ -750,6 +751,31 @@ class CUDAKernels:
             )
             host = cp.asnumpy(partials)
         return moments.fold_partials(host)
+
+    def pair_peak(self, A, terms):
+        """Return each member's fastest interaction rate (kernels/pair_peak.py).
+
+        One launch, ``moments.GROUPS`` blocks per member; each block's peak
+        comes back in an array of the call's own.
+
+        Args:
+            A (cp.ndarray): The coupled field, contiguous.
+            terms (pair_peak.PairTerms): Its medium, at A's real width.
+
+        Returns:
+            np.ndarray: ``(members,)`` float64.
+        """
+        kernel, group = _compile_shared(
+            np.dtype(A.dtype).name, templating.pair_peak_source, "pair_peak"
+        )
+        size, members = pair_peak.member_points(A, terms), len(terms.scale)
+        partials = cp.empty((members, moments.GROUPS), terms.values.dtype)
+        kernel(
+            (moments.GROUPS, members),
+            (group,),
+            (A, terms.values, partials, *map(np.int32, (size, *terms.steps))),
+        )
+        return pair_peak.fold_roots(cp.asnumpy(partials), terms.scale)
 
     def _moment_scratch(self, members, real):
         """Return the saturation and partials buffers for this many members.

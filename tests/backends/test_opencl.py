@@ -419,7 +419,8 @@ def test_a_dropped_backend_frees_its_context():
     backend = OpenCLBackend()
     kernels = backend.kernels
     kernels._get_kernels(np.complex64)
-    kernels._moments_kernel(np.complex64)
+    for name in cl_kernels.REDUCTIONS:
+        kernels._reduction_kernel(name, np.complex64)
     kernels._chi_kernel(np.complex64)
     kernels.add_noise(
         backend.from_numpy(np.zeros((2, 8, 8), np.complex64)), 2, np.ones(2), 1, 0

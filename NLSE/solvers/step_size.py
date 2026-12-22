@@ -77,6 +77,9 @@ POTENTIAL_GRIDS = ("V_re", "V_im")
 COMPONENT_POTENTIALS = "V_re_by_component"
 # Name of the coupled solvers' grid of each component's |Im V|, dropped with them.
 COMPONENT_ABSORPTIONS = "V_im_by_component"
+# Name of the coupled solvers' couplings and saturations as pair_peak reads them:
+# a run's constants, dropped with the grids where _precompute_step_constants sets them.
+PAIR_MEDIUM = "pair_medium"
 # Names under which _dispersion_cache keeps whether each component's potential
 # has gain, dropped with them.
 AMPLIFYING_POTENTIALS = ("V_amplifies", "V2_amplifies")
@@ -447,11 +450,12 @@ class StepSize:
         return np.reshape(values, (*lead, *(1,) * axes, *grid))
 
     def _forget_potential_grids(self) -> None:
-        """Drop the potential's grids, which another potential would reuse."""
+        """Drop what is kept of a medium that another medium would reuse."""
         names = (
             *POTENTIAL_GRIDS,
             COMPONENT_POTENTIALS,
             COMPONENT_ABSORPTIONS,
+            PAIR_MEDIUM,
             *AMPLIFYING_POTENTIALS,
         )
         stale = [key for key in self._dispersion_cache if key[-1] in names]
