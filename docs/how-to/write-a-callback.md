@@ -40,7 +40,9 @@ Step 75: z=0.008236 m, peak intensity=2.558e+06 W/m^2
 ```
 
 On the CL backend `A` is a PyOpenCL array, which has no `.max()`: copy it to
-NumPy first with `A.get()`.
+NumPy first with `A.get()`. Scale a `complex64` field with a NumPy scalar,
+`A *= np.float32(0.5)`: PyOpenCL keeps the plain `A *= 0.5` in double precision,
+which raises an `AttributeError` on a device without it, such as Apple's.
 
 ## Performance considerations
 

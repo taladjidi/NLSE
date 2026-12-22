@@ -11,10 +11,10 @@ import warnings
 
 import numpy as np
 import pytest
+from helpers import spy_open_segment, stub_tuner
 from NLSE import CNLSE, DDGPE, CNLSE_1d, Splitting
-from NLSE.backends import cl_tuning, fused_axis, get_backend, list_available_backends
+from NLSE.backends import fused_axis, get_backend, list_available_backends
 from NLSE.backends.backend import Coupling, Drive, LinearStep, Method, Segment
-from NLSE.kernels.fused_axis import GRID_AXES, PassShape
 
 N = 256  # the shortest of LENGTHS
 STEPS = 5
@@ -44,23 +44,10 @@ NON_SQUARE = ((N, 4 * N), (4 * N, N))  # (NY, NX)
 N2 = -1.6e-9  # m^2/W, the solvers' Kerr index
 ISAT = 1e5  # W/m^2, the solvers' saturation intensity
 WELL_DEPTH, WELL_WAIST = 1e-4, 2e-3  # 1, m
-SLOTS = 8  # points a thread the passes run with: any gives the same field
 FAILED_RUNS = 3  # runs of a segment whose passes fail to build
 RNG = np.random.default_rng(0)
 SPLITTINGS = pytest.mark.parametrize("splitting", [Splitting.LIE, Splitting.STRANG])
 AXES = pytest.mark.parametrize("axes", [1, 2])
-
-
-def fixed_choice(shape, axes, device, *, potential, stepped):
-    """Stand for OpenCL's tuner: SLOTS points a thread, one column a group."""
-    column = PassShape(shape[-2], SLOTS, pad_shift=0) if axes == GRID_AXES else None
-    line = PassShape(shape[-1], SLOTS, stepped.lines, pad_shift=0)
-    return cl_tuning.Choice(line, column)
-
-
-def fixed_slots(shape, axes, device, *, potential, stepped):
-    """Stand for CUDA's tuner: SLOTS points a thread, the widest tile."""
-    return SLOTS, SLOTS if axes == GRID_AXES else None, None, True
 
 
 @pytest.fixture(params=["CUPY", "CL"])
@@ -71,13 +58,7 @@ def gpu(request, monkeypatch):
     backend = get_backend(request.param)
     if backend._fused_axis is None:
         pytest.skip("the passes serve GPUs alone")
-    if request.param == "CUPY":
-        # Not importable without CuPy.
-        from NLSE.backends import cuda_tuning
-
-        monkeypatch.setattr(cuda_tuning, "slots", fixed_slots)
-    else:
-        monkeypatch.setattr(cl_tuning, "choice", fixed_choice)
+    stub_tuner(monkeypatch, request.param)
     return backend
 
 
@@ -131,7 +112,7 @@ def on_device(gpu, seg):
     steps = tuple(
         dataclasses.replace(
             step,
-            propagator=put(gpu, step.propagator),
+            linear=put(gpu, step.propagator),
             # a flat exciton's factor stays on the host
             factors=step.factors if is_flat(step) else put(gpu, step.factors),
         )
@@ -576,7 +557,10 @@ def solver_runs(
     """
     taken, results = [], []
     serve = type(gpu).open_segment
-    for hook in (functools.partialmethod(spy, serve=serve, taken=taken), hand_back):
+    for hook in (
+        functools.partialmethod(spy_open_segment, serve=serve, taken=taken),
+        hand_back,
+    ):
         monkeypatch.setattr(type(gpu), "open_segment", hook)
         out = make_solver(gpu.name).out_field(
             field, STEPS * DZ, delta_z=DZ, splitting=splitting, verbose=False, **options
@@ -584,13 +568,6 @@ def solver_runs(
         results.append(np.asarray(gpu.to_numpy(out)))
     assert taken and set(taken) == {served}, f"passes taken: {taken}"
     return results
-
-
-def spy(backend, seg, *, serve, taken):
-    """Open the segment in the passes, noting whether they took it."""
-    stepper = serve(backend, seg)
-    taken.append(stepper is not None)
-    return stepper
 
 
 def hand_back(backend, seg):
