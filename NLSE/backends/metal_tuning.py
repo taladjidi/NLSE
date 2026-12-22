@@ -15,8 +15,8 @@ helpers of ``tuning_cache``. ``NLSE_FORCE_TUNING=1`` measures again.
 
 Then whether a plane of powers of two steps its split runs on the two fused
 passes (native/metal/fused_axis.metal) rather than VkFFT, and how many columns
-a group of the first takes: 4 at 1024x1024, 2 at 2048x2048, 1 at 4096x4096 on
-an M3 Max, where they take about half of VkFFT's time ("Fused axis passes").
+a group of the first takes: 4 at 1024x1024 and 2048x2048, 2 at 4096x4096 on an
+M3 Max, where they take 0.74, 0.53 and 0.50 of VkFFT's time ("Fused axis passes").
 
 A radial line's run (``Segment.hankel``) has no VkFFT setting: what is measured
 there, per rows, nodes and non-locality and kept alike, is whether libnlse_metal's
@@ -25,6 +25,7 @@ faster than MLX's own matrix product, which steps it otherwise
 (docs/optimization-log.md, "Which product steps a radial line").
 """
 
+import contextlib
 import ctypes
 import functools
 import math
@@ -33,7 +34,6 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable
-from datetime import datetime
 from enum import Enum
 from pathlib import Path
 from typing import NamedTuple, TypeVar
@@ -68,10 +68,8 @@ COALESCED_BYTES = (8, 16, 32, 64)
 FUSED_COLUMNS = (1, 2, 4, 8, 16)
 # coalescedMemory that leaves VkFFT's own choice; used, uncached, where all fail.
 VKFFT_DEFAULT = 0
-# 3: measured on MLX's command buffer, without the queue depth of 2's own queue;
-# 4: on a lone plane's convolution where the setting lets it run; 5: the step by
-# increment, out of place, its nonlinear pass reading the increment too; 6: the
-# fused passes' columns beside it.
+# Bumped whenever a cached entry stops meaning what it meant; "6" added the
+# fused passes' columns.
 CACHE_VERSION = "6"
 CACHE_NAME = "Metal tuning"
 LOCK_NAME = "metal_tuning.lock"
@@ -90,13 +88,11 @@ TUNE_PASSES = 8
 # run's fixed cost, and spread 16 to 80% run to run; 100 spread 1 to 13%
 # (M3 Max, 515 to 2048 nodes, 9 and 16 rows).
 PRODUCT_STEPS = 100
-# A native product's time, as a share of MLX's, at or below which it steps the
-# line: 1 - NATIVE_MARGIN. One measurement's native/MLX ratio strays 1.3 to 4.8%
-# from the median of ten at 1536 to 4096 nodes (one of 70, 17%; M3 Max, MLX
-# 0.32, docs/optimization-log.md "Which product steps a radial line"): a closer
-# call may flip at the next measurement, and the flip is kept CACHE_LIFETIME.
-# The fused passes replace VkFFT's step at the same margin.
-NATIVE_MARGIN = 0.05  # a fraction of the replaced step's time
+# Share of the replaced step's time a native product or the fused passes must
+# save to step instead: one measurement's native/MLX ratio strays 1.3 to 4.8%
+# from the median of ten at 1536 to 4096 nodes (M3 Max, MLX 0.32,
+# docs/optimization-log.md "Which product steps a radial line").
+NATIVE_MARGIN = 0.05
 # Share of the device's recommendedMaxWorkingSetSize the contexts not in use
 # may hold, a memory policy: a dropped one costs a rebuild, 3 to 9 ms at 1024²
 # to 4096², and the rest is left to the arrays of the solver, MLX and the user.
@@ -343,7 +339,7 @@ def _entry(value: Setting | Product) -> dict:
             ``timestamp``.
     """
     fields = value._asdict() if isinstance(value, Setting) else {"product": value.value}
-    return {**fields, "timestamp": datetime.now().isoformat(timespec="seconds")}
+    return tuning_cache.stamped(fields)
 
 
 def _measure_and_store(
@@ -495,12 +491,7 @@ def _best_times(
             first, so its failure is never taken for a candidate's.
     """
     raise_failed_runs(_native.load_mlx_extension())
-    best = dict.fromkeys(candidates, math.inf)
-    for p in range(TUNE_PASSES):
-        order = candidates if p % 2 == 0 else candidates[::-1]
-        for candidate in order:
-            best[candidate] = min(best[candidate], time_candidate(candidate))
-    return best
+    return tuning_cache.best_times(candidates, TUNE_PASSES, time_candidate)
 
 
 def _time_candidate(grid: tuple, planes: int, candidate: Setting) -> float:
@@ -521,21 +512,15 @@ def _time_candidate(grid: tuple, planes: int, candidate: Setting) -> float:
         float: Seconds, after ``WARMUP_STEPS``.
     """
     try:
-        step = MetalStep(grid, *candidate, batch=planes)
+        with contextlib.closing(MetalStep(grid, *candidate, batch=planes)) as step:
+            step.rows()[...] = 1
+            step.columns()[...] = 1
+            step.offsets()[...] = 0
+            field = mx.zeros((planes, *grid), mx.complex64)
+            return _time_native(step, field, {}, TUNE_STEPS // planes)
     except RuntimeError as e:
         say(f"Metal step on {_name(grid)}: {candidate} fails ({e}).")
         return math.inf
-    try:
-        step.rows()[...] = 1
-        step.columns()[...] = 1
-        step.offsets()[...] = 0
-        field = mx.zeros((planes, *grid), mx.complex64)
-        return _time_native(step, field, {}, TUNE_STEPS // planes)
-    except RuntimeError as e:
-        say(f"Metal step on {_name(grid)}: {candidate} fails ({e}).")
-        return math.inf
-    finally:
-        step.close()
 
 
 def _time_product(nodes: int, rows: int, non_local: bool, candidate: Product) -> float:
@@ -639,26 +624,20 @@ def _time_native_product(nodes: int, rows: int, non_local: bool) -> float:
         float: Seconds, after ``WARMUP_STEPS``.
     """
     try:
-        step = MetalStep((1, nodes), batch=rows, hankel=True)
-    except RuntimeError as e:
-        say(f"Radial product on {rows}x{nodes}: native fails ({e}).")
-        return math.inf
-    try:
-        step.grid()[...] = 1
-        if non_local:
-            step.response()[...] = 1
-        matrix = mx.zeros((nodes, nodes), mx.float32)
-        scale = mx.ones((nodes,), mx.float32)
-        field = mx.zeros((rows, 1, nodes), mx.complex64)
-        bound = {"hankel": [matrix, scale]}
-        return _time_native(
-            step, field, bound, PRODUCT_STEPS, nonlocal_response=int(non_local)
-        )
+        with contextlib.closing(MetalStep((1, nodes), batch=rows, hankel=True)) as step:
+            step.grid()[...] = 1
+            if non_local:
+                step.response()[...] = 1
+            matrix = mx.zeros((nodes, nodes), mx.float32)
+            scale = mx.ones((nodes,), mx.float32)
+            field = mx.zeros((rows, 1, nodes), mx.complex64)
+            bound = {"hankel": [matrix, scale]}
+            return _time_native(
+                step, field, bound, PRODUCT_STEPS, nonlocal_response=int(non_local)
+            )
     except (RuntimeError, ValueError) as e:
         say(f"Radial product on {rows}x{nodes}: native fails ({e}).")
         return math.inf
-    finally:
-        step.close()
 
 
 def _time_native(

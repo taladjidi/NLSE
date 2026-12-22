@@ -23,7 +23,6 @@ import itertools
 import math
 import os
 from collections.abc import Callable, Iterator
-from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -221,13 +220,14 @@ def _shape_of(
 
 def _entry(best: Choice) -> dict:
     """Return the cache entry of a measured choice, stamped now."""
-    return {
-        "step": best.step.value,
-        "line": best.line and list(best.line),
-        "column": best.column and list(best.column),
-        "middle": best.middle and list(best.middle),
-        "timestamp": datetime.now().isoformat(timespec="seconds"),
-    }
+    return tuning_cache.stamped(
+        {
+            "step": best.step.value,
+            "line": best.line and list(best.line),
+            "column": best.column and list(best.column),
+            "middle": best.middle and list(best.middle),
+        }
+    )
 
 
 def _measured_in_turn(
@@ -422,13 +422,9 @@ def _best_times(steps: dict, device: "FusedAxisDevice", seconds: float = 0.0) ->
         device (FusedAxisDevice): Where they launch.
         seconds (float): What a timing lasts at least.
     """
-    best = dict.fromkeys(steps, math.inf)
-    order = list(steps.items())
-    for _ in range(TUNE_ROUNDS):
-        for key, step in order:
-            best[key] = min(best[key], _timed(step, device, seconds))
-        order.reverse()
-    return best
+    return tuning_cache.best_times(
+        list(steps), TUNE_ROUNDS, lambda key: _timed(steps[key], device, seconds)
+    )
 
 
 def _timed(body: Body, device: "FusedAxisDevice", seconds: float) -> float:

@@ -8,7 +8,7 @@ from pyopencl import array as cla
 
 from . import templating
 from .cl import LAUNCH_LOCK
-from .fused_axis import FusedAxisPasses, PassShape
+from .fused_axis import FusedAxisPasses, PassShape, turns
 
 # As kernels.cl's: a * b + c in one rounding. No fast math: Isat may be inf.
 BUILD_OPTIONS = ("-cl-mad-enable",)
@@ -23,8 +23,7 @@ class OpenCLPasses(FusedAxisPasses):
     """
 
     def __init__(self, queue: cl.CommandQueue, shape: PassShape) -> None:
-        tw = np.exp(-2j * np.pi * np.arange(shape.n) / shape.n)
-        super().__init__(shape, cla.to_device(queue, tw.astype(np.complex64)))
+        super().__init__(shape, cla.to_device(queue, turns(shape.n)))
         self._queue = queue
         self._typed: set = set()
 

@@ -10,6 +10,7 @@ kernels' task sizes, to measure again whatever the cache holds.
 """
 
 import json
+import math
 import os
 import socket
 import threading
@@ -19,6 +20,7 @@ from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 from ..utils import say, write_json_atomically
 
@@ -119,6 +121,29 @@ def fresh(entry: dict) -> bool:
     except (TypeError, ValueError):
         return False
     return timedelta(0) <= age <= CACHE_LIFETIME
+
+
+def stamped(fields: dict) -> dict:
+    """Return a cache entry of ``fields`` with the ``timestamp`` ``fresh`` reads."""
+    return {**fields, "timestamp": datetime.now().isoformat(timespec="seconds")}
+
+
+def best_times(
+    candidates: list, rounds: int, seconds_of: Callable[[Any], float]
+) -> dict:
+    """Return each candidate's least seconds over ``rounds`` of all of them.
+
+    Args:
+        candidates (list): What is timed, hashable, in this order on even rounds
+            and reversed on odd ones, so a drifting load favours none.
+        rounds (int): Timings of each.
+        seconds_of (Callable): Seconds a candidate takes, inf where it fails.
+    """
+    best = dict.fromkeys(candidates, math.inf)
+    for r in range(rounds):
+        for candidate in candidates if r % 2 == 0 else candidates[::-1]:
+            best[candidate] = min(best[candidate], seconds_of(candidate))
+    return best
 
 
 def store(path: Path, added: dict, version: str, name: str, label: str) -> None:

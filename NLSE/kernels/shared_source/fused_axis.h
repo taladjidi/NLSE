@@ -802,9 +802,9 @@ PASS(C_ * T_) nonlocal_pass(
 
 #else
 // A line of N_ points per group of T_ threads: [N(pre_dz)] [FFT] [+ FFT(part)] [x P]
-// [IFFT] [+ line read] [N(dz)]; a zero dz, null P/part or zero flag skips its part.
-// P an increment: its IFFT adds to the line read. PART_: col_pass's output x W joins.
-// V line l % v_lines. src may be dst: a group reads its line before it writes.
+// [IFFT] [+ line read] [N(dz)]; a zero dz or null part skips its part, a null P both
+// transforms. P an increment: its IFFT adds to the line read. PART_: col_pass's output
+// x W joins. V line l % v_lines. src may be dst: a group reads its line before it writes.
 // A chi(I) medium raises *peak to the largest |A|^2 it read. One build per medium and
 // PART_: a kernel holding two cost 1-6% at 1024^2 and 2048 (RTX 3050, CUDA).
 // A line of its own (PART_ 0) takes `steps` sub-steps after N(pre_dz): P holds each of the
@@ -812,8 +812,7 @@ PASS(C_ * T_) nonlocal_pass(
 PASS(T_) line_pass(
     GLOBAL const float2 *src, GLOBAL float2 *dst, GLOBAL const float2 *RESTRICT tw,
     GLOBAL const float2 *RESTRICT P, GLOBAL const float2 *RESTRICT part, GLOBAL const float2 *RESTRICT W,
-    GLOBAL const float *RESTRICT V, const INDEX v_lines, const float pre_dz, const int fwd_first,
-    const int inv,
+    GLOBAL const float *RESTRICT V, const INDEX v_lines, const float pre_dz,
 #if PART_
     const float dz,
 #else
@@ -845,7 +844,7 @@ PASS(T_) line_pass(
 #pragma unroll
   for (int m = 0; m < E_; ++m) a0[m] = x[m];
 #endif
-  if (fwd_first) fft(x, j, tw, smem, 1, 0, SPAD_, -1);
+  if (P != 0) fft(x, j, tw, smem, 1, 0, SPAD_, -1);
 #if PART_
   // Tested at run time still: unconditional, nvcc loads part before the line's FFT,
   // 126 registers against 76 and 13% slower (2048, 8 slots, RTX 3050).
@@ -861,9 +860,7 @@ PASS(T_) line_pass(
   if (P != 0) {
 #pragma unroll
     for (int m = 0; m < E_; ++m) x[m] = cmul(x[m], CONSTANT_AT(P, sub * N_ + j + m * T_));
-  }
-  if (inv) fft(x, j, tw, smem, 1, 0, SPAD_, 1);
-  if (P != 0) {
+    fft(x, j, tw, smem, 1, 0, SPAD_, 1);
 #pragma unroll
     for (int m = 0; m < E_; ++m) x[m] = cadd(a0[m], x[m]);
   }

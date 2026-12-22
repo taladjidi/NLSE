@@ -35,7 +35,6 @@ import platform
 import re
 import sys
 import time
-from datetime import datetime
 from functools import cache
 from itertools import chain
 from pathlib import Path
@@ -61,18 +60,8 @@ from . import cpu_fft, cpu_wisdom, tuning_cache
 # time: NLSE.backends.cpu_tuning.TUNE_ON_FIRST_RUN = False.
 TUNE_ON_FIRST_RUN = True
 
-# Bumped whenever a cached entry stops meaning what it meant; 2: the fastest
-# cores' count joined the candidates, so entries measured without it go; 3: an
-# entry says whether the column pass's scratch rows are padded; 4: the transforms
-# moved from scipy.fft to FFTW, the row plans measured and kept in their
-# wisdom file; 5: an entry names the 2D transforms' thread count; 6: the step
-# runs in libnlse_cpu on its pool, an entry names the gather's tile, and the key
-# the pool's size and FFTW's build; 7: the column pass deals its bands round the
-# shares, which moves the fastest block; 8: an entry says whether its scatter
-# stores past the caches; 9: an entry is cached only where its control held
-# (control_drift), so the unchecked entries before it are measured again; 10:
-# complex64 steps by increment, an extra field's traffic per step; 11: the grids
-# a SpectralStep holds name its threads alone.
+# Bumped whenever a cached entry stops meaning what it meant; "11": the grids a
+# SpectralStep holds name its threads alone.
 CACHE_VERSION = "11"
 # What the cache's messages call it, and the step its warnings name.
 CACHE_NAME = "CPU blocking"
@@ -938,18 +927,19 @@ def _entry(
             ``control_drift``, ``timestamp``.
     """
     blocked = chosen if isinstance(chosen, BlockedStep) else None
-    return {
-        "rows": blocked.rows if blocked else None,
-        "threads": chosen.threads if chosen else None,
-        "pad_bytes": blocked.pad_bytes if blocked else None,
-        "tile": blocked.tile if blocked else None,
-        "streamed": blocked.streamed if blocked else None,
-        "fft_threads": transform_threads,
-        "unblocked_ms": plain * MS_PER_S,
-        "blocked_ms": None if best is None else best * MS_PER_S,
-        "control_drift": drift,
-        "timestamp": datetime.now().isoformat(),
-    }
+    return tuning_cache.stamped(
+        {
+            "rows": blocked.rows if blocked else None,
+            "threads": chosen.threads if chosen else None,
+            "pad_bytes": blocked.pad_bytes if blocked else None,
+            "tile": blocked.tile if blocked else None,
+            "streamed": blocked.streamed if blocked else None,
+            "fft_threads": transform_threads,
+            "unblocked_ms": plain * MS_PER_S,
+            "blocked_ms": None if best is None else best * MS_PER_S,
+            "control_drift": drift,
+        }
+    )
 
 
 def _usable(entry: Any, shape: tuple, threads: int) -> bool:

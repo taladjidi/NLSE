@@ -958,9 +958,7 @@ def _fused_axis_step(line, column, field, part, linear, joins, medium) -> None:
         if isinstance(medium, fa.PairMedium):
             line.pair_pass(field, field, P, medium, dz, part=part, W=W)
         else:
-            line.line_pass(
-                field, field, P, medium, part=part, W=W, fwd_first=True, inv=True, dz=dz
-            )
+            line.line_pass(field, field, P, medium, part=part, W=W, dz=dz)
 
 
 def _fused_axis_args(segment: Segment, device: FusedAxisDevice) -> tuple | None:
@@ -1068,10 +1066,9 @@ def _eligible(segment: Segment, device: FusedAxisDevice) -> bool:
 
     A split-step segment (Lie, Strang or Yoshida), or an RK4 one ``Rk4Stepper``
     takes, of a complex64 device field, 1 or 2 transformed axes of lengths in
-    ``LENGTHS`` or 3 in ``VOLUME_LENGTHS``, and no potential or a real one that
-    broadcasts to the field
-    (``_map_over_batch``), in a local medium or one ``_smooths_by_axis`` takes; or a
-    coupled Kerr pair of the same, split and local, which alone may be driven.
+    ``LENGTHS`` or 3 in ``VOLUME_LENGTHS``, in a local medium or one
+    ``_smooths_by_axis`` takes; or a coupled Kerr pair of the same, split and local,
+    which alone may be driven.
     """
     A, axes = segment.field, segment.transform_axes
     lengths = fa.VOLUME_LENGTHS if axes == fa.VOLUME_AXES else fa.LENGTHS
@@ -1086,13 +1083,6 @@ def _eligible(segment: Segment, device: FusedAxisDevice) -> bool:
         and A.dtype == np.complex64
         and A.ndim >= axes
         and all(length in lengths for length in A.shape[-axes:])
-        and (
-            segment.V_scaled is None
-            or _map_over_batch(
-                segment.V_scaled, _component_shape(segment), axes, device
-            )
-            is not None
-        )
     )
 
 
@@ -1154,13 +1144,16 @@ def _medium(
     ``KerrMedium`` whose constants are ``batching.member_rows``' host array, which
     the stepper uploads (``_device_medium``); None where those are None. V
     flat float32, spread over the batch where its lead is not the field's last
-    leading axes (``_map_over_batch``). A coupled pair's: ``_pair_medium``.
+    leading axes (``_map_over_batch``), None for a potential that is complex or
+    does not broadcast to the field. A coupled pair's: ``_pair_medium``.
     """
     if segment.coupling is not None:
         return _pair_medium(segment, segment.coupling, device)
     V = segment.V_scaled
     A, axes = segment.field, segment.transform_axes
     spread = None if V is None else _map_over_batch(V, A.shape, axes, device)
+    if V is not None and spread is None:
+        return None
     flat_V = None if spread is None else device.flat(spread, np.float32)
     chi = segment.chi
     if chi is not None:

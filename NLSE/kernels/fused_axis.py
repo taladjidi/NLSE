@@ -459,6 +459,11 @@ def medium_launch(nonlinear: Any, units: int, size: int) -> tuple:
             raise TypeError(f"not a medium the passes take: {type(nonlinear).__name__}")
 
 
+def turns(n: int) -> np.ndarray:
+    """Return ``exp(-2i pi k / n)`` for k < n, complex64."""
+    return np.exp(-2j * np.pi * np.arange(n) / n).astype(np.complex64)
+
+
 class FusedAxisPasses(abc.ABC):
     """The line and column passes for lines or columns of one length and shape.
 
@@ -530,8 +535,6 @@ class FusedAxisPasses(abc.ABC):
         part: Any = None,
         W: Any = None,
         pre_dz: float = 0.0,
-        fwd_first: bool = False,
-        inv: bool = False,
         dz: float = 0.0,
     ) -> None:
         """Run line_pass on every line of src into dst (src may be dst).
@@ -541,7 +544,8 @@ class FusedAxisPasses(abc.ABC):
         Args:
             src (array): C-contiguous complex64, whole lines of n.
             dst (array): Same shape as src; may be src.
-            P (array or None): A grid's columns factor, n values; None for no step.
+            P (array or None): A grid's columns factor, n values; None for the
+                opening step alone, which transforms nothing.
             nonlinear (KerrMedium, GridKerrMedium or ChiMedium): The medium;
                 its V a flat float32 potential of whole lines, line l reading
                 its line l % (V.size // n), or None.
@@ -549,24 +553,22 @@ class FusedAxisPasses(abc.ABC):
                 whose transform is added to W times src's before P.
             W (array or None): The n weights of src's transform with ``part``.
             pre_dz (float): Nonlinear step before the first transform; 0 skips it.
-            fwd_first (bool): Forward transform first.
-            inv (bool): Inverse transform after the multiply.
             dz (float): A grid's nonlinear step after the inverse; 0 skips it.
 
         Raises:
-            ValueError: If P comes without both transforms or with a pre_dz,
-                which the step's ``+ src`` would skip, or P, part and W not
-                together, or a dz without them.
+            ValueError: If P, part and W are not all given or none, a pre_dz
+                comes with them, which the step's ``+ src`` would skip, or a dz
+                without them.
         """
-        grid = part is not None
-        if P is not None and (pre_dz != 0.0 or not (fwd_first and inv)):
-            raise ValueError("an increment P takes both transforms and no pre_dz")
-        elif grid != (W is not None) or grid != (P is not None):
-            raise ValueError("part, W and P go together")
+        grid = P is not None
+        if grid != (part is not None) or grid != (W is not None):
+            raise ValueError("P, part and W go together")
+        elif grid and pre_dz != 0.0:
+            raise ValueError("a grid's step takes no pre_dz")
         elif not grid and dz != 0.0:
             raise ValueError("a line's steps are line_steps'")
         joins = (np.float32(dz),) if grid else (None, *map(np.int32, (1, 1, 0)))
-        opening = (np.float32(pre_dz), np.int32(fwd_first), np.int32(inv))
+        opening = (np.float32(pre_dz),)
         self._lines(src, dst, (P, part, W), nonlinear, (*opening, *joins))
 
     def line_steps(
@@ -599,8 +601,7 @@ class FusedAxisPasses(abc.ABC):
             self._pairs(src, dst, (run.P, None, None), medium, joins)
         else:
             opening = np.float32(run.opening if opens else 0.0)
-            both = (np.int32(True), np.int32(True))  # transforms
-            joins = (opening, *both, run.joins, *counts, np.int32(closes))
+            joins = (opening, run.joins, *counts, np.int32(closes))
             self._lines(src, dst, (run.P, None, None), medium, joins)
 
     def _lines(

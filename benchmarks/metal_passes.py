@@ -10,7 +10,7 @@ segment's is: the fused passes, or VkFFT's, where a lone plane, and planes of
 1024^2 or more, convolve. ``MetalStep.profile`` runs each pass in its
 own command buffer and reads its GPU start and end; the first step, which fills
 the convolution's kernel, is dropped. ``encoded`` is the same run as segments
-encode it, all passes in one encoder each step on MLX's command buffer, timed on
+encode it, all passes in one encoder on MLX's command buffer, timed on
 the host as the slope between ``steps`` and ``2 steps``: the per-pass sum less
 ``encoded`` is what the profiler adds (one command buffer per pass).
 

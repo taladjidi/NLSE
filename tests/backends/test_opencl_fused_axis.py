@@ -60,6 +60,7 @@ SWITCH_INTERVAL = 1e-6  # s, sys.setswitchinterval: threads interleave in a laun
 CHI_NODES = np.geomspace(1e-3, 1e8, 705)
 RNG = np.random.default_rng(0)
 SERVE = OpenCLBackend.open_segment  # before any test hands it over
+SPREAD = OpenCLFusedAxis.spread  # before any test counts it
 
 
 def random_field(shape):
@@ -101,15 +102,25 @@ def served(monkeypatch):
 @pytest.mark.parametrize("planes", PLANES)
 @pytest.mark.parametrize("slots", pass_tuning.SLOTS)
 @pytest.mark.parametrize("n", LENGTHS)
-def test_line_pass_is_the_transform(n, slots, planes):
-    """line_pass's two transforms are numpy's, the inverse unnormalized."""
+def test_line_pass_propagates_each_line(n, slots, planes):
+    """line_pass is x + ifft(P x (W x fft(x) + fft(part))) along each line."""
     line = passes_of(PassShape(n, slots, 1, planes, PAD_SHIFTS[slots > FEW_SLOTS]))
-    x = random_field((LINES, n))
+    x, part = random_field((LINES, n)), random_field((LINES, n))
+    P, W = np.exp(1j * RNG.uniform(0, 6, (2, n))).astype(np.complex64)
     src, out = CL.from_numpy(x), CL.allocate_field(x.shape, x.dtype)
-    line.line_pass(src, out, None, KerrMedium(None, VACUUM), fwd_first=True)
-    assert relative_l2(out.get(), np.fft.fft(x)) < FFT_RTOL
-    line.line_pass(src, out, None, KerrMedium(None, VACUUM), inv=True)
-    assert relative_l2(out.get(), n * np.fft.ifft(x)) < FFT_RTOL
+    line.line_pass(
+        src,
+        out,
+        CL.from_numpy(P / np.float32(n)),
+        KerrMedium(None, VACUUM),
+        part=CL.from_numpy(part),
+        W=CL.from_numpy(W),
+    )
+    wide = [a.astype(np.complex128) for a in (x, part, P, W)]
+    spectrum = wide[3] * np.fft.fft(wide[0]) + np.fft.fft(wide[1])
+    expected = wide[0] + np.fft.ifft(wide[2] * spectrum)
+    assert relative_l2(out.get(), expected) < FFT_RTOL
+    assert np.array_equal(src.get(), x), "line_pass wrote its input"
 
 
 @pytest.mark.parametrize("tile", OpenCLFusedAxis.tiles)
@@ -356,6 +367,24 @@ def test_a_field_at_an_offset_is_read_there(served):
         out = stepper.advance(opened_on, STEPS, opening=True, closing=True)
         outs.append(out.get())
     assert np.array_equal(*outs)
+
+
+def count_spread(device, spreads, array, shape, axes):
+    """Spread a map over the batch, noting the shape asked for."""
+    spreads.append(shape)
+    return SPREAD(device, array, shape, axes)
+
+
+def test_a_potential_is_spread_once_an_opening(served, monkeypatch):
+    """A potential the batch needs spread is copied over it once."""
+    spreads = []
+    counting = functools.partialmethod(count_spread, spreads)
+    monkeypatch.setattr(OpenCLFusedAxis, "spread", counting)
+    field = CL.from_numpy(random_field((2, 3, N, N)))
+    V = CL.from_numpy(np.zeros((2, 1, N, N), np.float32))
+    CL.open_segment(grid_segment(field, V_scaled=V))
+    assert served == [True]
+    assert spreads == [field.shape]
 
 
 def propagate_at(power):

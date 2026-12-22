@@ -6,7 +6,7 @@ import cupy as cp
 import numpy as np
 
 from . import templating
-from .fused_axis import FusedAxisPasses, PassShape
+from .fused_axis import FusedAxisPasses, PassShape, turns
 
 NVRTC_OPTIONS = ("-std=c++17",)
 # col_pass blocks an SM is asked to hold at once, where their shared memory fits
@@ -22,8 +22,7 @@ class FusedAxisKernels(FusedAxisPasses):
     """
 
     def __init__(self, shape: PassShape) -> None:
-        tw = np.exp(-2j * np.pi * np.arange(shape.n) / shape.n)
-        super().__init__(shape, cp.asarray(tw.astype(np.complex64)))
+        super().__init__(shape, cp.asarray(turns(shape.n)))
 
     def _build(self, name: str, defines: dict) -> Any:
         """Compile kernel ``name``."""
