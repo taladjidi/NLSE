@@ -1,10 +1,11 @@
 """The fused-axis passes' shapes, media and launches, for CUDA and OpenCL.
 
-A 2D step in two passes over the field and a 1D step in one, each from real
-space to real space (``shared_source/fused_axis.h``), where a transform
-library's path takes four or more. Each adds the increment
-``IFFT((P - 1)/N FFT(A))`` to the field (``NLSE._steps_by_increment``); a 2D
-one through one field-sized buffer, col_pass's output, which line_pass reads.
+A 2D step in two passes over the field, or n of them in n + 1 passes of one axis
+each, and a 1D step in one, each from real space to real space
+(``shared_source/fused_axis.h``), where a transform library's path takes four or
+more. Each adds an increment, of one axis or the grid's
+``IFFT((P - 1)/N FFT(A))`` to the field (``NLSE._steps_by_increment``); the
+grid's through one field-sized buffer, col_pass's output, which line_pass reads.
 Nothing here imports cupy or pyopencl: ``cupy_fused_axis`` and
 ``cl_fused_axis`` build and launch.
 """
@@ -83,8 +84,8 @@ class PassShape(NamedTuple):
 
         Args:
             **others (int): ``COLUMN_``, ``PART_``, ``MEDIUM_``, ``PAIR_``,
-                ``POLARITON_`` or ``OPENS_``, where not a line's of a uniform
-                Kerr medium.
+                ``POLARITON_``, ``OPENS_`` or ``AXIS_`` and its ``IN_``, ``NL_``
+                and ``OUT_``, where not a line_pass's of a uniform Kerr medium.
         """
         stages, combined = [], 1
         for radix in radices(self.n, self.slots):
@@ -108,6 +109,10 @@ class PassShape(NamedTuple):
             "PAIR_": 0,
             "POLARITON_": 0,
             "OPENS_": 0,
+            "AXIS_": 0,
+            "IN_": 0,
+            "NL_": 0,
+            "OUT_": 0,
             "PAIR_CONSTANTS_": PAIR_CONSTANTS,
             **others,
         }
@@ -233,13 +238,29 @@ class Kick(NamedTuple):
     rates: tuple = (0.0, 0.0)
 
 
-def medium_launch(nonlinear: Any, lines: int, n: int) -> tuple:
-    """Return the build a medium takes and the arguments line_pass reads it by.
+class AxisStep(NamedTuple):
+    """A grid's linear sub-step as two steps of one axis each, in either order.
+
+    ``P = exp(f(ky)) exp(g(kx))``: each axis's increment, 1/n in it, complex64 on
+    the device, its grids' ``planes`` rows end to end, the field's grids taking them
+    in turn.
+
+    Attributes:
+        lines (array): ``(exp(g) - 1) / nx``, planes * nx values.
+        columns (array): ``(exp(f) - 1) / ny``, planes * ny values.
+    """
+
+    lines: Any
+    columns: Any
+
+
+def medium_launch(nonlinear: Any, units: int, size: int) -> tuple:
+    """Return the build a medium takes and the arguments a pass reads it by.
 
     Args:
         nonlinear (KerrMedium, GridKerrMedium or ChiMedium): The medium.
-        lines (int): Lines of the field.
-        n (int): Their length.
+        units (int): Lines of the field, or its grids for a column pass.
+        size (int): Points of each.
 
     Returns:
         tuple: ``(FusedAxisMedium, arguments)``.
@@ -255,12 +276,12 @@ def medium_launch(nonlinear: Any, lines: int, n: int) -> tuple:
                 np.float32(nonlinear.offset),
                 np.float32(nonlinear.step),
                 np.int32(nonlinear.table.shape[-1]),
-                np.int64(lines // nonlinear.below.size),
+                np.int64(units // nonlinear.below.size),
                 nonlinear.peak,
             )
         case GridKerrMedium():
             maps = (nonlinear.alpha, nonlinear.g, nonlinear.Isat)
-            counts = tuple(np.int64(m.size // n) for m in maps)
+            counts = tuple(np.int64(m.size // size) for m in maps)
             return FusedAxisMedium.GRID, (*maps, *counts)
         case KerrMedium(constants=constants) if len(constants) == 1:
             # shared by the batch: alpha, g and Isat as arguments
@@ -268,10 +289,10 @@ def medium_launch(nonlinear: Any, lines: int, n: int) -> tuple:
         case KerrMedium(constants=constants):
             return FusedAxisMedium.SWEEP, (
                 constants,
-                np.uint32(lines // len(constants)),
+                np.uint32(units // len(constants)),
             )
         case _:
-            raise TypeError(f"not a medium line_pass takes: {type(nonlinear).__name__}")
+            raise TypeError(f"not a medium the passes take: {type(nonlinear).__name__}")
 
 
 class FusedAxisPasses(abc.ABC):
@@ -291,6 +312,8 @@ class FusedAxisPasses(abc.ABC):
         self._shapes = {
             "col_pass": shape,
             "polariton_col": shape,
+            "axis_col": shape,
+            "axis_line": shape._replace(tile=Stepped.FIELD.lines),
             "line_pass": shape._replace(tile=Stepped.FIELD.lines),
             "pair_pass": shape._replace(tile=Stepped.PAIR.lines),
             "polariton_pass": shape._replace(tile=Stepped.POLARITON.lines),
@@ -384,6 +407,70 @@ class FusedAxisPasses(abc.ABC):
                 np.float32(pre_dz),
                 np.int32(fwd_first),
                 np.int32(inv),
+                np.float32(dz),
+                *medium_args,
+            ),
+        )
+
+    def axis_pass(
+        self,
+        src: Any,
+        dst: Any,
+        nonlinear: Any,
+        *,
+        column: bool,
+        before: Any = None,
+        dz: float = 0.0,
+        after: Any = None,
+    ) -> None:
+        """Run a pass of one axis on every grid of src into dst (src may be dst).
+
+        ``[+ before] [N(dz)] [+ after]``, each built in or out.
+
+        Args:
+            src (array): C-contiguous complex64, last two axes the grid's.
+            dst (array): Same shape as src; may be src.
+            nonlinear (KerrMedium, GridKerrMedium or ChiMedium): The medium.
+            column (bool): Whether the axis is the grid's first, of length n; else
+                its last is.
+            before (array or None): The axis's increment (``AxisStep``) of the linear
+                step the pass ends; None for none.
+            dz (float): The nonlinear step; 0 skips it.
+            after (array or None): As ``before``, of the one the pass begins.
+        """
+        ny, nx = src.shape[-GRID_AXES:]
+        grids = src.size // (ny * nx)
+        if column:
+            name, units, size = "axis_col", grids, ny * nx
+            across, groups = nx, (nx // self.shape.tile, grids)
+        else:
+            name, units, size = "axis_line", grids * ny, nx
+            across, groups = ny, (grids * ny, 1)
+        medium, medium_args = medium_launch(nonlinear, units, size)
+        V = nonlinear.V
+        planes = next(P.size // self.n for P in (before, after) if P is not None)
+        self._launch(
+            name,
+            self._kernel(
+                name,
+                AXIS_=1,
+                COLUMN_=int(column),
+                MEDIUM_=int(medium),
+                IN_=int(before is not None),
+                NL_=int(dz != 0.0),
+                OUT_=int(after is not None),
+            ),
+            groups,
+            (
+                src,
+                dst,
+                self.tw,
+                before,
+                after,
+                np.int32(planes),
+                np.int32(across),
+                V,
+                np.int64(1 if V is None else V.size // size),
                 np.float32(dz),
                 *medium_args,
             ),

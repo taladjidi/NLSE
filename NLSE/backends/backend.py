@@ -145,6 +145,9 @@ class LinearStep:
     # or DDGPE's ((values,), None), its exciton's P - 1 flat over the grid, one
     # value or one per member, and its cavity's not in factors.
     factors: tuple | None
+    # Returns a grid's step as an increment an axis (_axis_increments), or None: called
+    # by the passes that step so alone, as it builds them. None where none are known.
+    increments: Callable[[], tuple | None] | None = None
 
     @property
     def propagator(self) -> Any:

@@ -32,6 +32,8 @@ _WARNED: set = set()
 FUSED_AXIS_FAILURE = "fused-axis failure"
 # A grid's increment, (rows + offsets) columns: NLSE._separable_factors' three.
 GRID_FACTORS = 3
+# The axes a run's one-axis passes take in turn: AxisStep's lines, then its columns.
+PASS_AXES = 2
 # Warning stacklevels (frames, the warning's own included), to the line in
 # NLSE/solvers/: nlse.py's, past open_segment and the backend's method.
 OPEN_STACKLEVEL = 4
@@ -48,10 +50,13 @@ class FusedAxisDevice(abc.ABC):
         library (str): The transform library of that path.
         errors (tuple of type): What a pass raises that failed to build, launch
             or allocate, where the backend's own path still steps.
+        one_axis (bool): Whether one field on a grid steps in passes of one axis
+            each (``OneAxisStepper``), rather than a column pass and a line pass.
     """
 
     library: str
     errors: tuple
+    one_axis: bool
 
     def __init__(self, backend: Backend) -> None:
         self.backend = backend
@@ -107,9 +112,10 @@ class FusedAxisDevice(abc.ABC):
 def open_segment(device: FusedAxisDevice, segment: Segment) -> Any:
     """Open a segment in the fused-axis passes, where they serve it; else None.
 
-    A 2D sub-step is a column pass then a line pass, a 1D one a line pass, each
-    from real space to real space, adding the sub-step's increment
-    (``NLSE._steps_by_increment``). ``_fused_axis_args`` says what they serve.
+    A 2D sub-step is a column pass then a line pass, or half of each of two passes of
+    one axis (``OneAxisStepper``), a 1D one a line pass, each from real space to real
+    space, adding the sub-step's increment (``NLSE._steps_by_increment``).
+    ``_fused_axis_args`` says what they serve.
     A pass that fails to build, launch or allocate hands the segment back
     too, after a warning, once a process: the field is only read, so the
     backend's own path steps it as if never offered.
@@ -127,7 +133,9 @@ def open_segment(device: FusedAxisDevice, segment: Segment) -> Any:
         if args is None:
             return None
         _line, _column, ops, *_ = args
-        if segment.coupling is None:
+        if isinstance(ops[0], fa.AxisStep):
+            stepper = OneAxisStepper
+        elif segment.coupling is None:
             stepper = FusedAxisStepper
         elif isinstance(ops[0], fa.PolaritonStep):
             stepper = PolaritonStepper
@@ -175,6 +183,7 @@ class FusedAxisStepper:
         self._declined = False
         self._runs: dict = {}
         self._remember(segment, args)
+        self._linear = args[2]
         self.retarget(segment)
 
     def _part_field(self, segment: Segment) -> Any:
@@ -232,7 +241,8 @@ class FusedAxisStepper:
         self._declined = False
         if key not in self._runs:
             args = _fused_axis_args(segment, self._device, self._medium)
-            if args is None:
+            # or this stepper's passes do not take the new step, only others would
+            if args is None or type(args[2][0]) is not type(self._linear[0]):
                 self._declined = True
                 return
             else:
@@ -316,6 +326,63 @@ class FusedAxisStepper:
                 self._closing_lengths,
                 medium,
             )
+
+
+class OneAxisStepper(FusedAxisStepper):
+    """A field on a grid stepped in passes of one axis each, in place in the output.
+
+    The two increments of a linear sub-step commute, so a run of m of them is m + 1
+    passes, ``N L | L N L | ... | L N``, along the lines and down the columns in turn:
+    each ends a sub-step, takes the nonlinear step after it, and begins the next. A run
+    ends on whole steps, in real space, so each opens again with half a sub-step.
+    """
+
+    def _part_field(self, segment: Segment) -> None:
+        """Return None: no pass writes elsewhere than the output."""
+        return None
+
+    def _run(self, field: Any, n_steps: int, opening: bool, closing: bool) -> None:
+        """Run the passes of ``n_steps`` steps into this stepper's output."""
+        subs = len(self._linear)
+        last = n_steps * subs
+        src = self._device.readable(field) if opening else self._out
+        self._pass(0, self._opening_length if opening else 0.0, src=src)
+        # Two steps make as many passes along each axis: what a loop can replay.
+        body = PASS_AXES * subs
+        rounds = (last - 1) // body
+        self._device.backend.execute_loop(self._two_steps, rounds)
+        for k in range(rounds * body + 1, last):
+            self._pass(k, self._joins[(k - 1) % subs])
+        ending = self._closing_lengths if closing else self._joins
+        self._pass(last, ending[-1], ends=True)
+
+    def _two_steps(self) -> None:
+        """Take the passes of two steps of an open run, from its first sub-step on."""
+        subs = len(self._linear)
+        for k in range(1, PASS_AXES * subs + 1):
+            self._pass(k, self._joins[(k - 1) % subs])
+
+    def _pass(self, k: int, dz: float, *, src: Any = None, ends: bool = False) -> None:
+        """Take pass k of a run: the end of sub-step k - 1, N(dz), the start of k.
+
+        Args:
+            k (int): Its number, 0 opening the run.
+            dz (float): The nonlinear step; 0 for none.
+            src (array or None): What the first pass reads; None, the output.
+            ends (bool): Whether the run ends here, on a real-space field.
+        """
+        column = k % PASS_AXES
+        before = None if k == 0 else self._linear[(k - 1) % len(self._linear)][column]
+        after = None if ends else self._linear[k % len(self._linear)][column]
+        (self._column if column else self._line).axis_pass(
+            self._out if src is None else src,
+            self._out,
+            self._medium,
+            column=bool(column),
+            before=before,
+            dz=dz,
+            after=after,
+        )
 
 
 class PairStepper(FusedAxisStepper):
@@ -539,7 +606,7 @@ def _on_last_axes(m: Any, shape: tuple, axes: int) -> bool:
     ones, so line l of the field reads line l % (m.size // n) of it.
 
     Args:
-        m (Any): alpha, g, Isat or the scaled potential.
+        m (Any): alpha, g, Isat, the scaled potential or a propagator.
         shape (tuple): The field's shape.
         axes (int): Transformed axes.
 
@@ -552,7 +619,7 @@ def _on_last_axes(m: Any, shape: tuple, axes: int) -> bool:
     batch = shape[:-axes]
     # A lead longer than the batch fails the comparison: the slice is shorter.
     return (
-        np.ndim(m) >= axes
+        len(np.shape(m)) >= axes
         and tuple(np.shape(m)[-axes:]) == shape[-axes:]
         and tuple(lead) == batch[len(batch) - len(lead) :]
     )
@@ -635,7 +702,11 @@ def _fused_axis_args(
         ops = _polariton_ops(linear(), segment.field.shape, device)
     else:
         grid = segment.field.shape[-segment.transform_axes :]
-        ops = _device_ops(linear(), grid, device, stepped=stepped)
+        ops = None
+        if device.one_axis and len(grid) == fa.GRID_AXES:
+            ops = _axis_ops(linear(), segment.field.shape, device)
+        if ops is None:
+            ops = _device_ops(linear(), grid, device, stepped=stepped)
     if ops is None:
         return None
     return (*passes, ops, tuple(sub.delta_z for sub in linear()), medium)
@@ -864,6 +935,29 @@ def _polariton_ops(
             return None
         turns = device.upload(flat.astype(np.complex64))
         ops.append(fa.PolaritonStep(turns, device.flat(P, np.complex64)))
+    return tuple(ops)
+
+
+def _axis_ops(
+    linear: tuple, shape: tuple, device: FusedAxisDevice
+) -> tuple[fa.AxisStep, ...] | None:
+    """Return each sub-step as ``OneAxisStepper`` takes it, or None.
+
+    None where a sub-step has no increment per axis (``LinearStep.increments``), or
+    planes other than one, or one per grid of the field's last leading axes.
+
+    Args:
+        linear (tuple of LinearStep): The segment's sub-steps.
+        shape (tuple): The field's.
+        device (FusedAxisDevice): Whose arrays the increments must be.
+    """
+    ops = []
+    for sub in linear:
+        built = None if sub.increments is None else sub.increments()
+        if built is None or not _on_last_axes(sub.linear, shape, fa.GRID_AXES):
+            return None
+        columns, lines = (device.flat(p, np.complex64) for p in built)
+        ops.append(fa.AxisStep(lines, columns))
     return tuple(ops)
 
 

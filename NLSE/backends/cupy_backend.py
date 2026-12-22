@@ -698,6 +698,7 @@ class CuPyFusedAxis(FusedAxisDevice):
     """The arrays and kernels the fused-axis passes run on, on the current device."""
 
     library = "cuFFT"
+    one_axis = True
     # CompileException: NVRTC refused the source; RuntimeError: NVRTC, the
     # driver or the runtime failed; OSError: the tuner's cache did;
     # OutOfMemoryError: the passes' output field, where cuFFT's step fits.

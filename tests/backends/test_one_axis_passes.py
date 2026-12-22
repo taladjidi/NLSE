@@ -1,0 +1,311 @@
+"""The step in passes of one axis each, on CUPY and OpenCL.
+
+Against closed forms, and the field each backend's own transforms step.
+"""
+
+import functools
+
+import numpy as np
+import pytest
+from NLSE import NLSE, ChiTable, Splitting
+from NLSE.backends import fused_axis, get_backend, list_available_backends
+from NLSE.kernels.fused_axis import LENGTHS, KerrMedium, PassShape
+from scipy.constants import c, epsilon_0
+from scipy.special import lambertw
+
+from ..helpers import WAIST, WINDOW, as_numpy, gaussian_beam, make
+
+BACKENDS = [
+    name
+    for name in ("CUPY", "CL")
+    if name in list_available_backends() and get_backend(name)._fused_axis is not None
+]
+if not BACKENDS:
+    pytest.skip("the passes need a GPU", allow_module_level=True)
+
+N = 256  # the shortest of LENGTHS
+SLOTS, TILE = 8, 2  # points a thread, columns a group: any device takes them
+SHAPES = ((8, 1), (8, 4), (16, 2), (4, 2))  # (slots, tile) of the passes alone
+STEPS = 5  # an odd one: both axes end a run of Lie steps over the tests
+DZ = 1e-4  # m
+QUIET = {"plot": False, "verbose": False}
+# Relative L2 of one pass against numpy's complex128, not yet measured.
+PASS_RTOL = 1e-6
+# Of a run against its closed form, or the backend's own transforms, not yet
+# measured.
+RUN_RTOL = 3e-6
+MODE = (5, 9)  # (row, column) Fourier mode of the plane waves
+AMPLITUDE = 1e4  # V/m, the plane waves': 0.85 rad of Kerr phase over STEPS * DZ
+LOSS = 400.0  # 1/m, the saturable one's: |A|^2 falls by a tenth over STEPS * DZ
+NARROW = WAIST / 8  # m, a beam that diffracts over FAR
+FAR = 0.2  # m, 0.8 Rayleigh lengths of it
+MEMBERS = np.array([1.0, 1.5, 2.0]).reshape(-1, 1, 1)  # a sweep's factors
+WELL_DEPTH = 1e-4  # index change
+CHI_NODES = np.geomspace(1e-3, 1e8, 705)  # W/m^2
+CASES = (
+    "a grid",
+    "lossless",
+    "wide",
+    "tall",
+    "a batch",
+    "a sweep",
+    "a well",
+    "a well a member",
+    "a medium on the grid",
+    "a medium on the grid a member",
+    "a chi table",
+    "a chi table a member",
+)
+RUN = fused_axis.OneAxisStepper._run  # before a test counts it
+
+
+def relative_l2(got, expected):
+    """Relative L2 distance."""
+    return np.linalg.norm(got - expected) / np.linalg.norm(expected)
+
+
+def built(device, shape):
+    """Return a shape's passes on a device."""
+    if device.library == "cuFFT":
+        from NLSE.kernels import cupy_fused_axis
+
+        return cupy_fused_axis.kernels(shape.n, shape.slots, shape.tile)
+    else:
+        return device.built(shape)
+
+
+def fixed_passes(device, shape, axes, *, potential, stepped):
+    """Stand for the tuner: SLOTS points a thread, TILE columns a group."""
+    ny, nx = shape[-2:]
+    line = PassShape(nx, SLOTS, stepped.lines, pad_shift=0)
+    return built(device, line), built(device, PassShape(ny, SLOTS, TILE, pad_shift=0))
+
+
+def counted_run(stepper, field, n_steps, opening, closing, *, runs):
+    """Take a run of the one-axis passes, noting its steps."""
+    runs.append(n_steps)
+    RUN(stepper, field, n_steps, opening, closing)
+
+
+@pytest.fixture(params=BACKENDS)
+def backend(request):
+    """Return the name of each backend that has the passes."""
+    return request.param
+
+
+@pytest.fixture
+def runs(backend, monkeypatch):
+    """Step grids in the one-axis passes, unmeasured; list the steps of their runs."""
+    taken = []
+    device = get_backend(backend)._fused_axis
+    monkeypatch.setattr(device, "one_axis", True)
+    monkeypatch.setattr(device, "passes", functools.partial(fixed_passes, device))
+    counting = functools.partialmethod(counted_run, runs=taken)
+    monkeypatch.setattr(fused_axis.OneAxisStepper, "_run", counting)
+    return taken
+
+
+def solver(backend, **changes):
+    """Return an NLSE on N by N points unless changed, in steps of DZ."""
+    simu = make(NLSE, backend, N, **changes)
+    simu.delta_z = DZ
+    return simu
+
+
+def plane_wave(simu):
+    """Return a plane wave of AMPLITUDE in MODE, complex128, and its k_perp^2."""
+    ky, kx = MODE
+    y, x = np.meshgrid(np.arange(simu.NY), np.arange(simu.NX), indexing="ij")
+    turns = ky * y / simu.NY + kx * x / simu.NX
+    k_sq = (2 * np.pi / WINDOW) ** 2 * (ky**2 + kx**2)
+    return AMPLITUDE * np.exp(2j * np.pi * turns), k_sq
+
+
+def stepped(simu, field, z=STEPS * DZ, **options):
+    """Return the host field a solver gives at z."""
+    field = field.astype(np.complex64)
+    return as_numpy(simu, simu.out_field(field, z, **{**QUIET, **options}))
+
+
+def case_of(case, backend):
+    """Return a case's solver and field, a tilted beam off the centre."""
+    members = MEMBERS if "a member" in case or case == "a sweep" else None
+    factor = 1.0 if members is None else members
+    changes = {}
+    match case:
+        case "a grid" | "a batch" | "a well" | "a well a member":
+            pass
+        case "lossless":
+            changes = {"alpha": 0.0, "Isat": np.inf}
+        case "wide":
+            changes = {"NX": 4 * N}
+        case "tall":
+            changes = {"NY": 4 * N}
+        case "a sweep":
+            changes = {"n2": -1.6e-9 * factor, "alpha": 20 * factor}
+        case "a medium on the grid" | "a medium on the grid a member":
+            ramp = np.linspace(0.5, 1.5, N * N).reshape(N, N)
+            changes = {"n2": -1.6e-9 * ramp * factor}
+        case "a chi table" | "a chi table a member":
+            changes = {"alpha": 0.0, "n2": 0.0, "Isat": np.inf}
+        case _:
+            raise ValueError(case)
+    simu = solver(backend, **changes)
+    if "well" in case:
+        well = np.exp(-(simu.XX**2 + 2 * simu.YY**2) / WAIST**2)
+        simu.V = (-WELL_DEPTH * well * factor).astype(np.float32)
+    if "chi" in case:
+        n2 = -1.6e-9 * (1.0 if members is None else members[:, 0])
+        loss = 20j / simu.k
+        chi = (2 * n2 * CHI_NODES + loss) / (1 + CHI_NODES / 1e5)
+        zero = np.full(chi.shape[:-1], loss)
+        spacing = np.log(CHI_NODES[1] / CHI_NODES[0])
+        simu.chi = ChiTable(np.log(CHI_NODES[0]), spacing, chi, zero)
+    r_sq = simu.XX**2 + (simu.YY - WAIST / 2) ** 2
+    beam = np.exp(-r_sq / WAIST**2 + 1e3j * simu.XX)
+    if case == "a batch":
+        beam = beam * np.linspace(1, 2, 6).reshape(2, 3, 1, 1)
+    elif members is not None:
+        beam = np.stack([beam] * len(MEMBERS))
+    return simu, beam
+
+
+@pytest.mark.parametrize(("slots", "tile"), SHAPES)
+@pytest.mark.parametrize("n", LENGTHS)
+@pytest.mark.parametrize("column", [False, True], ids=["lines", "columns"])
+def test_a_pass_is_a_step_of_one_axis(n, slots, tile, column, backend):
+    """A pass adds each increment's convolution, along its axis alone, in place."""
+    rng = np.random.default_rng(0)
+    xp = get_backend(backend)
+    passes = built(xp._fused_axis, PassShape(n, slots, tile, pad_shift=0))
+    if passes is None:
+        pytest.skip("past this device's limits")
+    grid = (2, n, N) if column else (2, N, n)
+    field = (
+        rng.standard_normal((*grid, 2)).astype(np.float32).view(np.complex64)[..., 0]
+    )
+    # one row a grid, of each increment
+    turns = np.exp(1j * rng.uniform(0, 6, (2, 2, n))) - 1
+    before, after = (turns / n).astype(np.complex64)
+    device_field = xp.from_numpy(field)
+    medium = KerrMedium(None, xp.from_numpy(np.float32([[0.0, 0.0, np.inf]])))
+    passes.axis_pass(
+        device_field,
+        device_field,
+        medium,
+        column=column,
+        before=xp.from_numpy(before.ravel()),
+        dz=DZ,
+        after=xp.from_numpy(after.ravel()),
+    )
+    axis = 1 if column else 2
+    filters = np.prod(1 + turns, axis=0)
+    spread = filters[:, :, None] if column else filters[:, None, :]
+    expected = np.fft.ifft(np.fft.fft(field, axis=axis) * spread, axis=axis)
+    assert relative_l2(xp.to_numpy(device_field), expected) < PASS_RTOL
+
+
+@pytest.mark.parametrize("splitting", [Splitting.LIE, Splitting.STRANG])
+def test_a_plane_wave_turns_by_its_closed_form(splitting, backend, runs):
+    """One Fourier mode turns by k n2 I z less its diffraction's phase, |A| kept."""
+    simu = solver(backend, alpha=0.0, Isat=np.inf, NX=2 * N)
+    wave, k_sq = plane_wave(simu)
+    out = stepped(simu, wave, normalize=False, splitting=splitting)
+    assert runs == [STEPS]
+    intensity = 0.5 * c * epsilon_0 * AMPLITUDE**2
+    turn = (simu.k * simu.n2 * intensity - k_sq / (2 * simu.k)) * STEPS * DZ
+    assert relative_l2(out, wave * np.exp(1j * turn)) < RUN_RTOL
+
+
+@pytest.mark.parametrize("grid", [(N, N), (N, 2 * N), (2 * N, N)])
+def test_a_beam_diffracts_by_its_closed_form(grid, backend, runs):
+    """A Gaussian alone in vacuum spreads as the paraxial beam."""
+    ny, nx = grid
+    simu = solver(backend, alpha=0.0, n2=0.0, NY=ny, NX=nx)
+    simu.delta_z = FAR / STEPS
+    beam = functools.partial(
+        gaussian_beam, simu.XX**2 + simu.YY**2, NARROW, simu.k, dims=2
+    )
+    out = stepped(simu, beam(z=0.0), FAR, normalize=False)
+    assert runs == [STEPS]
+    assert relative_l2(out, beam(z=FAR)) < RUN_RTOL
+
+
+def test_a_saturable_loss_follows_beer_s_law(backend, runs):
+    """A plane wave's ln(s) + s falls by alpha z, s = I / Isat."""
+    simu = solver(backend, alpha=LOSS, n2=0.0)
+    wave, _ = plane_wave(simu)
+    out = stepped(simu, wave, normalize=False)
+    assert runs == [STEPS]
+    s = 0.5 * c * epsilon_0 * AMPLITUDE**2 / simu.I_sat
+    left = lambertw(s * np.exp(s - LOSS * STEPS * DZ)).real
+    expected = np.full_like(np.abs(wave), AMPLITUDE * np.sqrt(left / s))
+    assert relative_l2(np.abs(out), expected) < RUN_RTOL
+
+
+@pytest.mark.filterwarnings("ignore:splitting=Splitting.YOSHIDA on a complex64")
+@pytest.mark.parametrize("splitting", list(Splitting))
+@pytest.mark.parametrize("case", CASES)
+def test_the_passes_give_the_library_s_field(
+    case, splitting, backend, runs, monkeypatch
+):
+    """Each medium, batch, grid and splitting steps as on the vendor's transforms."""
+    simu, field = case_of(case, backend)
+    out = stepped(simu, field, splitting=splitting)
+    assert runs == [STEPS], "the passes did not step it"
+    library, _ = case_of(case, backend)
+    monkeypatch.setattr(type(library._backend), "open_segment", decline)
+    assert relative_l2(out, stepped(library, field, splitting=splitting)) < RUN_RTOL
+    if "chi" in case:
+        peaks = (simu.chi_max_intensity, library.chi_max_intensity)
+        assert peaks[0] == pytest.approx(peaks[1], rel=RUN_RTOL)
+
+
+def decline(backend, segment):
+    """Hand every segment to the backend's own transforms."""
+    return None
+
+
+def look(solver, A, z, i):
+    """A callback that only looks."""
+
+
+@pytest.mark.parametrize("splitting", [Splitting.LIE, Splitting.STRANG])
+def test_a_callback_every_step_keeps_the_field(splitting, backend, runs):
+    """Runs of one step, each in real space at its ends, give one run's field."""
+    outs = []
+    for options in ({}, {"callback": look}):
+        simu, field = case_of("a well", backend)
+        outs.append(stepped(simu, field, splitting=splitting, **options))
+    assert runs == [STEPS] + [1] * STEPS
+    assert relative_l2(*outs) < RUN_RTOL
+
+
+def test_a_cut_last_step_ends_on_its_length(backend, runs, monkeypatch):
+    """A length of no whole number of steps ends as on the vendor's transforms."""
+    z = (STEPS + 0.5) * DZ
+    simu, field = case_of("a grid", backend)
+    out = stepped(simu, field, z)
+    assert sum(runs) == STEPS + 1
+    library, _ = case_of("a grid", backend)
+    monkeypatch.setattr(type(library._backend), "open_segment", decline)
+    assert relative_l2(out, stepped(library, field, z)) < RUN_RTOL
+
+
+def test_the_input_is_only_read(backend, runs):
+    """A device field handed over keeps its values."""
+    simu, field = case_of("a grid", backend)
+    given = simu._backend.from_numpy(field.astype(np.complex64))
+    before = as_numpy(simu, given).copy()
+    simu.out_field(given, STEPS * DZ, **QUIET)
+    assert runs == [STEPS]
+    assert np.array_equal(as_numpy(simu, given), before)
+
+
+def test_a_propagator_past_the_increments_keeps_the_library_s_step(backend, runs):
+    """A propagator the user set has no increment an axis: other passes step it."""
+    simu, field = case_of("a grid", backend)
+    simu.propagator = simu._backend.from_numpy(np.ones((N, N), np.complex64))
+    out = stepped(simu, field)
+    assert runs == []
+    assert np.isfinite(out).all()

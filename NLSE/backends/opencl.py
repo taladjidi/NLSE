@@ -22,6 +22,8 @@ from ..kernels.cl import LAUNCH_LOCK
 from ..kernels.cl_fused_axis import OpenCLPasses
 from ..kernels.fused_axis import PassShape, Stepped
 
+NVIDIA = "NVIDIA"  # in the vendor name of its OpenCL devices
+
 
 class _VkFFTPlan:
     """VkFFT plan wrapper with .fft()/.ifft()/.ifft_unnorm() API.
@@ -103,6 +105,9 @@ class OpenCLFusedAxis(FusedAxisDevice):
         """Take the backend whose queue the passes are launched on."""
         super().__init__(backend)
         self._queue = backend.queue
+        # Until the tuner races the two steps: 1.5 times faster on NVIDIA's OpenCL,
+        # slower on Apple's at 4096^2 (docs/optimization-log.md, 2026-12-22).
+        self.one_axis = NVIDIA in backend.queue.device.vendor
         self._passes: dict = {}
 
     def holds(self, array: Any) -> bool:
