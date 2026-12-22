@@ -236,6 +236,14 @@ class CPUBackend(Backend):
         """Convert to contiguous array."""
         return np.ascontiguousarray(array)
 
+    def increment_grid(self, lead: tuple, planes: tuple, dtype: np.dtype) -> Any:
+        """Return ``P - 1``, multiplied out on the native pool."""
+        rows, columns, _ = planes[0]
+        grids = np.empty((len(planes), rows.size, *columns.shape), dtype)
+        for out, factors in zip(grids, planes, strict=True):
+            kernels_cpu.increment_grid(out, *map(np.ascontiguousarray, factors))
+        return grids.reshape(*lead, rows.size, *columns.shape)
+
     def _build_fft(
         self,
         shape: tuple,

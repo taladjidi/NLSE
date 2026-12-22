@@ -503,7 +503,33 @@ def test_one_field_then_a_batch_each_get_their_rows():
     assert np.abs(got - twin).max() <= tolerance(simu, np.complex64, DELTA_Z)
 
 
-def increment_case(cls, backend, phase):
+def increment_bound(backend, expected, terms):
+    """Return the error allowed to ``P - 1``, per element.
+
+    Args:
+        backend (Backend): What multiplies the factors out.
+        expected (np.ndarray): ``P - 1``.
+        terms (np.ndarray): The magnitudes of the two terms ``expm1`` of each axis.
+
+    Returns:
+        np.ndarray: One rounding to float32 where the product is in double, else
+            ROUNDINGS float32 eps of the terms.
+    """
+    match backend.name:
+        case "CPU" | "CUPY":
+            double = True
+        case "CL":
+            double = backend.kernels.factor_dtype == np.complex128
+        case _:
+            double = False
+    if double:
+        rounded = np.finfo(np.float32).eps * np.abs(expected)
+        return rounded + ROUNDINGS * np.finfo(np.float64).eps * terms
+    else:
+        return ROUNDINGS * np.finfo(np.float32).eps * terms
+
+
+def increment_case(cls, backend, phase, **changes):
     """Return a solver, the step of that phase, and expm1 of its operator's step.
 
     The plane has half as many rows as columns, and a pair's k2 is not its k.
@@ -512,12 +538,14 @@ def increment_case(cls, backend, phase):
         cls (type): Solver class.
         backend (str): Backend name.
         phase (float): Phase of the largest eigenvalue over the step, in rad.
+        **changes: Constructor arguments that differ from ARGUMENTS'.
 
     Returns:
-        tuple: ``(simu, delta_z, expected, bound)``, the bound per element:
-            ROUNDINGS float32 eps of the two terms ``expm1`` of each axis.
+        tuple: ``(simu, delta_z, expected, bound)``, the bound per element, as
+            increment_bound gives it.
     """
-    simu = cls(**ARGUMENTS[cls] | {"backend": backend, "V": None, "NY": SMALL // 2})
+    arguments = ARGUMENTS[cls] | {"backend": backend, "V": None, "NY": SMALL // 2}
+    simu = cls(**arguments | changes)
     if cls is CNLSE:
         simu.k2 = RETUNE * simu.k
     operator = np.asarray(simu._compute_propagator_rk4(), np.complex128)
@@ -530,15 +558,26 @@ def increment_case(cls, backend, phase):
     for axis in range(1 - rank, 0):
         first = np.take(first, [0], axis=axis)
     terms = np.abs(np.expm1(first)) + np.abs(np.expm1(rest))
-    bound = ROUNDINGS * np.finfo(np.float32).eps * terms
-    return simu, delta_z, np.expm1(exponent), bound
+    expected = np.expm1(exponent)
+    bound = increment_bound(simu._backend, expected, terms)
+    return simu, delta_z, expected, bound
 
 
 @pytest.mark.parametrize("phase", [GRID_PHASE, SMALL_PHASE])
-@pytest.mark.parametrize("cls", [NLSE, CNLSE, NLSE_3d])
-def test_the_increment_grid_is_the_exponential_less_one(backend, cls, phase):
+@pytest.mark.parametrize(
+    "cls,changes",
+    [
+        (NLSE, {}),
+        (CNLSE, {}),
+        (NLSE_3d, {}),
+        # D0 > 0 opposes time to diffraction: this one adds them.
+        (NLSE_3d, {"D0": -ARGUMENTS[NLSE_3d]["D0"]}),
+    ],
+    ids=["NLSE", "CNLSE", "NLSE_3d", "NLSE_3d-negative-D0"],
+)
+def test_the_increment_grid_is_the_exponential_less_one(backend, cls, changes, phase):
     """``P - 1`` built from its factors is expm1 of the operator's step."""
-    simu, delta_z, expected, bound = increment_case(cls, backend, phase)
+    simu, delta_z, expected, bound = increment_case(cls, backend, phase, **changes)
     assert simu._increment_planes(delta_z) is not None, "not built from factors"
     got = as_numpy(simu, simu._build_propagator(np.complex64, delta_z))
     assert got.shape == expected.shape

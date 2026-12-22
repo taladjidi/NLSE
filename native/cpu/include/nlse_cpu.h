@@ -8,7 +8,7 @@
 /* Raised with any change to the exports, a function added included;
    NLSE/_native.py's ABI_VERSIONS["cpu"] holds the same number and refuses
    any other. */
-#define NLSE_CPU_ABI_VERSION 19
+#define NLSE_CPU_ABI_VERSION 20
 
 #if defined(__GNUC__)
 #define NLSE_CPU_API __attribute__((visibility("default")))
@@ -275,6 +275,13 @@ NLSE_CPU_API int nlse_cpu_apply_propagator_c64(float *field,
 NLSE_CPU_API int nlse_cpu_apply_propagator_c128(double *field,
                                                 const double *propagator,
                                                 size_t count);
+
+/* grid[y * n_columns + x] = (rows[y] + offsets[x]) * columns[x], all complex
+   interleaved, computed in double and rounded once. */
+NLSE_CPU_API int nlse_cpu_increment_grid_c64(float *grid, const double *rows,
+                                             const double *columns,
+                                             const double *offsets,
+                                             size_t n_rows, size_t n_columns);
 
 /* field += scales[i / size] * n_i for its `count` elements, n_i a standard
    complex normal: Philox4x32-10 at counter (i / 2, draw) and key seed, then

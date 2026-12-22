@@ -55,9 +55,6 @@ NONLINEAR_SHARES = {
 # Step sizes a native stepper keeps the runs of (Stepper.retarget): the
 # solver's PROPAGATOR_CACHE_SIZE (solvers/nlse.py), whose propagators they bind.
 RUN_CACHE_SIZE = 8
-# Rows of the slabs increment_grid works by on the host: 16 complex128 rows of 4096
-# points are 1 MiB, within a core's cache.
-INCREMENT_SLAB_ROWS = 16
 # rk4_accumulate's weight in a bare increment step, A += 1 * increment
 # (dimensionless; NLSE._steps_by_increment): 1 * x is exact, so A + increment rounds
 # once, as it does in the fused kernels' increment twins.
@@ -257,27 +254,6 @@ class Stepper(Protocol):
         is declined: the next ``advance`` returns None.
         """
         ...
-
-
-def _fill_increment(
-    out: np.ndarray, rows: np.ndarray, columns: np.ndarray, offsets: np.ndarray
-) -> None:
-    """Write ``(rows + offsets) * columns`` into out, rounded once to its width.
-
-    Args:
-        out (np.ndarray): One grid, written slab by slab.
-        rows (np.ndarray): One complex128 value per point of the grid's first axis.
-        columns (np.ndarray): complex128, over the grid's other axes.
-        offsets (np.ndarray): As columns.
-    """
-    rows = rows.reshape(-1, *(1,) * columns.ndim)
-    scratch = np.empty((INCREMENT_SLAB_ROWS, *columns.shape), np.complex128)
-    for start in range(0, len(out), INCREMENT_SLAB_ROWS):
-        slab = rows[start : start + INCREMENT_SLAB_ROWS]
-        part = scratch[: len(slab)]
-        np.add(slab, offsets, out=part)
-        part *= columns
-        out[start : start + len(slab)] = part
 
 
 class Backend(ABC):
@@ -653,27 +629,20 @@ class Backend(ABC):
         """
         return self.from_numpy(np.exp(self.to_numpy(array)))
 
+    @abstractmethod
     def increment_grid(self, lead: tuple, planes: tuple, dtype: np.dtype) -> Any:
         """Return ``P - 1`` over the grid from one set of factors per plane.
-
-        A new step size costs this, so a backend that multiplies faster than the
-        host overrides it.
 
         Args:
             lead (tuple): Axes of the result before the grid's: ``planes`` in order.
             planes (tuple): Per grid, ``(rows, columns, offsets)``, complex128 on the
                 host, the grid being ``(rows + offsets) * columns``: ``rows`` along its
                 first axis, the others over the rest.
-            dtype (np.dtype): Complex dtype of the result.
+            dtype (np.dtype): complex64: only a complex64 field steps by increment.
 
         Returns:
             Any: The grid on this backend, ``(*lead, *grid)``.
         """
-        rows, columns, _ = planes[0]
-        grids = np.empty((len(planes), rows.size, *columns.shape), dtype)
-        for out, factors in zip(grids, planes, strict=True):
-            _fill_increment(out, *factors)
-        return self.from_numpy(grids.reshape(*lead, rows.size, *columns.shape))
 
     def copy_field(self, array: Any) -> Any:
         """Return a duplicate of a field, without it leaving the device.
