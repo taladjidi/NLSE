@@ -737,7 +737,9 @@ def test_a_volume_follows_an_adapted_step(backend, runs):
     out = volume_stepped("a well", backend, z, callback_args=(1, taken), **options)
     reference = on_the_cpu("a well", z, callback_args=(1, expected), **options)
     assert runs and taken[1] != pytest.approx(DZ)
-    assert taken == pytest.approx(expected)
+    # A step is one over the peak intensity: twice the field's error, up to
+    # 1.7e-6 on an RTX 3050.
+    assert taken == pytest.approx(expected, rel=2 * RUN_RTOL)
     assert relative_l2(out, reference) < RUN_RTOL
 
 
