@@ -66,6 +66,18 @@ ACCUMULATE_PASS = 3
 # Array-sized reads and writes of a whole blocked CPU step: three passes, each
 # reading and writing the field once (NLSE/kernels/cpu_blocked.py).
 BLOCKED_STEP_PASSES = 6
+# Array-sized reads and writes of a CPU step inside a run in the mixed domain: its
+# two passes, the increment added in place (NLSE/kernels/cpu_spectral.py). The
+# run's opening and closing passes are not counted.
+MIXED_STEP_PASSES = 4
+# The same of an RK4 step there, eight passes: what each stage's pass over the rows
+# then the columns reads and writes, the field u, the stage's y, the slope k and
+# the sum s (native/cpu/spectral_isa.cpp, finish_stage).
+MIXED_RK4_PASSES = (
+    (2 + 4)  # u to s; u and s to s and y
+    + 2 * (2 + 6)  # y to k; y, k, u and s to s and y, twice
+    + (3 + 4)  # y and s to s; y, s and u to u
+)
 # Array-sized reads and writes of a fused-axis step (CUPY, CL) before the
 # increment's read: the column pass and the line pass, each reading and writing the field
 # (kernels/shared_source/fused_axis.h).
@@ -81,6 +93,8 @@ METAL_CONVOLUTION_PASSES = 9
 # sin+cos+exp, as this tool has always charged them (not re-derived here).
 PROPAGATOR_FLOPS = 6
 NONLINEAR_FLOPS = 14.0
+SLOPE_FLOPS = 12  # of the nonlinear term of an RK4 slope, charged as before
+RK4_STAGES = 4
 NONLINEAR_TRANSCENDENTALS = 1.0
 # The CPU's sine, cosine and exponential probe: the native step's frozen lossy
 # branch, one exp and one sincos an element. alpha (1/m) alternates in sign so
@@ -142,8 +156,8 @@ def step_cost(method, splitting, n, itemsize, path):
             potential would not merge.
         n (int): Points per axis.
         itemsize (int): Bytes of a complex element.
-        path (str): How the split step ran, as `step_path` names it ("accumulated"
-            is complex64 only). RK4 is charged its separate passes whatever this is.
+        path (str): How the step ran, as `step_path` names it ("accumulated"
+            is complex64 only). RK4 is charged its separate passes unless "mixed".
 
     Returns:
         tuple of float: Bytes, flops and sin+cos+exp evaluations per grid point.
@@ -174,6 +188,7 @@ def step_cost(method, splitting, n, itemsize, path):
             # CUPY complex64 on cuFFT without callbacks: the add is a pass of its own.
             "accumulated": 2 * f + 3 * c + ACCUMULATE_PASS * c + nl_b,
             "blocked": BLOCKED_STEP_PASSES * c + added,
+            "mixed": MIXED_STEP_PASSES * c,
             "fused": FUSED_AXIS_PASSES * c + added,
             "native": METAL_STEP_PASSES * c + added,
             "convolution": METAL_CONVOLUTION_PASSES * c + added,
@@ -186,9 +201,10 @@ def step_cost(method, splitting, n, itemsize, path):
     # RK4: four right-hand sides, each a transform pair plus an additive
     # nonlinear term, and the stage updates between them.
     rhs_b = 2 * f + 3 * c + 3 * c
-    rhs_f = 2 * ffts + 6 + 12
     stages = 5 * c + 6 * c + 6 * c + 5 * c
-    return (4 * rhs_b + stages, 4 * rhs_f, 4.0)
+    moved = MIXED_RK4_PASSES * c if path == "mixed" else RK4_STAGES * rhs_b + stages
+    flops = RK4_STAGES * (2 * ffts + PROPAGATOR_FLOPS + SLOPE_FLOPS)
+    return moved, flops, float(RK4_STAGES)
 
 
 # ── Ceiling probes ───────────────────────────────────────────────────────────
@@ -719,7 +735,8 @@ def step_path(simu, method):
         method (Method): How the step integrates.
 
     Returns:
-        str: "blocked" where the CPU takes its three-pass step, "fused" where
+        str: "mixed" where the CPU ran in the mixed domain, either method,
+            "blocked" where it takes its three-pass split step, "fused" where
             the fused-axis passes of CUPY or CL stepped the last run, "callbacks"
             where CUPY's cuFFT store callbacks carry the propagator (forward
             transform) and the nonlinear step (inverse transform), "accumulated" for its
@@ -733,22 +750,21 @@ def step_path(simu, method):
     """
     from NLSE import Method
 
-    # RK4 is charged its separate passes on every backend: the callbacks in
-    # CUPY's slopes are not counted.
-    if method is not Method.SPLIT_STEP:
-        return "separate"
+    path = "separate"
     match simu._backend.name, simu._stepper.last:
-        case "CPU", _:
-            blocked = simu.plans[0].blocked_step() is not None
-            return "blocked" if blocked else "separate"
+        case _, "SpectralStepper":
+            path = "mixed"
+        case _ if method is not Method.SPLIT_STEP:
+            pass  # the callbacks in CUPY's slopes are not counted
+        case "CPU", _ if simu.plans[0].blocked_step() is not None:
+            path = "blocked"
         case _, "MetalStepper":
-            return metal_path(simu.NY)
+            path = metal_path(simu.NY)
         case _, "FusedAxisStepper":
-            return "fused"
+            path = "fused"
         case "CUPY", _:
-            return cufft_path(simu.plans[0])
-        case _:
-            return "separate"
+            path = cufft_path(simu.plans[0])
+    return path
 
 
 def cufft_path(plan):

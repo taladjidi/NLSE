@@ -127,8 +127,9 @@ POTENTIAL_INDEX = 14
 # BlockedStep's two entries: the split step (called) and the linear step alone.
 ENTRIES = ["step", "linear"]
 # Candidates at both widths on TEST_THREADS, 4 blocks of 64 rows a side at
-# complex64; 512^2 planned 4x the points for 5 s a test.
-TUNED_GRID = (256, 256)
+# complex64, off the powers of two, which a SpectralStep takes
+# (test_cpu_spectral_step.py); 512 x 640 planned 4x the points for 5 s a test.
+TUNED_GRID = (256, 320)
 # s a step takes in the scripted tuning, 1 s unblocked: (unpadded, padded) and
 # the pad then kept. The pad wins by more than MARGIN (1.25x), by less (1.087x),
 # and makes the block win where unpadded it loses (1 / 0.95 = 1.05x).
@@ -1783,7 +1784,7 @@ def test_a_real_measurement_is_a_usable_entry(monkeypatch):
     """
     monkeypatch.setenv("NLSE_QUIET", "1")
     monkeypatch.setattr(cpu_tuning, "available_threads", lambda: TEST_THREADS)
-    shape, dtype = (256, 256), np.dtype(np.complex64)
+    shape, dtype = TUNED_GRID, np.dtype(np.complex64)
     assert cpu_tuning._candidates(shape, dtype, TEST_THREADS), "nothing blocked"
     entry = tune_cpu_step(shape, dtype)
     # Whether the control held is the machine's load, not the measurement's doing.
@@ -2480,7 +2481,9 @@ def test_a_tuning_keeps_the_fastest_row_plans_and_steps_with_them(
     assert len(made) == cpu_wisdom.ROW_CANDIDATES
     assert entry["rows"] is not None
     assert entry["blocked_ms"] == pytest.approx(FASTEST_PLAN_S * 1e3)
-    path = cpu_wisdom.wisdom_path(np.dtype(dtype), 1, TUNED_GRID[:1])
+    path = cpu_wisdom.wisdom_path(
+        np.dtype(dtype), 1, cpu_wisdom._row_lengths(TUNED_GRID)
+    )
     assert path.read_text() == made[fastest]
     step = settle(TUNED_GRID, dtype)
     assert step.wisdom == made[fastest]

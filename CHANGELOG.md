@@ -50,6 +50,17 @@
   run on a grid measures the passes against VkFFT's step and keeps the faster
   in `cl_tuning.json` (`docs/optimization-log.md`, "Fused-axis passes on
   OpenCL").
+- **The CPU split step of a grid of powers of two moves 32 bytes a point
+  instead of 56.** `libnlse_cpu` (ABI 21) holds the field transformed along x
+  between the steps of a run and transforms it with its own kernels; FFTW and
+  the three blocked passes keep the other lengths. @@C1@@
+  (`docs/optimization-log.md`, "The CPU split step held in the mixed domain").
+  A run holds one more field, freed at its end. `cpu_blocking.json` moves to
+  version 11: each grid is measured once more.
+- **RK4 on the CPU runs whole in the native library on the same grids**, 232
+  bytes a point instead of 624 and no copy a slope, where each parameter has one
+  value a field (`libnlse_cpu` ABI 22). @@C2@@ (`docs/optimization-log.md`,
+  "RK4 in the mixed domain on the CPU"). Such a run holds four more fields.
 - **The phase-front page's scan runs its points side by side on Metal**
   (`SCAN_THREADS = 4`; serial on CPU, where four attempts oversubscribe
   FFTW's and alkalichi's thread pools, and on CuPy, whose workers have no

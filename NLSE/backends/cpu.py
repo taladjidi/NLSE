@@ -3,17 +3,19 @@
 import threading
 from collections.abc import Generator
 from contextlib import contextmanager
-from functools import cached_property
+from dataclasses import replace
+from functools import cached_property, partial
 from typing import Any
 
 import numpy as np
 import numpy.typing as npt
 
-from ..kernels import cpu as kernels_cpu
-from ..kernels.cpu import BLOCKED_AXES
+from ..kernels import batching, cpu as kernels_cpu
+from ..kernels.cpu import BLOCKED_AXES, _takes_factors, _takes_potential
 from ..kernels.cpu_blocked import BlockedStep, _scratch
+from ..kernels.cpu_spectral import Program, RK4Program, SpectralStep, holds
 from . import cpu_fft, cpu_tuning, cpu_wisdom
-from .backend import Backend
+from .backend import NONLINEAR_SHARES, RUN_CACHE_SIZE, Backend, Method, Segment
 
 # Points along an axis of the smallest grid tune_cpu_step measures.
 MIN_GRID_SIZE = 1
@@ -142,14 +144,14 @@ class CPUPlan:
             and self.dtype.kind == "c"
         )
 
-    def blocked_step(self) -> BlockedStep | None:
+    def blocked_step(self) -> BlockedStep | SpectralStep | None:
         """Return the blocked step for this grid, or None to take the unblocked one.
 
         A stack's plan returns its planes' step, and neither shares its buffer
         with it nor reads its thread count: its transforms span the stack.
 
         Returns:
-            BlockedStep or None:
+            BlockedStep, SpectralStep or None:
                 None for anything but complex 2D fields, one or a stack,
                 transformed over their last two axes, and wherever
                 ``cpu_tuning.blocked_step`` says so.
@@ -184,16 +186,194 @@ class CPUPlan:
                 self.threads = None  # planned again on first use, on the tuned count
 
 
+class SpectralStepper:
+    """A split-step or RK4 segment on a ``SpectralStep``, each run one call, in place.
+
+    A batch's members run one after the other, each on its own constants.
+
+    Args:
+        step (SpectralStep): The grid's.
+        segment (Segment): The segment opened, which ``_spectral_members`` takes.
+        members (list): From ``_spectral_members``.
+    """
+
+    def __init__(self, step: SpectralStep, segment: Segment, members: list) -> None:
+        self._step = step
+        self._shape = segment.field.shape
+        self._members = members
+        self._programs: dict[tuple, Program | RK4Program | None] = {}
+        self.retarget(segment)
+
+    @property
+    def steps(self) -> bool:
+        """Whether it steps the segment as last given: its linear part separates."""
+        return self._program is not None
+
+    def advance(
+        self, field: np.ndarray, n_steps: int, *, opening: bool, closing: bool
+    ) -> np.ndarray | None:
+        """Run the segment's next n_steps whole steps on field, as ``Stepper.advance``.
+
+        Returns:
+            np.ndarray or None: The field, modified in place; None, nothing run, where
+            it is not one the step takes, ``retarget`` was given a linear part
+            that does not separate or there is no memory for the step's buffers.
+
+        Raises:
+            ValueError: If n_steps is below 1 or past the steps left.
+            MemoryError: If the buffers went after a member of the batch stepped.
+        """
+        if not 1 <= n_steps <= self._left:
+            raise ValueError(f"a run of {n_steps} steps with {self._left} left")
+        elif self._program is None or not _steps_in_place(
+            field, self._shape, self._step.dtype
+        ):
+            return None
+        program, half = self._program, self._merged_half
+        if isinstance(program, RK4Program):
+            take = partial(self._step.rk4, program=program)
+        else:
+            program = replace(
+                program,
+                opening=program.opening + (half if opening else 0.0),
+                closing=(program.closing[0], -half if closing else 0.0),
+            )
+            take = partial(self._step.run, program=program)
+        planes = field.reshape(-1, *self._step.shape)
+        for i, (V, medium) in enumerate(self._members):
+            try:
+                take(planes[i], V=V, medium=medium, n_steps=n_steps)
+            except MemoryError:
+                if i > 0:
+                    raise
+                return None
+        self._left -= n_steps
+        return field
+
+    def retarget(self, segment: Segment) -> None:
+        """Step the rest of the segment as ``segment`` says, as ``Stepper.retarget``."""
+        key = (segment.delta_z, segment.merged)
+        if key not in self._programs:
+            build = _rk4_program if segment.method is Method.RK4 else _spectral_program
+            self._programs[key] = build(segment, self._step)
+            if len(self._programs) > RUN_CACHE_SIZE:
+                del self._programs[next(iter(self._programs))]
+        self._program = self._programs[key]
+        self._merged_half = segment.delta_z / 2 if segment.merged else 0.0
+        self._left = segment.n_steps
+
+
+def _steps_in_place(field: Any, shape: tuple, dtype: np.dtype) -> bool:
+    """Whether the native passes can step ``field`` where it is, by raw address."""
+    return (
+        field.shape == shape
+        and field.dtype == dtype
+        and field.flags.c_contiguous
+        and field.flags.writeable
+    )
+
+
+def _spectral_members(segment: Segment) -> list | None:
+    """Return each member's potential and constants, or None for the solver's own steps.
+
+    Args:
+        segment (Segment): What the solver offers.
+
+    Returns:
+        list of tuple or None: ``(V, (alpha, g, Isat))`` per 2D field of the
+            segment's, in its order: V of the grid's shape or None, floats. None
+            where the segment is not split or RK4 steps of complex 2D fields, each
+            on its own through a Kerr medium of one value a constant a field.
+    """
+    field, V = segment.field, segment.V_scaled
+    axes = len(BLOCKED_AXES)
+    params = (segment.alpha_half, segment.g, segment.Isat)
+    others = (segment.nl_response, segment.coupling, segment.drive, segment.chi)
+    if (
+        segment.method not in (Method.SPLIT_STEP, Method.RK4)
+        or segment.splitting not in NONLINEAR_SHARES
+        or segment.transform_axes != axes
+        or any(other is not None for other in (*others, segment.hankel))
+        or field.dtype not in cpu_fft.PRECISIONS
+        or not _steps_in_place(field, field.shape, field.dtype)
+    ):
+        return None
+    batch = field.shape[:-axes]
+    try:
+        if batching.batch_depth(params, field.shape) > len(batch):
+            return None  # one varies over the grid
+        columns = [batching.member_values(p, field.shape, len(batch)) for p in params]
+        potentials = [
+            batching.member_grid(V, field.shape, i) for i in np.ndindex(*batch)
+        ]
+    except ValueError:  # one that does not broadcast against the field
+        return None
+    grid = field[(0,) * len(batch)]
+    if V is not None and not all(_takes_potential(own, grid) for own in potentials):
+        return None
+    media = [tuple(map(float, medium)) for medium in zip(*columns, strict=True)]
+    return list(zip(potentials, media, strict=True))
+
+
+def _spectral_program(segment: Segment, step: SpectralStep) -> Program | None:
+    """Return what one of the segment's steps does, a merged run's bracket aside.
+
+    Consecutive nonlinear steps are one where they compose exactly, the
+    medium lossless.
+
+    Args:
+        segment (Segment): A segment ``_spectral_members`` takes.
+        step (SpectralStep): The grid's.
+
+    Returns:
+        Program or None: None where a sub-step has no factors the step takes.
+    """
+    linear = segment.linear()
+    if not all(
+        sub.unnorm_ifft
+        and sub.factors is not None
+        and _takes_factors(sub.factors, step.shape, step.dtype)
+        for sub in linear
+    ):
+        return None
+    before, after = NONLINEAR_SHARES[segment.splitting]
+    follows = [sub.delta_z for sub in linear[1:]] + [linear[0].delta_z]
+    lengths = tuple(
+        (after * sub.delta_z, before * following)
+        for sub, following in zip(linear, follows, strict=True)
+    )
+    if np.all(segment.alpha_half == 0) and not np.iscomplexobj(segment.V_scaled):
+        lengths = tuple((first + second, 0.0) for first, second in lengths)
+    return Program(
+        tuple(sub.factors for sub in linear),
+        lengths,
+        before * linear[0].delta_z,
+        (after * linear[-1].delta_z, 0.0),
+    )
+
+
+def _rk4_program(segment: Segment, step: SpectralStep) -> RK4Program | None:
+    """Return the segment's RK4 step, or None where its operator does not separate."""
+    (linear,) = segment.linear()
+    terms = None if linear.increments is None else linear.increments()
+    if terms is None:
+        return None
+    # Each is over its own axis's length: over the other's too, an exact power of 2.
+    (along_y, along_x), (ny, nx) = terms, step.shape
+    return RK4Program((along_y / nx, along_x / ny), segment.delta_z)
+
+
 class CPUBackend(Backend):
     """CPU backend using NumPy, and FFTW in the native core for transforms.
 
-    Declares two blocked entry points, taken where ``cpu_tuning`` measured a
-    gain for the 2D grid: the split step (``has_linear_nonlinear_step``) and,
-    plane by plane, the linear step alone (``has_blocked_linear_step``) for
-    coupled, batched, non-local and chi(I) runs, which tune the grid on their
-    first run too. Otherwise the transform is driven from Python and the
-    native kernels are already single-pass, so there is no launch overhead to
-    amortize.
+    Steps a split-step or RK4 segment of uncoupled 2D fields natively on the
+    grids a ``SpectralStep`` holds (``open_segment``). Declares two blocked entry
+    points, taken where ``cpu_tuning`` measured a gain for the 2D grid: the split
+    step (``has_linear_nonlinear_step``) and, plane by plane, the linear step
+    alone (``has_blocked_linear_step``) for coupled, batched, non-local and
+    chi(I) runs, which tune the grid on their first run too. Otherwise the
+    transform is driven from Python and the native kernels are already
+    single-pass, so there is no launch overhead to amortize.
 
     It does skip the inverse transform's normalization: FFTW's inverse
     is unnormalized, and the pre-normalized propagator carries the 1/N.
@@ -328,6 +508,35 @@ class CPUBackend(Backend):
         """Exponentiate without leaving this backend."""
         return np.exp(array)
 
+    def open_segment(self, segment: Segment) -> SpectralStepper | None:
+        """Open split or RK4 steps of uncoupled 2D fields on their ``SpectralStep``.
+
+        None where the grid has none (``cpu_tuning.blocked_step``), and for
+        every other segment: the solver steps those.
+        """
+        members = _spectral_members(segment)
+        grid = segment.field.shape[-len(BLOCKED_AXES) :]
+        # Before it is tuned: RK4 would wait for a split step it does not take.
+        if members is None or not holds(grid):
+            return None
+        step = cpu_tuning.blocked_step(self, grid, segment.field.dtype)
+        if not isinstance(step, SpectralStep):
+            return None
+        stepper = SpectralStepper(step, segment, members)
+        return stepper if stepper.steps else None
+
+    def release_run_buffers(self, plans: list) -> None:
+        """Free the spectral step's buffers of a finished run's grids.
+
+        The step is the process's, kept for later runs; its buffers are of the
+        field's size, four of them after RK4.
+        """
+        for plan in plans:
+            grid = plan.shape[-len(BLOCKED_AXES) :]
+            step = cpu_tuning.settled_step(grid, plan.dtype)
+            if isinstance(step, SpectralStep):
+                step.release()
+
     @property
     def kernels(self) -> Any:
         """Return CPU kernels module."""
@@ -366,7 +575,7 @@ def tune_cpu_step(
             ``cpu_tuning.CONTROL_DRIFT``, the entry is not cached);
             ``timestamp``. None, measuring nothing, while another process
             tunes (it holds ``cpu_blocking.lock`` in the cache directory): call
-            again once it is done.
+            again once it is done. None too where memory runs out.
 
     Raises:
         ValueError: If ``shape`` is not two positive sizes or ``dtype`` not complex.

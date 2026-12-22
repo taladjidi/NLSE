@@ -4359,6 +4359,112 @@ one fresh process per cell and round, the two trees alternating which goes
 first, the per-step cost the slope between two step counts, `NLSE_CACHE_DIR`
 on one cache holding the grids' tunings.
 
+### The CPU split step held in the mixed domain (2026-12-21)
+
+The blocked step reads and writes the field three times a step: the rows
+forward, the columns there and back with the propagator between, the rows back
+with the nonlinear step. On the Ryzen 3 4100 that is 56 B a point against
+31 GB/s, under half of its time; the rest was FFTW's transforms, the gathers and
+scatters around them, and passes that left L2.
+
+A run on a grid of powers of two (64 and up) now holds the field transformed
+along x from one step to the next, in a buffer of the plan's own, and takes two
+passes a step, 32 B a point:
+
+- the columns: forward along y, the propagator, back;
+- the rows: back along x, the nonlinear step, forward along x.
+
+Only the run's first and last passes touch the field itself, so a run of one
+step (a callback reading the field every step) still takes three. The buffer
+lives as long as the run: the solver frees it with the others of `out_field`.
+
+What makes that cheaper than FFTW's blocked passes:
+
+- **Own transforms, across vectors.** Radix 4, one radix 8 where the length is
+  no power of 4; the levels run across SIMD vectors, on split real and
+  imaginary parts. Forward leaves the frequencies in bit-reversed order and
+  inverse takes them so: the propagator's factors are put in that order once a
+  run, and nothing is reordered in between. FFTW's plans cannot leave the order
+  out.
+- **No gather or scatter.** The column pass's first level reads the state and
+  its last writes it.
+- **The rows take the columns' outermost level.** A whole column of a 4096 grid,
+  a few cache lines wide, is 1 MB and leaves the Ryzen's 512 KB L2. The row pass
+  joins rows j, j + NY/4, ... (NY/8 where NY is no power of 4) and does that level
+  on them, so the column pass works on a quarter or an eighth of a column:
+  256 KB at most up to 4096 rows. This took 4096² from 63.3 to 37.5 ms a step, 2048² from 9.13
+  to 8.6 and 1024² from 2.31 to 1.84 (complex64, 4 threads, Lie, long runs).
+- **The nonlinear step on split vectors, in L1.** The row pass steps a chunk of
+  each leg between the two outer butterflies along x, so its load and store
+  passes go. The kernel itself turns by a polynomial sine and cosine without the
+  range reduction's shuffles: 3.89 to 1.34 ns a point with loss on one Ryzen
+  core.
+
+complex64 keeps adding its change (`A + IFFT((P - 1) FFT(A))`): a run adds each
+increment to the transformed field, the nonlinear one included. Coming back to
+space it adds the field the change of its transform since it left
+(`A + IFFT(U - FFT(A))`), a row transform more in the last pass: there and back
+alone, a complex64 field loses 3e-8 of its norm, always the same way, which a
+callback every second step added up to -7.3e-5 over 4000 steps (128²). @@DRIFT@@ Against
+complex128, its error is up to 1.5 times the blocked step's on a lossless Lie
+run of tens of steps, 2.2 times at 100 steps, and stays under the tests' bound of
+50 eps of the width times max |A|; complex128 agrees to 1e-14.
+
+The tuner measures the thread count and the unblocked step
+(`cpu_blocking.json`, version 11: one more measure a grid), not the three FFTW
+passes: they never win where both can run. On the Ryzen, at the threads each
+tuner picked, they take 3.90, 15.7 and 68.1 ms at 1024², 2048² and 4096²,
+the new passes 1.82, 8.26 and 37.3. @@KINDS@@ FFTW and the three
+blocked passes keep the other lengths. The linear step of coupled, non-local and
+chi(I) runs goes through the same passes, one step at a time.
+
+@@TABLE1@@
+
+What was tried and dropped, ms a step on the Ryzen at 4 threads, complex64:
+
+| tried | 1024² | 2048² | 4096² |
+|---|---|---|---|
+| as merged: bands of 4 lines, 4 groups prefetched ahead in each row | 1.81 | 8.57 | 37.3 |
+| prefetching the next row instead | 1.84 | 8.61 | 37.5 |
+| no prefetch in the row pass | 1.78 | 9.03 | 37.7 |
+| bands of 8 lines | 1.86 | 8.61 | 43.2 |
+| bands of 2 lines | 1.89 | 8.86 | 37.2 |
+
+Also dropped: four vectors a butterfly at once (up to twice slower on the M3
+Max, which runs out of registers); a state without the padding of each row (36
+against 25 ms, one thread, 2048²: the rows' starts share cache sets); updating U
+itself in the mixed domain at complex64 instead of adding increments, whose
+rounding is what "The complex64 linear step adds its change" removed.
+
+What this leaves: @@SHARE@@ There are no AVX-512 kernels in the library, so none
+here; neither machine has the instructions. From 16384 rows on, an eighth of a
+column leaves a 512 KB L2 again: a second outer level would be the way.
+
+### RK4 in the mixed domain on the CPU (2026-12-22)
+
+An RK4 step ran its eight transforms unblocked, each slope opening on a
+single-threaded copy of the field: 624 B a point. On the grids of the mixed-domain
+split step (above), with one value of each parameter a field, the native library
+now runs whole RK4 runs on the same passes. Stage by stage, with y the stage's
+field, k its slope, s the slopes' weighted sum and u the step's field, all held
+transformed along x:
+
+- the row pass takes y back along x, evaluates the nonlinear slope there and
+  leaves its transform;
+- the column pass adds the linear slope (the operator times y, along y) to it and,
+  in the same pass, updates s and writes the next y, or u at the last stage.
+
+That is eight passes and 232 B a point, no copy, and three more fields in the
+plan, allocated by the first RK4 run. A batch's members run one after the other.
+Non-local, chi(I) and coupled runs, parameters that vary over the grid, and other
+lengths keep the slopes through FFTW.
+
+@@TABLE2@@
+
+Not done: low-storage forms of classic RK4 with three registers (Blum's) save
+one field of traffic in some stages and add a combination to each; and an
+out-of-place FFTW plan for the runs left on the host path, whose copy stays.
+
 ## OpenCL (PyOpenCL + VkFFT)
 
 **Native OpenCL C kernels instead of PyOpenCL array expressions — deployed.**
@@ -7400,7 +7506,9 @@ already have. Closed on CPU since: those numba functions are gone, and the
 native kernels take a lossless real potential as a rotation alone
 (`SolvedV<false>` with `mul_cis`, `native/cpu/kernels_isa.cpp`).
 
-**RK4's copy before each CPU transform.** A slope starts with `k[:] = A_in`
+**RK4's copy before each CPU transform.** Closed for the grids of powers of two
+("RK4 in the mixed domain on the CPU"); what follows holds for the runs still on
+the host path. A slope starts with `k[:] = A_in`
 (`_RK4_rhs` in `solvers/nlse.py`), a single-threaded numpy copy, because the
 CPU plans transform in place; CUPY and OpenCL transform inside their fused stage and
 never run this slope when `nl_length` is 0 (a non-local run still does), and MLX's

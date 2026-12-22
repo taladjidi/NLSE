@@ -3,11 +3,20 @@
 // mad() fuses only on an FMA ISA.
 #pragma once
 
+#include <concepts>
+#include <cstddef>
+
 #include "cephes_constants.h"
 #include "kernels.h"
 #include "kernels_simd.h"
 
 namespace nlse::kernels::NLSE_ISA {
+
+// float32 and float64 vectors, one or a Twin of them (kernels_group.h).
+template <class F>
+concept Single = std::same_as<typename F::Scalar, float>;
+template <class F>
+concept Double = std::same_as<typename F::Scalar, double>;
 
 // pi/2 in pieces of 24 bits (k * piece exact for |k| < 2**29), and fdlibm's
 // __kernel_sin / __kernel_cos minimax polynomials on |r| <= pi/4.
@@ -75,73 +84,78 @@ constexpr double SQRT_HALF = 0.70710678118654752440;
 
 // a * exp(i theta) in float32, |theta| < 8192: a + a*(cos r - 1 + i sin r),
 // so a is rounded once, then times i**k.
-inline void rotate(F32 &re, F32 &im, F32 theta) {
-    F32 k = rint(theta * F32(TWO_OVER_PI_32));
-    F32 r = nmad(k, PIO2_1_32, theta);
+template <Single F>
+inline void rotate(F &re, F &im, F theta) {
+    F k = rint(theta * F(TWO_OVER_PI_32));
+    F r = nmad(k, PIO2_1_32, theta);
     r = nmad(k, PIO2_2_32, r);
     r = nmad(k, PIO2_3_32, r);
-    F32 z = r * r;
-    F32 sin_r = mad(z * r, mad(z, mad(z, S3_32, S2_32), S1_32), r);
-    F32 cosm1 = mad(z * z, mad(z, mad(z, C3_32, C2_32), C1_32), -(F32(0.5f) * z));
-    F32 x = re + mad(re, cosm1, -(im * sin_r));
-    F32 y = im + mad(re, sin_r, im * cosm1);
+    F z = r * r;
+    F sin_r = mad(z * r, mad(z, mad(z, S3_32, S2_32), S1_32), r);
+    F cosm1 = mad(z * z, mad(z, mad(z, C3_32, C2_32), C1_32), -(F(0.5f) * z));
+    F x = re + mad(re, cosm1, -(im * sin_r));
+    F y = im + mad(re, sin_r, im * cosm1);
     quarter_turns(x, y, k);
     re = x;
     im = y;
 }
 
 // sin x and cos x in float64, 1.5 ulp for |x| < 2**29.
-inline void sincos(F64 x, F64 &sin_x, F64 &cos_x) {
-    F64 k = rint(x * F64(TWO_OVER_PI));
-    F64 r = nmad(k, PIO2_1, x);
+template <Double F>
+inline void sincos(F x, F &sin_x, F &cos_x) {
+    F k = rint(x * F(TWO_OVER_PI));
+    F r = nmad(k, PIO2_1, x);
     r = nmad(k, PIO2_2, r);
     r = nmad(k, PIO2_3, r);
     r = nmad(k, PIO2_4, r);
-    F64 z = r * r;
-    F64 sin_poly = mad(z, mad(z, mad(z, mad(z, mad(z, S6, S5), S4), S3), S2), S1);
-    F64 cos_poly = mad(z, mad(z, mad(z, mad(z, mad(z, C6, C5), C4), C3), C2), C1);
-    F64 s = mad(z * r, sin_poly, r);
-    F64 c = mad(z * z, cos_poly, nmad(F64(0.5), z, F64(1.0)));
+    F z = r * r;
+    F sin_poly = mad(z, mad(z, mad(z, mad(z, mad(z, S6, S5), S4), S3), S2), S1);
+    F cos_poly = mad(z, mad(z, mad(z, mad(z, mad(z, C6, C5), C4), C3), C2), C1);
+    F s = mad(z * r, sin_poly, r);
+    F c = mad(z * z, cos_poly, nmad(F(0.5), z, F(1.0)));
     quarter_turns(c, s, k);
     sin_x = s;
     cos_x = c;
 }
 
 // a * exp(i theta) in float64.
-inline void rotate(F64 &re, F64 &im, F64 theta) {
-    F64 s = 0.0, c = 0.0;
+template <Double F>
+inline void rotate(F &re, F &im, F theta) {
+    F s = 0.0, c = 0.0;
     sincos(theta, s, c);
-    F64 x = mad(re, c, -(im * s));
+    F x = mad(re, c, -(im * s));
     im = mad(re, s, im * c);
     re = x;
 }
 
 // exp x, saturating to inf and 0: y * 2**k applied in two halves, so the
 // exponent field cannot wrap.
-inline F32 exp(F32 x) {
+template <Single F>
+inline F exp(F x) {
     x = min(max(x, EXP_LO_32), EXP_HI_32);
-    F32 k = rint(x * F32(INV_LN2_32));
-    F32 r = nmad(k, LN2_LO_32, nmad(k, LN2_HI_32, x));
-    F32 poly = mad(r, EXP32_C5, EXP32_C4);
+    F k = rint(x * F(INV_LN2_32));
+    F r = nmad(k, LN2_LO_32, nmad(k, LN2_HI_32, x));
+    F poly = mad(r, EXP32_C5, EXP32_C4);
     poly = mad(r, poly, EXP32_C3);
     poly = mad(r, poly, EXP32_C2);
     poly = mad(r, poly, EXP32_C1);
     poly = mad(r, poly, EXP32_C0);
-    F32 y = mad(r * r, poly, r) + F32(1.0f);
-    F32 half = floor(k * F32(0.5f));
+    F y = mad(r * r, poly, r) + F(1.0f);
+    F half = floor(k * F(0.5f));
     return y * two_pow(half) * two_pow(k - half);
 }
 
-inline F64 exp(F64 x) {
+template <Double F>
+inline F exp(F x) {
     x = min(max(x, EXP_LO), EXP_HI);
-    F64 k = rint(x * F64(INV_LN2));
-    F64 hi = nmad(k, LN2_HI, x);
-    F64 lo = k * F64(LN2_LO);
-    F64 r = hi - lo;
-    F64 z = r * r;
-    F64 c = nmad(z, mad(z, mad(z, mad(z, mad(z, E5, E4), E3), E2), E1), r);
-    F64 y = F64(1.0) - ((lo - (r * c) / (F64(2.0) - c)) - hi);
-    F64 half = floor(k * F64(0.5));
+    F k = rint(x * F(INV_LN2));
+    F hi = nmad(k, LN2_HI, x);
+    F lo = k * F(LN2_LO);
+    F r = hi - lo;
+    F z = r * r;
+    F c = nmad(z, mad(z, mad(z, mad(z, mad(z, E5, E4), E3), E2), E1), r);
+    F y = F(1.0) - ((lo - (r * c) / (F(2.0) - c)) - hi);
+    F half = floor(k * F(0.5));
     return y * two_pow(half) * two_pow(k - half);
 }
 
@@ -209,33 +223,37 @@ inline typename F::Scalar largest_lane(F a) {
 }
 
 // a * scale * exp(i wi): the rotation, then the real factor.
-inline void mul_cis(F32 &re, F32 &im, F32 scale, F32 wi) {
+template <Single F>
+inline void mul_cis(F &re, F &im, F scale, F wi) {
     rotate(re, im, wi);
     re = scale * re;
     im = scale * im;
 }
 
 // a * (scale * (cos wi + i sin wi)), scale folded into cos and sin.
-inline void mul_cis(F64 &re, F64 &im, F64 scale, F64 wi) {
-    F64 s = 0.0, c = 0.0;
+template <Double F>
+inline void mul_cis(F &re, F &im, F scale, F wi) {
+    F s = 0.0, c = 0.0;
     sincos(wi, s, c);
-    F64 fr = scale * c, fi = scale * s;
-    F64 x = mad(re, fr, -(im * fi));
+    F fr = scale * c, fi = scale * s;
+    F x = mad(re, fr, -(im * fi));
     im = mad(re, fi, im * fr);
     re = x;
 }
 
 // a * scale * exp(wr + i wi).
-inline void mul_cexp(F32 &re, F32 &im, F32 scale, F32 wr, F32 wi) {
+template <Single F>
+inline void mul_cexp(F &re, F &im, F scale, F wr, F wi) {
     mul_cis(re, im, scale * exp(wr), wi);
 }
 
-inline void mul_cexp(F64 &re, F64 &im, F64 scale, F64 wr, F64 wi) {
-    F64 decay = exp(wr);
-    F64 s = 0.0, c = 0.0;
+template <Double F>
+inline void mul_cexp(F &re, F &im, F scale, F wr, F wi) {
+    F decay = exp(wr);
+    F s = 0.0, c = 0.0;
     sincos(wi, s, c);
-    F64 fr = scale * (decay * c), fi = scale * (decay * s);
-    F64 x = mad(re, fr, -(im * fi));
+    F fr = scale * (decay * c), fi = scale * (decay * s);
+    F x = mad(re, fr, -(im * fi));
     im = mad(re, fi, im * fr);
     re = x;
 }

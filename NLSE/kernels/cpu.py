@@ -206,10 +206,14 @@ CPU_OK = 0
 CPU_NO_THREADS = -1  # the pool could not start: nothing ran
 CPU_BAD_ARGUMENT = -2  # a null array or a bad size
 CPU_TRANSFORM_FAILED = -3  # a transform of the blocked or increment step
+CPU_NO_MEMORY = -4  # a buffer could not be allocated: nothing ran
+CPU_HALF_RUN = -5  # a pass failed after others ran: the field is lost
 _NATIVE_STATUS = {
     CPU_NO_THREADS: "its thread pool could not start",
     CPU_BAD_ARGUMENT: "a null array or a bad size",
     CPU_TRANSFORM_FAILED: "a transform failed",
+    CPU_NO_MEMORY: "not enough memory",
+    CPU_HALF_RUN: "a pass failed after others ran, the field is lost",
 }
 _THREADS_VARIABLE = "NLSE_CPU_THREADS"  # the pool's thread count (docs/environment.md)
 _THREADS_MAX = 2**31 - 1  # the C int nlse_cpu_set_threads takes (nlse_cpu.h)
@@ -418,10 +422,11 @@ def _native_kernel(table: dict, name: str, A: np.ndarray) -> Callable:
 
 
 def _check(status: int, name: str) -> None:
-    """Raise if a native kernel did not run."""
+    """Raise if a native kernel did not run: MemoryError where one may do without it."""
     if status != 0:
         reason = _NATIVE_STATUS.get(status, "an unknown status")
-        raise RuntimeError(f"{name}: libnlse_cpu returned {status}, {reason}")
+        error = MemoryError if status == CPU_NO_MEMORY else RuntimeError
+        raise error(f"{name}: libnlse_cpu returned {status}, {reason}")
     else:
         return
 
@@ -1898,7 +1903,10 @@ def linear_nonlinear_step(
     if built is None or not _takes_factors(built, A.shape, A.dtype):
         return False
     nonlinear = (float(dz), float(alpha), float(g), float(Isat))
-    step(A, built, V_scaled, nonlinear)
+    try:
+        step(A, built, V_scaled, nonlinear)
+    except MemoryError:  # for a SpectralStep's buffers: nothing ran
+        return False
     return True
 
 
@@ -1941,9 +1949,13 @@ def blocked_linear_step(
     elif not all(_takes_factors(plane, step.shape, A.dtype) for plane in built):
         return False
     else:
-        for member in A.reshape(-1, planes, *step.shape):
-            for plane, plane_factors in zip(member, built, strict=True):
-                step.linear(plane, plane_factors)
+        for i, plane in enumerate(A.reshape(-1, *step.shape)):
+            try:
+                step.linear(plane, built[i % planes])
+            except MemoryError:  # for a SpectralStep's buffers: this plane is whole
+                if i > 0:
+                    raise
+                return False
         return True
 
 

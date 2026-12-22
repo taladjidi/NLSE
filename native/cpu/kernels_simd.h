@@ -810,4 +810,18 @@ inline void fence_streamed() {
 #endif
 }
 
+// The ISA's vector of a scalar type.
+template <class T>
+struct VectorOf;
+template <>
+struct VectorOf<float> {
+    using type = F32;
+};
+template <>
+struct VectorOf<double> {
+    using type = F64;
+};
+template <class T>
+using Vector = typename VectorOf<T>::type;
+
 }  // namespace nlse::kernels::NLSE_ISA
