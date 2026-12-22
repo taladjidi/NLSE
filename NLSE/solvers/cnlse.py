@@ -44,6 +44,10 @@ COUPLED_BYPASSED = (
     "split_step_yoshida",
     "_yoshida_propagators",
     "_apply_nl_prop_c",
+    "_interacted_components",
+    "_nonlinear_step",
+    "_open_strang_bracket",
+    "_close_strang_bracket",
     "_rabi_rotation",
     "_compute_A_sq_components",
     "_apply_linear_step",
@@ -102,10 +106,6 @@ class CNLSE(NLSE):
     # The second component's loss bounds the step as the first one's does.
     _loss_constants = (*NLSE._loss_constants, "_alpha2_half")
     _component_axes = 1
-    # A merged Strang run brackets its Lie steps with the scalar
-    # `_nonlinear_step`, which has neither the cross coupling nor the second
-    # loss, so no coupled run merges.
-    _lie_step_is_strang_body = False
     # The second component's, which start as the first one's.
     _attribute_parameters = (
         "n21",
@@ -1133,6 +1133,58 @@ class CNLSE(NLSE):
         A_sq_1, A_sq_2 = self._take_components(A_sq)
         return A_sq, A_sq_1, A_sq_2
 
+    def _interacted_components(
+        self, A: np.ndarray, A_sq: np.ndarray, potentials: tuple, dz: float
+    ) -> tuple:
+        """Return both components after the real-space terms over ``dz``.
+
+        Args:
+            A (np.ndarray): Coupled field.
+            A_sq (np.ndarray): Scratch for the intensity.
+            potentials (tuple): Their scaled potentials, or None twice.
+            dz (float): Distance, negative to undo one.
+
+        Returns:
+            tuple: The two components, for ``_set_components``.
+        """
+        A1, A2 = self._take_components(A)
+        A_sq, A_sq_1, A_sq_2 = self._compute_A_sq_components(A, A_sq)
+        return self._apply_nl_prop_c(
+            A1, A2, A_sq_1, A_sq_2, dz, *potentials, *self._coupled_constants()
+        )
+
+    def _nonlinear_step(self, A, A_sq, V_scaled, dz):
+        """Apply both components' real-space terms in a run, as ``NLSE`` its one."""
+        potentials = (V_scaled, self._V2_scaled)
+        halves = self._interacted_components(A, A_sq, potentials, dz)
+        self._set_components(A, *halves)
+        return A
+
+    def _rabi_frequency(self) -> Any:
+        """Return the Rabi coupling per pair, None where it turns nothing.
+
+        A scalar zero is no coupling: no rotations, as for None.
+        """
+        if np.isscalar(self.omega) and self.omega == 0:
+            return None
+        else:
+            return self._per_component(self.omega)
+
+    def _merges_strang_halves(self, splitting: Splitting) -> bool:
+        """Whether consecutive Strang steps may share their half steps.
+
+        A coupled step's two real-space halves join as ``NLSE``'s do, but a Rabi
+        rotation stands between them. The first potential's dtype is both's.
+
+        Args:
+            splitting (Splitting): Splitting the caller asked for.
+
+        Returns:
+            bool: True if the run may be merged.
+        """
+        merges = super()._merges_strang_halves(splitting)
+        return merges and self._rabi_frequency() is None
+
     def _split_step(
         self,
         A: np.ndarray,
@@ -1148,30 +1200,9 @@ class CNLSE(NLSE):
         The per-step path calls this, so the member check runs once per call
         to a public entry rather than once per step.
         """
-        alpha_half, alpha2_half, g11, g12, g21, g22, Isat_conv, Isat_conv2 = (
-            self._coupled_constants()
-        )
-        V_scaled, V2_scaled = self._scaled_potentials(V, A)
-        nl_args = (
-            V_scaled,
-            V2_scaled,
-            alpha_half,
-            alpha2_half,
-            g11,
-            g12,
-            g21,
-            g22,
-            Isat_conv,
-            Isat_conv2,
-        )
-
+        potentials = self._scaled_potentials(V, A)
         kernels = self._backend.kernels
-        # A scalar zero coupling turns nothing: no rotations, as for None.
-        omega = (
-            None
-            if np.isscalar(self.omega) and self.omega == 0
-            else self._per_component(self.omega)
-        )
+        omega = self._rabi_frequency()
 
         # Fused fast path: zero component copies. It takes one field of
         # exactly the coupled rank and scalar parameters.
@@ -1182,17 +1213,9 @@ class CNLSE(NLSE):
             return kernels.split_step_coupled_fused(
                 A,
                 prop,
-                V_scaled,
-                V2_scaled,
+                *potentials,
                 dz,
-                alpha_half,
-                alpha2_half,
-                g11,
-                g12,
-                g21,
-                g22,
-                Isat_conv,
-                Isat_conv2,
+                *self._coupled_constants(),
                 splitting,
                 plans[0],
                 omega=omega_half,
@@ -1206,21 +1229,15 @@ class CNLSE(NLSE):
 
         # First half-step (Strang only)
         if splitting is Splitting.STRANG:
-            A1, A2 = self._take_components(A)
-            A_sq, A_sq_1, A_sq_2 = self._compute_A_sq_components(A, A_sq)
-            A1, A2 = self._apply_nl_prop_c(
-                A1, A2, A_sq_1, A_sq_2, delta_z / 2, *nl_args
-            )
-            self._set_components(A, A1, A2)
+            halves = self._interacted_components(A, A_sq, potentials, delta_z / 2)
+            self._set_components(A, *halves)
 
         # Linear propagation in Fourier domain
         A = self._apply_linear_step(A, propagator, plans)
 
         # Second half-step (always)
-        A1, A2 = self._take_components(A)
-        A_sq, A_sq_1, A_sq_2 = self._compute_A_sq_components(A, A_sq)
         dz_step = delta_z / 2 if splitting is Splitting.STRANG else delta_z
-        A1, A2 = self._apply_nl_prop_c(A1, A2, A_sq_1, A_sq_2, dz_step, *nl_args)
+        A1, A2 = self._interacted_components(A, A_sq, potentials, dz_step)
 
         if omega is not None:
             A1, A2 = kernels.rabi_coupling(A1, A2, dz_step, omega / 2)
