@@ -7232,10 +7232,18 @@ opening the next; the increment along y goes between them alone. That is 2 n + 1
 passes for n steps, 32 B a point and a step. No kernel is new: the pass along y
 is the column pass of the same buffer read as `(NY, NX * NZ)`.
 
-The solver is not timed yet. These are the prototype's, which the design rests
-on: one Lie step in ms, the solver's then the passes', and the relative L2
-distance to `complex128` after 10 steps; complex64, lossy saturable medium, no
-potential, slope between two run lengths:
+The solver's Lie step on the M3 Max's OpenCL, before and after in ms (medians of
+7 interleaved rounds, complex64, lossy saturable medium, load 9 to 13):
+
+| run | 128³ | 256² x 64 | 256³ |
+|---|---|---|---|
+| a step of a long run | 0.451 / 0.173 | 1.043 / 0.365 | 6.481 / 1.698 |
+| a step with a no-op callback | 0.503 / 0.263 | 1.220 / 0.671 | 8.608 / 4.722 |
+| a run of one step | 3.522 / 3.563 | 6.224 / 6.289 | 23.062 / 22.008 |
+
+The prototype's, which the design rests on: one Lie step in ms, the library's
+then the passes', and the relative L2 distance to `complex128` after 10 steps;
+the same medium, slope between two run lengths:
 
 | device | 128³ | 256² x 64 | 256³ | distance |
 |---|---|---|---|---|
@@ -7264,9 +7272,8 @@ potential, slope between two run lengths:
   real one.
 
 **Open:** axes of 32 points, and of 512 or more, are not measured on a volume;
-the first stay on the library's step, the second are the tuner's to settle. The
-solver's own step, its runs of one step and its runs with a callback are to be
-timed on both devices.
+the first stay on the library's step, the second are the tuner's to settle.
+@@VOLBOX@@
 
 ### What Python costs a CuPy step
 

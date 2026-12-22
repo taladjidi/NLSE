@@ -13,6 +13,9 @@ Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11
   says how many steps pass before it acts next, and the run may take them in one
   launch ([Callbacks](docs/callbacks.md#skipping-steps-steps_ahead)). `sample`
   and `norm` have it: a run that saves every 100 steps calls back once in 100.
+- **`DDGPE.laser_excitation` takes a pump and a probe of any shape that
+  broadcasts** to the grid, or to one grid per member: one row, one value.
+  Another shape raises a `ValueError` naming both.
 
 ### Changed
 
@@ -108,7 +111,8 @@ Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11
 - **`NLSE_3d` steps in passes of one axis on CUPY and OpenCL** where the tuner
   finds them faster: `complex64`, a local medium, 64 to 4096 points an axis, in
   powers of two ([Fused-axis passes](docs/backends.md#fused-axis-passes)). Each
-  volume is measured once.
+  volume is measured once. OpenCL on an M3 Max, Lie: 0.451 → 0.173 ms a step at
+  128³, 6.48 → 1.70 at 256³; with a callback 0.503 → 0.263 and 8.61 → 4.72.
 - **A 1D run takes many steps in one launch on CUPY and OpenCL**, up to 64
   linear sub-steps (`NLSE_1d`, `CNLSE_1d` and batches of them, complex64, 256
   to 4096 points): the lines stay in the GPU's local memory between steps. A
