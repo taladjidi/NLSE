@@ -30,10 +30,11 @@ class FusedAxisKernels(FusedAxisPasses):
         """Compile kernel ``name``."""
         smem = self._shapes[name].local_bytes
         per_sm = cp.cuda.Device().attributes["MaxSharedMemoryPerMultiprocessor"]
-        if defines["COLUMN_"]:
-            rk4 = name == "rk4_col"
-            blocks = RK4_COLUMN_BLOCKS_PER_SM if rk4 else COLUMN_BLOCKS_PER_SM
-            bound = f", {blocks if blocks * smem <= per_sm else 1}"
+        if name == "rk4_col":
+            bound = f", {RK4_COLUMN_BLOCKS_PER_SM}"
+        elif defines["COLUMN_"]:
+            fit = COLUMN_BLOCKS_PER_SM * smem <= per_sm
+            bound = f", {COLUMN_BLOCKS_PER_SM if fit else 1}"
         else:
             # no bound: one of 1 lets nvcc take registers till a block an SM is left
             bound = ""

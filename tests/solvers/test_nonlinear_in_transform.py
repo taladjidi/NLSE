@@ -642,7 +642,7 @@ class EdgeLoss(NLSE):
 
 
 def test_a_grid_past_the_factor_bound_is_built_whole(backend):
-    """Factors past the bound are declined: expm1 of the grid, rounded once, to a last place."""
+    """Factors past the bound are declined: expm1 of the grid, to a last place."""
     simu = make(EdgeLoss, backend, n=N)
     planes = simu._dispersion_planes()[1]
     assert propagator_module._increment_planes(planes, DELTA_Z) is None, (
