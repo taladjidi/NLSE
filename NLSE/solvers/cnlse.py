@@ -411,8 +411,8 @@ class CNLSE(NLSE):
             part (Callable): ``np.real`` or ``np.imag``, the part weighed.
 
         Returns:
-            Any: The grid, on the device where both potentials are there, real and
-                of one shape, else on the host, or None where neither component has
+            Any: The grid, on the device where both potentials are there and of
+                one shape, else on the host, or None where neither component has
                 a potential, or, for ``np.imag``, where neither is complex.
         """
         V1, V2 = self._V_scaled, self._V2_scaled
@@ -425,9 +425,8 @@ class CNLSE(NLSE):
             self._backend.is_device_backend
             and np.shape(V1) == np.shape(V2)
             and np.shape(V1)[-rank:] == self._grid_shape
-            and not any(np.iscomplexobj(V) for V in (V1, V2))
         ):
-            return self._stacked_on_device(ndim, real_dtype, (V1, V2))
+            return self._stacked_on_device(ndim, real_dtype, (V1, V2), part)
         V1, V2 = self._as_host_array(V1), self._as_host_array(V2)
         magnitudes = [np.abs(part(V)) if V is not None else 0.0 for V in (V1, V2)]
         grid = np.stack(
@@ -436,14 +435,21 @@ class CNLSE(NLSE):
         # As many axes as the field: no component layout reads it as a batch.
         return grid.reshape((1,) * (ndim - grid.ndim) + grid.shape)
 
-    def _stacked_on_device(self, ndim: int, real_dtype: Any, pair: tuple) -> Any:
-        """Return both components' ``|V|`` on the component axis, without the host.
+    def _stacked_on_device(
+        self,
+        ndim: int,
+        real_dtype: Any,
+        pair: tuple,
+        part: Callable[[Any], Any],
+    ) -> Any:
+        """Return both components' ``|part(V)|``, stacked, without the host.
 
         Args:
             ndim (int): Axes of the field, which the grid is given.
             real_dtype (Any): Float width of the grid.
-            pair (tuple): The two scaled potentials, real, on the device, of one
+            pair (tuple): The two scaled potentials, on the device, of one
                 shape, ``(*batch, *grid)``.
+            part (Callable): ``np.real`` or ``np.imag``, the part weighed.
 
         Returns:
             Any: The grid, on the device.
@@ -455,7 +461,7 @@ class CNLSE(NLSE):
             (*lead, *held, COMPONENTS, *self._grid_shape), real_dtype
         )
         for component, V in enumerate(pair):
-            magnitude = self._backend.cast(abs(V), real_dtype)
+            magnitude = self._backend.cast(abs(part(V)), real_dtype)
             self._backend.put_component(grid, component, rank, magnitude)
         return grid
 
@@ -517,9 +523,8 @@ class CNLSE(NLSE):
         other at ``omega / 2``, on top of either potential.
         """
         rate = super()._local_linear_peaks()
-        V2_scaled = self._as_host_array(self._V2_scaled)
-        if V2_scaled is not None:
-            rate = np.maximum(rate, self._member_max(np.abs(V2_scaled)))
+        if self._V2_scaled is not None:
+            rate = np.maximum(rate, self._member_peak(self._V2_scaled))
         if self.omega is not None:
             omega = np.abs(self._as_host_array(self._per_component(self.omega)))
             rate = rate + self._member_max(omega) / 2
