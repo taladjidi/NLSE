@@ -55,30 +55,31 @@ run. Classic RK4 (`method=Method.RK4`), in the same run, separate passes,
 
 ## Apple M3 Max (40 GPU cores)
 
-2026-12-04, commit [3700df4](https://github.com/taladjidi/NLSE/commit/3700df4),
-median of 5 runs after a discarded first, each started with the load average
-under 3; 16 CPU threads, pyopencl 2026.1.2, mlx 0.32.0 ([optimization
-log](optimization-log.md#what-the-machine-allows)). Not run again since, but for
-CL: the fused-axis passes of 2026-12-22, median of 5 interleaved rounds under a
-load of 14 to 19, its memory share against the ceilings of 2026-12-04, the
-others from one roofline run of 2026-12-22. Ceilings: memory 353–403 GB/s (GPU),
-231–246 GB/s (CPU); FP32 FMA 8.55–9.54 TFLOP/s (GPU), 1.43–1.52 TFLOP/s (CPU);
-sin+cos+exp 73.9–77.0 G/s (GPU), 6.1–7.0 G/s (CPU).
+2026-12-22, commit [0df1ca1e](https://github.com/taladjidi/NLSE/commit/0df1ca1e),
+median of 5 runs of `roofline.py` after a discarded first, load average 7 to 16;
+16 CPU threads, pyopencl 2026.1.2, mlx 0.32.0. Ceilings: memory 349–356 GB/s
+(GPU), 191–198 GB/s (CPU); FP32 FMA 9.54–9.63 TFLOP/s (GPU), 1.33–1.52 TFLOP/s
+(CPU); sin+cos+exp 75.4–76.7 G/s (GPU), 7.2–7.8 G/s (CPU). Shares are Lie's.
 
-| backend | grid | path | B/pt | step | range | memory | flops | sin+cos+exp | dispatch |
-|---|---|---|---|---|---|---|---|---|---|
-| MLX | 1024² | convolution | 80 | 0.148 ms | 0.131–0.185 | 159% | 16% | 9% | 22% |
-| MLX | 2048² | convolution | 80 | 0.786 ms | 0.716–0.857 | 106% | 14% | 7% | 3% |
-| MLX | 4096² | convolution | 80 | 4.230 ms | 3.754–4.389 | 79% | 11% | 5% | 1% |
-| CL | 1024² | fused | 40 | 0.141 ms | 0.141–0.142 | 83% | 17% | 9% | 24% |
-| CL | 2048² | fused | 40 | 0.593 ms | 0.589–0.594 | 80% | 18% | 9% | 6% |
-| CL | 4096² | fused | 40 | 2.832 ms | 2.830–2.833 | 67% | 16% | 7% | 1% |
-| CPU | 1024² | blocked | 56 | 0.687 ms | 0.616–0.740 | 36% | 22% | 22% | 6% |
-| CPU | 2048² | blocked | 56 | 3.315 ms | 3.252–3.983 | 29% | 20% | 18% | 1% |
-| CPU | 4096² | blocked | 56 | 14.801 ms | 14.160–16.331 | 28% | 21% | 18% | 0% |
+| backend | grid | path | B/pt | Lie | range | Strang | memory | flops | sin+cos+exp | dispatch |
+|---|---|---|---|---|---|---|---|---|---|---|
+| MLX | 1024² | in place | 32 | 0.112 ms | 0.110–0.120 | 0.110 ms | 85% | 21% | 12% | 12% |
+| MLX | 2048² | in place | 32 | 0.385 ms | 0.349–0.393 | 0.391 ms | 99% | 27% | 14% | 4% |
+| MLX | 4096² | in place | 32 | 2.157 ms | 2.137–2.169 | 2.184 ms | 71% | 21% | 10% | 1% |
+| CL | 1024² | one-axis | 16 | 0.100 ms | 0.098–0.107 | 0.101 ms | 48% | 24% | 14% | 43% |
+| CL | 2048² | one-axis | 16 | 0.396 ms | 0.389–0.421 | 0.396 ms | 48% | 27% | 14% | 11% |
+| CL | 4096² | one-axis | 16 | 2.226 ms | 2.193–2.319 | 2.230 ms | 34% | 20% | 10% | 2% |
+| CPU | 1024² | mixed | 32 | 0.558 ms | 0.545–0.573 | 0.554 ms | 31% | 27% | 26% | 1% |
+| CPU | 2048² | mixed | 32 | 2.134 ms | 2.051–2.223 | 2.135 ms | 32% | 32% | 27% | 0% |
+| CPU | 4096² | mixed | 32 | 9.404 ms | 9.155–9.831 | 9.417 ms | 29% | 31% | 24% | 0% |
 
-Strang's medians are within 4% of Lie's, except MLX at 1024² (0.129 against
-0.148 ms) and 2048² (0.751 against 0.786 ms); the ranges overlap.
+Classic RK4 in the same runs:
+
+| backend | path | B/pt | 1024² | 2048² | 4096² | memory |
+|---|---|---|---|---|---|---|
+| MLX | separate | 624 | 0.876 ms | 5.543 ms | 29.218 ms | 212%, 134%, 102% |
+| CL | one-axis | 176 | 0.597 ms | 3.276 ms | 16.657 ms | 88%, 64%, 50% |
+| CPU | mixed | 232 | 2.509 ms | 11.918 ms | 53.747 ms | 50%, 42%, 37% |
 
 ## NLSE_radial
 
