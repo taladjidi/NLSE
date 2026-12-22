@@ -5,10 +5,19 @@ test below states the bound a run must keep, as a closed form or as a literal
 with its reason, rather than reading the package's constant back.
 """
 
+import functools
+
 import numpy as np
 import pytest
 from helpers import make
-from NLSE import NLSE
+from NLSE import NLSE, CNLSE_1d, NLSE_1d
+from NLSE.backends.backend import Method, Splitting
+from NLSE.solvers.chi_medium import ChiTable
+from NLSE.solvers.step_size import (
+    SPLIT_STEP_PUMPED_PHASE_LIMIT,
+    YOSHIDA_SPAN,
+    StepSize,
+)
 
 # A uniform field on this grid: nothing diffracts, so any size will do.
 N = 16
@@ -24,9 +33,9 @@ MAX_INTENSITY_LOST_PER_STEP = 0.025
 CAPPED_FRACTION = 0.9
 # Times the limit the step a test asks for is: far past it, so it is capped.
 PAST_THE_LIMIT = 10
-# rad, the linear phase per step the shortest resolved wave may take: split step
-# goes unstable from 1.6 rad and converges below 1.3 (CHANGELOG.md, 4.1.0).
-MAX_SHORTEST_WAVE_PHASE = 1.0
+# rad, the linear phase per step the shortest resolved wave may take without
+# interaction: growth starts at pi (tests/physics/test_split_step_stability.py).
+MAX_SHORTEST_WAVE_PHASE = 2.5
 # Relative slack on a step compared with its closed form: float32 grids.
 STEP_RTOL = 1e-6
 # A run of 229 steps of 9.4e-6 m, its distance written as a decimal: in floats
@@ -96,8 +105,8 @@ def test_a_step_past_a_limit_is_lowered_to_nine_tenths_of_it():
     assert steps[0] == pytest.approx(CAPPED_FRACTION * limit, rel=STEP_RTOL)
 
 
-def test_the_shortest_wave_turns_by_at_most_a_radian_per_step():
-    """A capped split step puts at most 1 rad of linear phase on the Nyquist wave."""
+def test_the_shortest_wave_turns_by_at_most_2_5_radians_per_step():
+    """A capped split step puts at most 2.5 rad of linear phase on the Nyquist wave."""
     simu = make(NLSE, n=N, alpha=0.0, n2=0.0)
     # Both axes at their Nyquist wavenumber pi / dx: the grid's largest K^2.
     rate = 2 * (np.pi / simu.delta_X) ** 2 / (2 * simu.k)
@@ -121,3 +130,67 @@ def test_a_leftover_is_a_step_unless_it_is_round_off(distance, expected):
     """The round-off of distance / step adds no step; a millionth of a step does."""
     simu = make(NLSE, n=N, alpha=0.0, n2=0.0, L=distance)
     assert len(steps_of(simu, distance, delta_z=STEP)) == expected
+
+
+def counted_has_gain(calls: list, has_gain, simu, V_scaled, backward) -> bool:
+    """Note the call, then answer as ``has_gain`` does."""
+    calls.append(V_scaled)
+    return has_gain(simu, V_scaled, backward)
+
+
+def test_the_potential_is_searched_for_gain_once_per_potential(monkeypatch):
+    """A step loop asks again and again; only another V is searched again."""
+    calls = []
+    counted = functools.partialmethod(
+        functools.partial(counted_has_gain, calls, StepSize._has_gain)
+    )
+    simu = make(NLSE, n=N)
+    absorbing = np.full((N, N), 1e-6j, dtype=np.complex64)
+    simu.V = absorbing
+    field = np.ones((N, N), dtype=np.complex64)
+    simu.out_field(field, 0, delta_z=1e-9, verbose=False)
+    monkeypatch.setattr(StepSize, "_has_gain", counted)
+
+    for _ in range(3):
+        simu._split_step_max_dz(field)
+        simu._split_step_max_dz(field, backward=True)
+
+    # The forward answer is the run's, so only the backward one is searched.
+    assert len(calls) == 1
+    assert not simu._density_is_pumped()
+    assert simu._density_is_pumped(backward=True)
+    simu.V = -absorbing
+    simu._precompute_step_constants(simu.V, np.complex64)
+    assert simu._density_is_pumped()
+    assert not simu._density_is_pumped(backward=True)
+
+
+def test_the_second_potential_alone_pumps_a_coupled_solver():
+    """V2's gain counts while V absorbs."""
+    simu = make(CNLSE_1d, n=N)
+    absorbing = np.full(N, 1e-6j, dtype=np.complex64)
+    simu.set_medium(absorbing, -absorbing)
+    simu._precompute_step_constants(simu.V, np.complex64)
+
+    assert simu._density_is_pumped()
+
+
+def test_an_absorbing_chi_table_pumps_a_backward_run_only():
+    """Im chi > 0 takes light out forward, so it puts it back going backward."""
+    simu = make(NLSE, n=N)
+    chi = np.full(2, 1e-6j)
+    simu.chi = ChiTable(ln_intensity_min=0.0, ln_step=1.0, chi=chi, chi_zero=1e-6j)
+
+    assert not simu._density_is_pumped()
+    assert simu._density_is_pumped(backward=True)
+
+
+@pytest.mark.filterwarnings("ignore:delta_z")
+def test_a_backward_yoshida_step_counts_loss_as_gain():
+    """The longest Yoshida sub-step stays under the pumped limit going backward."""
+    simu = make(NLSE_1d, n=128, alpha=ALPHA, n2=0.0, L=1.0)
+    field = np.ones(128, dtype=np.complex64)
+    step = simu._settled_delta_z(field, 1.0, -1.0, Method.SPLIT_STEP, Splitting.YOSHIDA)
+    dispersion = float(np.max(simu._max_dispersion_rate()))
+
+    assert YOSHIDA_SPAN * abs(step) * dispersion <= SPLIT_STEP_PUMPED_PHASE_LIMIT

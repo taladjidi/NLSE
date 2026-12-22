@@ -20,8 +20,8 @@ NODES = 64
 RAYLEIGH = np.pi * WAIST**2 / WAVELENGTH  # m, z_R = k w0^2 / 2 = 1.007 m
 PEAK = 2 * POWER / (np.pi * WAIST**2)  # W/m^2, I0 = 2 P / (pi w0^2)
 INTENSITY_PER_FIELD_SQUARED = c * epsilon_0 / 2  # W/m^2 per (V/m)^2
-# Steps of the free and Beer runs: under the split-step limit, 1 rad of
-# k_max^2 / 2k per step (step_size.py _dispersion_max_dz), 3.6 mm here.
+# Steps of the free and Beer runs: under 3.6 mm, 1 rad of k_max^2 / 2k per step,
+# itself under the split-step limit (step_size.py _dispersion_max_dz).
 STEPS = 300
 BEER_STEPS = 50  # under the loss limit, 1.25 mm here (_loss_max_dz)
 

@@ -545,7 +545,8 @@ class TestDefaultStep:
         rates = simu._energy_rates(
             simu._prepare_output_array(gaussian_input(), True)[0]
         )
-        expected = RK4_PHASE_PER_STEP / sum(rates.values())
+        terms = ("kinetic", "potential", "interaction", "loss")
+        expected = RK4_PHASE_PER_STEP / sum(rates[term] for term in terms)
         assert used == pytest.approx(expected, rel=1e-6), (
             f"the derived RK4 step is {used:.3e} m, but a phase of "
             f"{RK4_PHASE_PER_STEP} rad per step wants {expected:.3e} m"
@@ -985,9 +986,11 @@ class TestStepLimitEnergies:
         A, _ = simu._prepare_output_array(E, True)
         return simu, A
 
-    def test_the_split_step_limit_is_pi_of_real_space_phase(self):
-        """At the limit one step imprints pi of interaction phase."""
+    def test_the_split_step_limit_is_pi_of_real_space_phase(self, monkeypatch):
+        """Without the stability bound, one step imprints pi of interaction phase."""
         simu, A = self.prepared(None, n2=PHASE_LIMIT_N2)
+        # The stability bound is the tighter one whenever the grid disperses.
+        monkeypatch.setattr(simu, "_dispersion_max_dz", lambda peak_rate, **_: np.inf)
         ratio = 2 * simu.power / (np.pi * waist**2) / simu.I_sat
         mean = simu.I_sat**2 * (ratio - np.log1p(ratio)) * np.pi * waist**2
         rate = simu.k * abs(PHASE_LIMIT_N2) * mean / (2 * simu.power)

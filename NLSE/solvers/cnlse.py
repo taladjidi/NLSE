@@ -25,7 +25,12 @@ from .nlse import (
     plot_panel,
     show_if_possible,
 )
-from .step_size import COMPONENT_ABSORPTIONS, COMPONENT_POTENTIALS, _loss_rate
+from .step_size import (
+    AMPLIFYING_POTENTIALS,
+    COMPONENT_ABSORPTIONS,
+    COMPONENT_POTENTIALS,
+    _loss_rate,
+)
 from .units import Unit, in_units
 
 # Fields a coupled run carries, on the axis before the grid's.
@@ -297,7 +302,8 @@ class CNLSE(NLSE):
         A = self._on_backend(A)
         rates = super()._real_space_rates(A)
         real_dtype = self._real_dtype(self._field_dtype(A))
-        rows = self._component_rows(A, real_dtype)
+        member_rows = self._component_rows(A, real_dtype)
+        rows = member_rows.sum(axis=0)
         totals = rows[:, moments.SUM]
         if not np.any(totals > 0):
             return rates
@@ -326,18 +332,39 @@ class CNLSE(NLSE):
                 )
             )
         )
+        batch = A.shape[: A.ndim - self._field_ndim]
+        rates["peak"] = self._corner_rate(member_rows[:, :, moments.PEAK], batch)
         return rates
 
+    def _corner_rate(self, peaks: np.ndarray, batch: tuple) -> float:
+        """Return the fastest interaction rate at the components' peak intensities.
+
+        The rate is a ratio of linear functions of each intensity, so over
+        ``0 <= I_i <= peak_i`` it is largest at a corner. An upper bound where
+        the two peaks are in different places.
+
+        Args:
+            peaks (np.ndarray): ``(members, COMPONENTS)`` largest ``|A|^2``.
+            batch (tuple): The field's batch axes.
+
+        Returns:
+            float: The largest rate over the batch.
+        """
+        shape = (*batch, *(1,) * len(self._last_axes))
+        I1, I2 = (peaks[:, c].reshape(shape) for c in range(COMPONENTS))
+        corners = ((I1, I2), (I1, 0), (0, I2))
+        return float(max(np.max(self._interaction_rates(*pair)) for pair in corners))
+
     def _component_rows(self, A: np.ndarray, real_dtype: Any) -> np.ndarray:
-        """Return each component's moments, summed over the batch.
+        """Return the moments of each component of each simulation.
 
         Args:
             A (np.ndarray): The field on the backend.
             real_dtype (Any): Float width of the weight grids.
 
         Returns:
-            np.ndarray: ``(COMPONENTS, MOMENTS)``, ``FIRST`` weighted by the
-                component's ``|Re V|`` and ``SECOND`` by its ``|Im V|``.
+            np.ndarray: ``(members, COMPONENTS, MOMENTS)``, ``FIRST`` weighted by
+                the component's ``|Re V|`` and ``SECOND`` by its ``|Im V|``.
         """
         grids = [
             self._grid_on_device(
@@ -355,7 +382,7 @@ class CNLSE(NLSE):
         rows = self._backend.kernels.intensity_moments(
             A, members, first=grids[0], second=grids[1]
         )
-        return rows.reshape(-1, COMPONENTS, moments.MOMENTS).sum(axis=0)
+        return rows.reshape(-1, COMPONENTS, moments.MOMENTS)
 
     def _component_potentials(
         self, ndim: int, part: Callable[[np.ndarray], np.ndarray]
@@ -409,6 +436,32 @@ class CNLSE(NLSE):
         Isat2 = self._as_host_array(self._constant("_Isat_conv2"))
         sat = 1 / (1 + I1 / Isat1 + I2 / Isat2)
         return np.maximum(g11 * I1 + g12 * I2, g22 * I2 + g21 * I1) * sat
+
+    def _rabi_rate(self) -> float:
+        """Return the largest ``|omega|`` of the batch, 0 without a coupling.
+
+        Returns:
+            float: Radians per unit of the propagation axis.
+        """
+        if self.omega is None:
+            return 0.0
+        omega = self._as_host_array(self._per_component(self.omega))
+        return float(np.max(np.abs(omega)))
+
+    def _density_is_pumped(self, *, backward: bool = False) -> bool:
+        """Also count the gain of the second component's potential.
+
+        Args:
+            backward (bool): The run takes negative steps, where loss is gain.
+
+        Returns:
+            bool: True where the density can grow after the step is settled.
+        """
+        return super()._density_is_pumped(
+            backward=backward
+        ) or self._potential_amplifies(
+            AMPLIFYING_POTENTIALS[1], self._V2_scaled, backward
+        )
 
     def _local_linear_peaks(self) -> Any:
         """Return each simulation's fastest point-by-point linear rate.

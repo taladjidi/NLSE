@@ -32,6 +32,9 @@ CAPPED_Z = 1e-5
 # Relative difference between the backward steps and the forward ones negated.
 # Measured at most 2.0e-6 (complex64) and 5.2e-16 (complex128).
 STEP_HISTORY_RTOL = 1e-5
+# The same for adapt_delta_z_to_error, whose step is sized from the difference of
+# two complex64 runs. Measured at most 1.5e-4 (CL).
+ERROR_STEP_RTOL = 1e-3
 
 
 def solver(backend, n2=0.0):
@@ -151,7 +154,7 @@ def step_history(backend, delta_z, callback, args):
     return seen
 
 
-def assert_mirrors_the_forward_run(backend, callback, args):
+def assert_mirrors_the_forward_run(backend, callback, args, rtol=STEP_HISTORY_RTOL):
     """Check that a backward run takes the forward run's steps, negated."""
     forward = step_history(backend, STEP, callback, args)
     backward = step_history(backend, -STEP, callback, args)
@@ -165,7 +168,7 @@ def assert_mirrors_the_forward_run(backend, callback, args):
     np.testing.assert_allclose(
         [step for _, step in backward],
         [-step for _, step in forward],
-        rtol=STEP_HISTORY_RTOL,
+        rtol=rtol,
         err_msg=f"{name}: the backward steps are not the forward ones negated",
     )
 
@@ -177,4 +180,6 @@ def test_adapt_delta_z_keeps_a_backward_run_backward(backend):
 
 def test_adapt_delta_z_to_error_keeps_a_backward_run_backward(backend):
     """The error controller sizes a backward step like a forward one."""
-    assert_mirrors_the_forward_run(backend, adapt_delta_z_to_error, ERROR_CONTROL_ARGS)
+    assert_mirrors_the_forward_run(
+        backend, adapt_delta_z_to_error, ERROR_CONTROL_ARGS, ERROR_STEP_RTOL
+    )

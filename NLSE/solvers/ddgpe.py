@@ -967,6 +967,17 @@ class DDGPE(CNLSE):
             add=lambda A, row: self._add_drive(A, zip(profiles, row)),
         )
 
+    def _density_is_pumped(self, *, backward: bool = False) -> bool:
+        """Return True: out_field always drives the cavity with an excitation.
+
+        Args:
+            backward (bool): The direction of the run, which changes nothing.
+
+        Returns:
+            bool: True.
+        """
+        return True
+
     def _default_delta_z(
         self,
         A: np.ndarray,
