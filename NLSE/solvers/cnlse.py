@@ -7,7 +7,7 @@ import numpy as np
 from scipy.constants import c, epsilon_0
 
 from ..backends.backend import Coupling, LinearStep, Splitting
-from ..kernels import moments
+from ..kernels import moments, pair_peak
 from ..kernels.batching import scalar_value
 from ..kernels.templating import RabiPlacement, Rk4StageMode
 from ..utils import __BACKEND__
@@ -30,6 +30,7 @@ from .step_size import (
     AMPLIFYING_POTENTIALS,
     COMPONENT_ABSORPTIONS,
     COMPONENT_POTENTIALS,
+    PAIR_MEDIUM,
     _loss_rate,
 )
 from .units import Unit, in_units
@@ -494,32 +495,45 @@ class CNLSE(NLSE):
     def _interaction_peaks(self, A: np.ndarray) -> Any:
         """Return each simulation's fastest interaction rate of either component.
 
-        Point by point on the host: the two intensities peak in different
-        places and the coupled rate need not grow with either, so it does not
-        peak where they do.
+        ``_interaction_rates`` point by point, where the field is: the two
+        intensities peak in different places and the coupled rate need not
+        grow with either, so it does not peak where they do.
         """
-        A_sq = self._host_intensity(A)
-        return self._member_max(
-            self._interaction_rates(A_sq[self._component(0)], A_sq[self._component(1)])
-        )
+        A = self._broadcast_to_run_batch(self._on_backend(A))
+        if self._in_run():
+            key = (A.shape, np.dtype(self._field_dtype(A)).str, PAIR_MEDIUM)
+            terms = self._dispersion_cached(key, self._pair_terms, A)
+        else:
+            terms = self._pair_terms(A)
+        peaks = self._backend.kernels.pair_peak(A, terms)
+        return peaks.reshape(terms.batch)
 
-    def _host_intensity(self, A: np.ndarray) -> np.ndarray:
-        """Return ``|A|^2`` on the host, in float64.
-
-        In float64 so that a batch and its members alone reduce alike: a
-        complex64 intensity times a scalar stays float32, times an array of
-        one value per member it becomes float64.
+    def _pair_terms(self, A: np.ndarray) -> pair_peak.PairTerms:
+        """Return the coupled medium as ``pair_peak`` reads it.
 
         Args:
-            A (np.ndarray): Field, possibly on a device.
+            A (np.ndarray): The field on the backend.
 
         Returns:
-            np.ndarray: The intensity.
+            pair_peak.PairTerms: On a device at the field's width, else in float64.
         """
-        A_host = self._as_host_array(A)
-        return np.square(A_host.real, dtype=np.float64) + np.square(
-            A_host.imag, dtype=np.float64
+        rank = len(self._last_axes)
+        # All but the two losses, in the order pair_peak takes them.
+        constants = [
+            self._as_host_array(self._constant(name))
+            for name in self._MEDIUM_CONSTANTS[-pair_peak.TERMS :]
+        ]
+        couplings = [np.abs(g) for g in constants[: pair_peak.COUPLINGS]]
+        terms = pair_peak.host_terms(
+            couplings + constants[pair_peak.COUPLINGS :],
+            A.shape[: A.ndim - self._field_ndim],
+            A.shape[A.ndim - rank :],
         )
+        if not self._backend.is_device_backend:
+            return terms
+        real_dtype = self._real_dtype(self._field_dtype(A))
+        sent = self._backend.from_numpy(terms.values.astype(real_dtype))
+        return terms._replace(values=sent)
 
     def _nonlocal_response(self) -> np.ndarray:
         """Return the response for both components, laid out as the propagator."""

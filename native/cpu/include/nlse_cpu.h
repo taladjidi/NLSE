@@ -8,7 +8,7 @@
 /* Raised with any change to the exports, a function added included;
    NLSE/_native.py's ABI_VERSIONS["cpu"] holds the same number and refuses
    any other. */
-#define NLSE_CPU_ABI_VERSION 25
+#define NLSE_CPU_ABI_VERSION 26
 
 #if defined(__GNUC__)
 #define NLSE_CPU_API __attribute__((visibility("default")))
@@ -184,6 +184,24 @@ NLSE_CPU_API int nlse_cpu_intensity_moments_c128(const double *field,
                                                  const double *second,
                                                  const double *isat, size_t members,
                                                  size_t size, double *moments);
+
+/* The doubles of pair_peak's terms at a point: g11, g12, g21 and g22, then
+   1 / sqrt(Isat) of each component (NLSE/kernels/pair_peak.py holds the same;
+   tests/test_native.py checks it). */
+#define NLSE_CPU_PAIR_TERMS 6
+
+/* Each member's largest max(g11 I1 + g12 I2, g21 I1 + g22 I2) /
+   (1 + I1 / Isat1 + I2 / Isat2) over its `size` points, I = |a|^2 of a component,
+   into peaks[m], in double. Member m's components are the `size` elements from
+   2 m size and those after them; its terms are set m of `sets` (1, shared, or
+   members), each of `points` (1, or size: one per point) times
+   NLSE_CPU_PAIR_TERMS doubles. A NaN rate is its member's peak. */
+NLSE_CPU_API int nlse_cpu_pair_peak_c64(const float *field, const double *terms,
+                                        size_t sets, size_t points, size_t members,
+                                        size_t size, double *peaks);
+NLSE_CPU_API int nlse_cpu_pair_peak_c128(const double *field, const double *terms,
+                                         size_t sets, size_t points, size_t members,
+                                         size_t size, double *peaks);
 
 /* With c = cos(omega dz) and s = sin(omega dz) in double: a1 = c a1 - i s a2
    and a2 = c a2 - i s a1, both with the old values, in double at either

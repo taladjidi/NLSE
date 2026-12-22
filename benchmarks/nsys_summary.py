@@ -72,6 +72,7 @@ KERNEL_PHASES = [
     ("copy", "array copies"),
     ("memcpy", "array copies"),
     ("intensity_moments", "moments"),
+    ("pair_peak", "moments"),
     ("cub::", "cupy reduction"),
     ("cupy_", "cupy elementwise"),
     ("elementwise", "cupy elementwise"),

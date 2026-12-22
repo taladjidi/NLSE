@@ -20,6 +20,7 @@ SOURCE_DIALECTS = [
     (source, dialect)
     for source in (
         templating.moments_source,
+        templating.pair_peak_source,
         templating.chi_source,
         templating.radial_source,
     )
@@ -553,6 +554,7 @@ def test_only_the_batched_callback_wraps_the_propagator():
         templating.CALLBACK_SOURCE,
         templating.NONLINEAR_SOURCE,
         templating.MOMENTS_SOURCE,
+        templating.PAIR_PEAK_SOURCE,
         templating.CHI_SOURCE,
         templating.FUSED_AXIS_SOURCE,
         templating.LOSS_SOURCE,
@@ -745,7 +747,12 @@ def test_radial_source_refuses_metal():
 
 @pytest.mark.parametrize(
     "source",
-    [templating.moments_source, templating.chi_source, templating.radial_source],
+    [
+        templating.moments_source,
+        templating.pair_peak_source,
+        templating.chi_source,
+        templating.radial_source,
+    ],
 )
 def test_opencl_casts_no_local_id_past_a_barrier(source):
     """PoCL 6.0 can lose a cast of the local id across a barrier."""
