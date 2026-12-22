@@ -46,7 +46,8 @@ typedef struct {
 
 // Makes a plan for ny x nx fields of `complex_bytes` (8 or 16) an element, its
 // passes in `parts` tasks on the core's pool, on the instruction set in force.
-// NULL where the grid is not one it takes, parts is 0 or memory runs out.
+// NULL where the grid is not one it takes, parts is not in [1, 2^20] or memory
+// runs out.
 NLSE_CPU_API nlse_cpu_spectral_plan *nlse_cpu_spectral_create(size_t ny, size_t nx,
                                                               size_t complex_bytes,
                                                               size_t parts);
@@ -55,7 +56,8 @@ NLSE_CPU_API nlse_cpu_spectral_plan *nlse_cpu_spectral_create(size_t ny, size_t 
 NLSE_CPU_API void nlse_cpu_spectral_destroy(nlse_cpu_spectral_plan *plan);
 
 // Runs `run` on the C-contiguous field, in place. BAD_ARGUMENT for a null
-// plan, field or factor, a count out of range, or a missing length.
+// plan, field or factor, a count out of range, or a missing length; HALF_RUN
+// where a pass failed after the first: the field holds neither state.
 NLSE_CPU_API int nlse_cpu_spectral_execute(nlse_cpu_spectral_plan *plan, void *field,
                                            const nlse_cpu_spectral_run *run);
 

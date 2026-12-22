@@ -118,7 +118,8 @@ which the propagator is put in too, so nothing is reordered
 ([optimization log](optimization-log.md#the-cpu-split-step-held-in-the-mixed-domain-2026-12-21)).
 Only its thread count is measured, against the unblocked step it must beat by
 10%. It takes uncoupled fields, one or a batch, in a Kerr medium of one value a
-field; the linear step of the other runs goes through its passes too.
+field; the linear step of the other runs goes through its passes too. While it
+lasts, a run holds one more field in memory, four with RK4.
 
 On the other grids, a 2D split step can run in blocks sized to the processor's
 caches.

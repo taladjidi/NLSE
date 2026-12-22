@@ -4287,7 +4287,8 @@ passes a step, 32 B a point:
 - the rows: back along x, the nonlinear step, forward along x.
 
 Only the run's first and last passes touch the field itself, so a run of one
-step (a callback reading the field every step) still takes three.
+step (a callback reading the field every step) still takes three. The buffer
+lives as long as the run: the solver frees it with the others of `out_field`.
 
 What makes that cheaper than FFTW's blocked passes:
 
@@ -4312,13 +4313,20 @@ What makes that cheaper than FFTW's blocked passes:
   core.
 
 complex64 keeps adding its change (`A + IFFT((P - 1) FFT(A))`): a run adds each
-increment to the transformed field, the nonlinear one included. Against
+increment to the transformed field, the nonlinear one included. Coming back to
+space it adds the field the change of its transform since it left
+(`A + IFFT(U - FFT(A))`), a row transform more in the last pass: there and back
+alone, a complex64 field loses 3e-8 of its norm, always the same way, which a
+callback every second step added up to -7.3e-5 over 4000 steps (128²). @@DRIFT@@ Against
 complex128, its error is up to 1.5 times the blocked step's on a lossless Lie
 run of tens of steps, 2.2 times at 100 steps, and stays under the tests' bound of
 50 eps of the width times max |A|; complex128 agrees to 1e-14.
 
-The tuner measures the thread count and the unblocked step, as before
-(`cpu_blocking.json`, version 11: one more measure a grid). FFTW and the three
+The tuner measures the thread count and the unblocked step
+(`cpu_blocking.json`, version 11: one more measure a grid), not the three FFTW
+passes: they never win where both can run. On the Ryzen, at the threads each
+tuner picked, they take 3.90, 15.7 and 68.1 ms at 1024², 2048² and 4096²,
+the new passes 1.82, 8.26 and 37.3. @@KINDS@@ FFTW and the three
 blocked passes keep the other lengths. The linear step of coupled, non-local and
 chi(I) runs goes through the same passes, one step at a time.
 

@@ -118,9 +118,11 @@ class SpectralStep:
     """Split or RK4 steps on one grid, held transformed along x from one to the next.
 
     ``run`` and ``rk4`` take several; called, or by ``linear``, it takes one as a
-    ``BlockedStep`` does. One run at a time per ``SpectralStep``: it holds the
-    transformed field, a field-sized buffer, and the scratch of every thread;
-    from its first ``rk4`` on, three more buffers of the field's size.
+    ``BlockedStep`` does. One run at a time per ``SpectralStep``: from its first
+    to ``release`` it holds the transformed field, a field-sized buffer, and the
+    scratch of every thread; from its first ``rk4`` on, three more buffers of the
+    field's size. A run they cannot be allocated for raises MemoryError, the field
+    untouched.
 
     Args:
         shape (tuple of int): ``(NY, NX)`` of the field, which ``holds`` takes.
@@ -129,7 +131,6 @@ class SpectralStep:
 
     Raises:
         ValueError: If the library takes no plan of the grid.
-        MemoryError: If its buffers cannot be allocated.
     """
 
     # The plan's buffers are its own: none for the unblocked step to share.
@@ -142,17 +143,25 @@ class SpectralStep:
         self.threads = threads
         if not holds(self.shape) or threads < 1:
             raise ValueError(f"no spectral step on {shape} with {threads} threads")
-        self._handle = _LIB.nlse_cpu_spectral_create(
-            *self.shape, self.dtype.itemsize, threads
-        )
-        if self._handle is None:
-            raise MemoryError(f"spectral step: no memory for a grid of {shape}")
         self._lock = threading.Lock()
 
     def __del__(self) -> None:
         """Free the plan, if one was made."""
-        if self._handle is not None:
-            _LIB.nlse_cpu_spectral_destroy(self._handle)
+        self._destroy()
+
+    def release(self) -> None:
+        """Free the buffers until the next run, unless a run is on them now."""
+        if self._lock.acquire(blocking=False):
+            try:
+                self._destroy()
+            finally:
+                self._lock.release()
+
+    def _destroy(self) -> None:
+        """Free the library's plan, if there is one."""
+        handle, self._handle = self._handle, None
+        if handle is not None:
+            _LIB.nlse_cpu_spectral_destroy(handle)
 
     def __call__(
         self,
@@ -195,7 +204,8 @@ class SpectralStep:
             ValueError: If the field or a factor is not of this step's shape, width or
                 layout, factors not three at complex64 and two at complex128, or the
                 field is read-only.
-            RuntimeError: If the library refuses the run.
+            MemoryError: If its buffers cannot be allocated: the field is untouched.
+            RuntimeError: If the library refuses the run, or fails in it.
         """
         run = _Run(n_steps=n_steps, substeps=len(program.factors))
         run.opening, run.closing = program.opening, program.closing
@@ -239,6 +249,12 @@ class SpectralStep:
             V, run.complex_potential = _potential(V, field, "spectral step")
             run.potential = V.ctypes.data
         with self._lock:
+            if self._handle is None:
+                self._handle = _LIB.nlse_cpu_spectral_create(
+                    *self.shape, self.dtype.itemsize, self.threads
+                )
+            if self._handle is None:
+                raise MemoryError(f"spectral step: no memory for a {self.shape} grid")
             status = entry(self._handle, field.ctypes.data, ctypes.byref(run))
         _check(status, "spectral step")
         return field

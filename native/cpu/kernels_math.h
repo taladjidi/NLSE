@@ -12,7 +12,7 @@
 
 namespace nlse::kernels::NLSE_ISA {
 
-// float32 and float64 vectors, one or a Group of them (kernels_group.h).
+// float32 and float64 vectors, one or a Twin of them (kernels_group.h).
 template <class F>
 concept Single = std::same_as<typename F::Scalar, float>;
 template <class F>

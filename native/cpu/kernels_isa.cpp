@@ -25,21 +25,11 @@ constexpr std::size_t RESERVOIR_BLOCK = 64;
 // (M3 Max, 8 to 12) and avx2 (Ryzen 4100, 2 or 8) at 2048^2.
 constexpr std::size_t CHI_VECTORS = 8;
 
-template <class T>
-struct Vec;
-template <>
-struct Vec<float> {
-    using type = F32;
-};
-template <>
-struct Vec<double> {
-    using type = F64;
-};
 // What the nonlinear step and slope take together: two vectors cost 1.34 to
 // 3.5 ns a point where one costs 1.65 to 4.1 (complex64, Ryzen 4100); four lose
 // up to 2x on an M3 Max.
 template <class T>
-using Vecs = Twin<typename Vec<T>::type>;
+using Vecs = Twin<Vector<T>>;
 
 // LOSS_SOLVED_LIMIT at T, rounded down: a lane's |u| is at most this exactly
 // where solved() takes that u.
@@ -76,8 +66,8 @@ struct Coefficients {
 
 
 template <class T>
-Coefficients<typename Vec<T>::type> broadcast(const Scalars<T> &s) {
-    using F = typename Vec<T>::type;
+Coefficients<Vector<T>> broadcast(const Scalars<T> &s) {
+    using F = Vector<T>;
     F u(T(2) * s.alpha * s.dz);
     return {s.dz, s.alpha, -s.alpha,       s.g,               s.dz * s.g,        T(1) / s.isat,
             u,    s.g12,   T(1) / s.isat2, solved_limit<T>(), solve_loss(F(T(1)), u)};
@@ -95,7 +85,7 @@ struct Graded {
 constexpr std::size_t MEDIUM_TERMS = 5;
 
 template <class F>
-Coefficients<F> coefficients_at(const Coefficients<typename Vec<typename F::Scalar>::type> &c,
+Coefficients<F> coefficients_at(const Coefficients<Vector<typename F::Scalar>> &c,
                                 std::size_t) {
     auto all = [](auto x) { return spread<F>(x); };
     return {all(c.dz),  all(c.alpha),     all(c.neg_alpha), all(c.g),
@@ -412,7 +402,7 @@ void step_at(const Elements &elements, const Reads<T> &r, std::size_t i, const C
 template <class Step, Source S, Potential P, class Elements, class T, class C>
 void run_with(const Elements &elements, const Reads<T> &r, const C &c, std::size_t start,
               std::size_t stop) {
-    using F = typename Vec<T>::type;
+    using F = Vector<T>;
     constexpr std::size_t W = F::lanes;
     using G = Vecs<T>;
     std::size_t i = start;
@@ -479,7 +469,7 @@ void slope_at(T *k, const T *field, const Reads<T> &r, std::size_t i, const C &c
 template <Source S, Potential P, class T, class C>
 void run_slope(T *k, const T *field, const Reads<T> &r, const C &c, std::size_t start,
                std::size_t stop) {
-    using F = typename Vec<T>::type;
+    using F = Vector<T>;
     constexpr std::size_t W = F::lanes;
     using G = Vecs<T>;
     std::size_t i = start;
@@ -513,7 +503,7 @@ void multiply(F &re, F &im, F pr, F pi) {
 template <bool Offset, class T>
 void propagate_lanes(T *field, const T *propagator, T offset_re, T offset_im,
                      std::size_t start, std::size_t stop) {
-    using F = typename Vec<T>::type;
+    using F = Vector<T>;
     constexpr std::size_t W = F::lanes;
     const F shift_re(offset_re), shift_im(offset_im);
     std::size_t i = start;
@@ -560,7 +550,7 @@ void propagate_offset(T *field, const T *propagator, T offset_re, T offset_im,
 // |A|^2 of elements [start, stop) of the field, into sq.
 template <class T>
 void square_mod(const T *field, T *sq, std::size_t start, std::size_t stop) {
-    using F = typename Vec<T>::type;
+    using F = Vector<T>;
     constexpr std::size_t W = F::lanes;
     std::size_t i = start;
     for (; i + W <= stop; i += W) {
@@ -670,7 +660,7 @@ void reservoir(T *__restrict a1, T *__restrict a2, T *__restrict n, double ampli
 // real c. out may be a (an accumulation) or k.
 template <class T>
 void axpy(T *out, const T *a, T c, const T *k, std::size_t start, std::size_t stop) {
-    using F = typename Vec<T>::type;
+    using F = Vector<T>;
     constexpr std::size_t W = F::lanes;
     F cv(c);
     std::size_t j = 2 * start, end = 2 * stop;
@@ -858,7 +848,7 @@ struct ChiConstants {
 };
 
 template <class T>
-ChiConstants<typename Vec<T>::type> chi_constants(const Chi<T> &chi) {
+ChiConstants<Vector<T>> chi_constants(const Chi<T> &chi) {
     std::size_t last = chi.points - 1;
     T inverse = T(1) / chi.step;
     T du = chi.dz * inverse;
@@ -909,9 +899,9 @@ void chi_rate(const ChiConstants<F> &c, F u, F vr, F vi, F &ds, F &dphi) {
 // pixel reads chi(0) (its log the smallest normal's) and stays zero.
 template <std::size_t U, Potential P, class T>
 void chi_steps_at(T *field, const Reads<T> &r, std::size_t i,
-                  const ChiConstants<typename Vec<T>::type> &c,
-                  typename Vec<T>::type &peak) {
-    using F = typename Vec<T>::type;
+                  const ChiConstants<Vector<T>> &c,
+                  Vector<T> &peak) {
+    using F = Vector<T>;
     constexpr std::size_t W = F::lanes;
     // RK4's stages: how far along the last slope each one reads, and its weight.
     const F reach[RK4_STAGES] = {F(T(0)), c.half_du, c.half_du, c.du};
@@ -946,7 +936,7 @@ void chi_steps_at(T *field, const Reads<T> &r, std::size_t i,
 template <Potential P, class T>
 float chi_run(T *field, const Reads<T> &r, const Chi<T> &chi, std::size_t start,
               std::size_t stop) {
-    using F = typename Vec<T>::type;
+    using F = Vector<T>;
     constexpr std::size_t W = F::lanes;
     ChiConstants<F> c = chi_constants(chi);
     F peak(T(0));
@@ -1043,7 +1033,7 @@ template <class T, std::size_t ROWS>
 void radial_block(const T *__restrict entries, std::size_t stride, const T *__restrict in,
                   T *__restrict out, const T *__restrict mine, T *__restrict dots,
                   std::size_t count) {
-    using F = typename Vec<T>::type;
+    using F = Vector<T>;
     constexpr std::size_t NODE = RADIAL_NODE_BYTES / sizeof(T);  // reals a node
     constexpr std::size_t PARTS = NODE / F::lanes;
     F own[ROWS][PARTS], dot[ROWS][PARTS];
