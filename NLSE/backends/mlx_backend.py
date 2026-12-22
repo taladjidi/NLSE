@@ -237,7 +237,7 @@ class MLXBackend(Backend):
         pair's coupled terms also per grid point), a propagator in factors
         (2D) or of the grid's shape, split steps or RK4's (on the dispersion
         operator, or its term per axis where the tuner found that faster,
-        ``metal_tuning.rk4_operator``, the field as wide as the batch, local or
+        ``metal_tuning.rk4_setting``, the field as wide as the batch, local or
         not), a coupled
         pair's too (on the two components' propagators, each potential shared
         or one per pair): anything else returns None and steps on MLX.
@@ -283,11 +283,11 @@ class MLXBackend(Backend):
                 is not metal_tuning.Product.NATIVE
             ):
                 return None
-            step = metal_tuning.tuned_step(context, rows, hankel=hankel)
-            if (
-                native[0].propagator == metal_step.PROPAGATOR_AXES
-                and metal_tuning.rk4_operator(step) is not metal_tuning.Operator.AXES
-            ):
+            per_axis = native[0].propagator == metal_step.PROPAGATOR_AXES
+            step = metal_tuning.tuned_step(
+                context, rows, hankel=hankel, per_axis=per_axis
+            )
+            if per_axis and step.fused_columns == 0:  # the full operator is faster
                 native = _native_params(segment, per_axis=False)
                 if native is None:
                     return None

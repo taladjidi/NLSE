@@ -330,7 +330,7 @@ def runs(monkeypatch):
         metal_tuning, "setting", lambda grid, batch: metal_tuning.UNTUNED
     )
     monkeypatch.setattr(metal_tuning, "hankel_product", native_product)
-    monkeypatch.setattr(metal_tuning, "rk4_operator", per_axis)
+    monkeypatch.setattr(metal_tuning, "rk4_setting", split_setting)
     monkeypatch.setattr(progress.Pacer, "next", whole_segment)
     metal_tuning.forget_contexts()
     calls = []
@@ -346,10 +346,9 @@ def native_product(nodes, rows, *, non_local):
     return metal_tuning.Product.NATIVE
 
 
-def per_axis(step):
-    """``metal_tuning.rk4_operator`` pinned to a term per axis where step runs it."""
-    fused = step.fused_columns > 0
-    return metal_tuning.Operator.AXES if fused else metal_tuning.Operator.GRID
+def split_setting(grid, batch):
+    """``metal_tuning.rk4_setting`` pinned to the split step's, as then pinned."""
+    return metal_tuning.setting(grid, batch)
 
 
 def takes_axes(method, nl_length, columns):
@@ -357,10 +356,10 @@ def takes_axes(method, nl_length, columns):
     return method is Method.RK4 and nl_length == 0 and columns > 0
 
 
-def full_operator(asked, step):
-    """``metal_tuning.rk4_operator`` pinned to the full one, step appended to asked."""
-    asked.append(step)
-    return metal_tuning.Operator.GRID
+def full_operator(asked, grid, batch):
+    """``metal_tuning.rk4_setting`` pinned to the full operator, grid appended."""
+    asked.append(grid)
+    return metal_tuning.Setting(TUNED[0])
 
 
 def one_step(self, left):
@@ -580,7 +579,7 @@ def test_rk4_keeps_the_tuned_operator_at_a_new_step(runs, monkeypatch, operator)
     asked = []
     if operator == "GRID":
         pinned = functools.partial(full_operator, asked)
-        monkeypatch.setattr(metal_tuning, "rk4_operator", pinned)
+        monkeypatch.setattr(metal_tuning, "rk4_setting", pinned)
     simu = make(NLSE, "MLX", n=N, **LOSSLESS)
     simu.out_field(
         beam(simu),
@@ -613,7 +612,7 @@ def test_a_local_rk4_run_alone_asks_for_the_operator(
     monkeypatch.setattr(metal_tuning, "setting", lambda grid, batch: tuned)
     asked = []
     pinned = functools.partial(full_operator, asked)
-    monkeypatch.setattr(metal_tuning, "rk4_operator", pinned)
+    monkeypatch.setattr(metal_tuning, "rk4_setting", pinned)
     propagate(
         "MLX", Splitting.LIE, well, np.complex64, method=method, nl_length=nl_length
     )

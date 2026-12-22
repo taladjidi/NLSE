@@ -19,10 +19,10 @@ a group of the first takes: 4 at 1024x1024 and 2048x2048, 2 at 4096x4096 on an
 M3 Max, where a Kerr step takes 0.78, 0.48 and 0.50 of VkFFT's time
 (docs/optimization-log.md, "A split step in two fused passes on Metal").
 
-Then, at the first local RK4 run of a plane that takes them, whether RK4 steps in
-passes of one axis on those columns, or on the full operator by VkFFT
-(``rk4_operator``): on an M3 Max the passes lose on a lone 1024x1024 plane and win
-at 2048x2048 and on a batch.
+Then, at the first local RK4 run of a plane that takes them, RK4 times its own
+columns, in passes of one axis, against the full operator by VkFFT
+(``rk4_setting``): on an M3 Max the full operator stays on a lone 1024x1024
+plane, 2 to 4 columns win at 2048x2048 and 1 at 4096x4096.
 
 A radial line's run (``Segment.hankel``) has no VkFFT setting: what is measured
 there, per rows, nodes and non-locality and kept alike, is whether libnlse_metal's
@@ -78,7 +78,7 @@ FUSED_COLUMNS = (1, 2, 4, 8, 16)
 # coalescedMemory that leaves VkFFT's own choice; used, uncached, where all fail.
 VKFFT_DEFAULT = 0
 # Bumped whenever a cached entry stops meaning what it meant; "7" added RK4's
-# operator.
+# settings.
 CACHE_VERSION = "7"
 CACHE_NAME = "Metal tuning"
 LOCK_NAME = "metal_tuning.lock"
@@ -87,6 +87,10 @@ LABEL = "Metal"
 # every other one in reverse order so a drifting load favours none.
 WARMUP_STEPS = 2
 TUNE_STEPS = 20
+# Steps an RK4 candidate is timed over: an RK4 step holds four transform pairs
+# where Lie's holds one, so half of TUNE_STEPS keeps the race under 10 s at
+# 4096x4096 (M3 Max).
+RK4_TUNE_STEPS = 10
 # Planes a batch is measured on: VkFFT steps several by separate transforms and
 # a lone one by a convolution, so the fused passes gain more on a batch.
 BATCHED_PLANES = 2
@@ -123,35 +127,28 @@ class Product(Enum):
     NATIVE = "native"  # libnlse_metal's hankel_gemm, inside the native run
 
 
-class Operator(Enum):
-    """How a local RK4 run of a plane takes its linear term."""
-
-    GRID = "grid"  # the full operator, by VkFFT: where nothing is measured
-    AXES = "axes"  # a term per axis, in passes of one axis on the fused columns
-
-
-# What a tuner chooses: a grid's setting, a radial line's product, or RK4's operator.
-Choice = TypeVar("Choice", Setting, Product, Operator)
-# A choice of two, cached by its value.
-Contender = TypeVar("Contender", Product, Operator)
+# What a tuner chooses: a grid's setting, or a radial line's product.
+Choice = TypeVar("Choice", Setting, Product)
 
 # Where nothing is measured: VkFFT's own.
 UNTUNED = Setting(VKFFT_DEFAULT)
 
 # Choices made in this process, by cache directory and key: measured, even
 # uncached or forced, or read from the cache, once a process.
-_SETTLED: dict[tuple[str | None, str], Setting | Product | Operator] = {}
+_SETTLED: dict[tuple[str | None, str], Setting | Product] = {}
 
 
-# The contexts kept, by thread, batch size, kind (a radial line's or not) and grid,
-# the least recently used first, and their lock. One a thread: a context's last run
-# is an MLX array, which MLX evaluates only in the thread that made it, and the next
-# fill waits for it.
+# The contexts kept, by thread, batch size, kind (a radial line's, a local RK4
+# run's) and grid, the least recently used first, and their lock. One a thread: a
+# context's last run is an MLX array, which MLX evaluates only in the thread that
+# made it, and the next fill waits for it.
 _contexts: OrderedDict = OrderedDict()
 _contexts_lock = threading.Lock()
 
 
-def tuned_step(grid: tuple, batch: int = 1, *, hankel: bool = False) -> MetalStep:
+def tuned_step(
+    grid: tuple, batch: int = 1, *, hankel: bool = False, per_axis: bool = False
+) -> MetalStep:
     """Return the grid's context, made with its measured setting, kept while it fits.
 
     Args:
@@ -159,18 +156,21 @@ def tuned_step(grid: tuple, batch: int = 1, *, hankel: bool = False) -> MetalSte
         batch (int, optional): Fields a run propagates together.
         hankel (bool, optional): A radial line's context, which has no VkFFT
             setting to measure.
+        per_axis (bool, optional): A local RK4 run's context, made with
+            ``rk4_setting``.
 
     Returns:
         MetalStep: Shared by every run on this grid and batch size in this
         thread while it is kept.
     """
-    key = (threading.get_ident(), batch, hankel, *grid)
+    key = (threading.get_ident(), batch, hankel, per_axis, *grid)
     with _contexts_lock:
         step = _contexts.pop(key, None)
         if step is None and hankel:
             step = MetalStep(grid, batch=batch, hankel=True)
         elif step is None:
-            step = MetalStep(grid, *setting(grid, batch), batch=batch)
+            choose = rk4_setting if per_axis else setting
+            step = MetalStep(grid, *choose(grid, batch), batch=batch)
         _contexts[key] = step
         _drop_over_budget()
     return step
@@ -228,6 +228,32 @@ def setting(grid: tuple, batch: int = 1) -> Setting:
     return UNTUNED if chosen is None else chosen
 
 
+def rk4_setting(grid: tuple, batch: int = 1) -> Setting:
+    """Return what a local RK4 run of a plane is made with, cached or measured.
+
+    Its fused columns take the operator's term per axis in passes of one axis, a
+    column count of its own: at 4096x4096 on an M3 Max RK4 steps 25% slower on
+    the split step's. With none, RK4 runs on the full operator by VkFFT.
+
+    Args:
+        grid (tuple): As ``setting`` takes it.
+        batch (int, optional): Fields a run propagates together.
+
+    Returns:
+        Setting: The split step's coalescedMemory and no fused columns where the grid
+            takes none, while another process measures, or where every
+            candidate failed, which is not cached.
+    """
+    whole = setting(grid, batch)._replace(fused_columns=0)
+    if whole == UNTUNED or not _fused_columns(grid):
+        return whole
+    planes = min(batch, BATCHED_PLANES)
+    measure = functools.partial(_measured_rk4, grid, planes, whole)
+    key = f"{_cache_key(grid, planes)} RK4"
+    chosen = _chosen(key, measure, functools.partial(_usable, grid))
+    return whole if chosen is None else chosen
+
+
 def hankel_product(nodes: int, rows: int, *, non_local: bool) -> Product:
     """Return which product steps a radial line's run, cached or measured.
 
@@ -243,32 +269,8 @@ def hankel_product(nodes: int, rows: int, *, non_local: bool) -> Product:
     """
     measure = functools.partial(_measured_product, nodes, rows, non_local)
     key = _product_key(nodes, rows, non_local)
-    chosen = _chosen(key, measure, functools.partial(_usable_contender, Product))
+    chosen = _chosen(key, measure, _usable_product)
     return Product.MLX if chosen is None else chosen
-
-
-def rk4_operator(step: MetalStep) -> Operator:
-    """Return how local RK4 runs on a plane's context step, cached or measured.
-
-    Args:
-        step (MetalStep): The context the run takes, from ``tuned_step``: its
-            columns are the split step's.
-
-    Returns:
-        Operator: ``Operator.GRID`` on a context without fused columns, while
-            another process measures, or where both failed, which is not cached.
-    """
-    if step.fused_columns == 0:
-        return Operator.GRID
-    planes = min(step.batch, BATCHED_PLANES)
-    chosen_with = Setting(step.coalesced_bytes, step.fused_columns)
-    measure = functools.partial(_measured_operator, step.shape, planes, chosen_with)
-    key = (
-        f"{_cache_key(step.shape, planes)} {step.coalesced_bytes} B"
-        f" {step.fused_columns} columns RK4"
-    )
-    chosen = _chosen(key, measure, functools.partial(_usable_contender, Operator))
-    return Operator.GRID if chosen is None else chosen
 
 
 def _product_key(nodes: int, rows: int, non_local: bool) -> str:
@@ -310,7 +312,7 @@ def _chosen(
     path = tuning_cache.cache_path(get_metal_tuning_cache_path, LABEL)
     settled = (os.environ.get(CACHE_DIR_ENV), key)
     if settled in _SETTLED:
-        # a key's choice is this measure's: the three kinds' keys differ
+        # a key's choice is this measure's: a setting's keys and a product's differ
         return _SETTLED[settled]  # ty: ignore[invalid-explicit-return]
     cached = (
         None
@@ -333,28 +335,21 @@ def _cache_key(grid: tuple, planes: int) -> str:
     )
 
 
-def _usable_contender(kind: type[Contender], entry: object) -> Contender | None:
-    """Return a cached entry's choice if ``_entry`` could have made it, fresh.
+def _usable_product(entry: object) -> Product | None:
+    """Return a cached entry's product if ``_entry`` could have made it, fresh.
 
     Args:
-        kind (type): ``Product`` or ``Operator``.
         entry (object): What the cache holds under a key.
 
     Returns:
-        Product, Operator or None: None where the entry is missing, malformed
-            or stale.
+        Product or None: None where the entry is missing, malformed or stale.
     """
     if not isinstance(entry, dict):
         return None
-    value = entry.get(_field(kind))
-    if not isinstance(value, str) or value not in {c.value for c in kind}:
+    product = entry.get("product")
+    if not isinstance(product, str) or product not in {p.value for p in Product}:
         return None
-    return kind(value) if tuning_cache.fresh(entry) else None
-
-
-def _field(kind: type[Product] | type[Operator]) -> str:
-    """Return the entry field a choice of two is cached in: ``product``, ``operator``."""
-    return kind.__name__.lower()
+    return Product(product) if tuning_cache.fresh(entry) else None
 
 
 def _usable(grid: tuple, entry: object) -> Setting | None:
@@ -377,21 +372,17 @@ def _usable(grid: tuple, entry: object) -> Setting | None:
     return Setting(coalesced, columns) if tuning_cache.fresh(entry) else None
 
 
-def _entry(value: Setting | Product | Operator) -> dict:
+def _entry(value: Setting | Product) -> dict:
     """Return the cache entry of a measured choice, stamped now.
 
     Args:
-        value (Setting, Product or Operator): What was measured.
+        value (Setting or Product): From ``_measure`` or ``_measured_product``.
 
     Returns:
-        dict: The choice's fields (a setting's, else ``product`` or
-            ``operator``, its value) and ``timestamp``.
+        dict: The choice's fields (a product's ``product``, its value) and
+            ``timestamp``.
     """
-    fields = (
-        value._asdict()
-        if isinstance(value, Setting)
-        else {_field(type(value)): value.value}
-    )
+    fields = value._asdict() if isinstance(value, Setting) else {"product": value.value}
     return tuning_cache.stamped(fields)
 
 
@@ -468,12 +459,32 @@ def _measure(grid: tuple, planes: int) -> Setting | None:
     best = _fastest([Setting(c) for c in COALESCED_BYTES], time_candidate)
     if best is None:
         return None
-    fused = [best._replace(fused_columns=c) for c in _fused_columns(grid)]
+    chosen = _with_columns(best, grid, time_candidate)
+    return best if chosen is None else chosen
+
+
+def _with_columns(
+    whole: Setting, grid: tuple, time_candidate: Callable[[Setting], float]
+) -> Setting | None:
+    """Return ``whole``, or a fused step taking ``NATIVE_MARGIN`` less time.
+
+    Args:
+        whole (Setting): What steps without fused columns.
+        grid (tuple): The context grid.
+        time_candidate (Callable[[Setting], float]): As ``_best_times`` takes it.
+
+    Returns:
+        Setting or None: ``whole`` untimed where the grid takes no fused columns;
+            None where every candidate failed.
+    """
+    fused = [whole._replace(fused_columns=c) for c in _fused_columns(grid)]
     if not fused:
-        return best
-    seconds = _best_times([best, *fused], time_candidate)
+        return whole
+    seconds = _best_times([whole, *fused], time_candidate)
     fastest = min(fused, key=seconds.__getitem__)
-    return fastest if _clearly_faster(seconds[fastest], seconds[best]) else best
+    if _clearly_faster(seconds[fastest], seconds[whole]):
+        return fastest
+    return whole if math.isfinite(seconds[whole]) else None
 
 
 def _clearly_faster(new: float, replaced: float) -> bool:
@@ -487,8 +498,7 @@ def _measured_product(nodes: int, rows: int, non_local: bool) -> Product | None:
     shape = f"{rows} {locality} rows of {nodes} nodes"
     say(f"Timing the radial product on {shape}, once for this device...")
     time_product = functools.partial(_time_product, nodes, rows, non_local)
-    seconds = _best_times(list(Product), time_product)
-    best = _faster(seconds, Product.NATIVE, Product.MLX)
+    best = _faster_product(_best_times(list(Product), time_product))
     if best is None:
         say(f"Radial product on {shape}: both failed, MLX's kept.")
     else:
@@ -496,39 +506,35 @@ def _measured_product(nodes: int, rows: int, non_local: bool) -> Product | None:
     return best
 
 
-def _measured_operator(
-    grid: tuple, planes: int, chosen_with: Setting
-) -> Operator | None:
-    """Time RK4 on both operators, saying so before and after; None if both failed."""
-    shape = f"a batch of {_name(grid)}" if planes > 1 else _name(grid)
-    say(f"Timing RK4 on the Metal step for {shape}, once for this device...")
-    time_operator = functools.partial(_time_operator, grid, planes, chosen_with)
-    seconds = _best_times(list(Operator), time_operator)
-    best = _faster(seconds, Operator.AXES, Operator.GRID)
-    if best is None:
-        say(f"RK4 on {shape}: both operators failed, the full one kept.")
-    else:
-        passes = "passes of one axis" if best is Operator.AXES else "the full operator"
-        say(f"RK4 on {shape}: {passes}.")
-    return best
-
-
-def _faster(
-    seconds: dict[Contender, float], new: Contender, replaced: Contender
-) -> Contender | None:
-    """Return ``new`` where it takes ``NATIVE_MARGIN`` less time, else ``replaced``.
+def _faster_product(seconds: dict[Product, float]) -> Product | None:
+    """Return the native product where it takes ``NATIVE_MARGIN`` less time, else MLX's.
 
     Args:
-        seconds (dict): Each one's seconds, inf where it failed.
-        new (Product or Operator): What must be clearly faster.
-        replaced (Product or Operator): What steps otherwise.
+        seconds (dict): Each product's seconds, inf where it failed.
 
     Returns:
-        Product, Operator or None: None where both failed.
+        Product or None: None where both failed.
     """
-    if math.isinf(seconds[new]) and math.isinf(seconds[replaced]):
+    native, mlx = seconds[Product.NATIVE], seconds[Product.MLX]
+    if math.isinf(native) and math.isinf(mlx):
         return None
-    return new if _clearly_faster(seconds[new], seconds[replaced]) else replaced
+    return Product.NATIVE if _clearly_faster(native, mlx) else Product.MLX
+
+
+def _measured_rk4(grid: tuple, planes: int, whole: Setting) -> Setting | None:
+    """Time RK4 on each column count, saying so before and after; None if all fail."""
+    shape = f"a batch of {_name(grid)}" if planes > 1 else _name(grid)
+    say(f"Timing RK4 on the Metal step for {shape}, once for this device...")
+    time_candidate = functools.partial(_time_rk4, grid, planes)
+    best = _with_columns(whole, grid, time_candidate)
+    if best is None:
+        say(f"RK4 on {shape}: every candidate failed, the full operator kept.")
+    elif best.fused_columns:
+        columns = best.fused_columns
+        say(f"RK4 on {shape}: passes of one axis, {columns} columns a group.")
+    else:
+        say(f"RK4 on {shape}: the full operator.")
+    return best
 
 
 def _fastest(
@@ -597,37 +603,35 @@ def _time_candidate(grid: tuple, planes: int, candidate: Setting) -> float:
         return math.inf
 
 
-def _time_operator(
-    grid: tuple, planes: int, chosen_with: Setting, candidate: Operator
-) -> float:
-    """Return the seconds ``TUNE_STEPS`` RK4 steps of one plane take, inf where they fail.
+def _time_rk4(grid: tuple, planes: int, candidate: Setting) -> float:
+    """Return the seconds ``RK4_TUNE_STEPS`` steps of one plane take, inf where they fail.
 
     ``_time_candidate``'s run, RK4's: no potential, loss or interaction to read,
-    which both operators would alike.
+    which every candidate would alike.
 
     Args:
         grid (tuple): ``(ny, nx)``.
         planes (int): Fields a step takes; the steps are divided by it.
-        chosen_with (Setting): What the grid's context is made with.
-        candidate (Operator): Which operator.
+        candidate (Setting): What the context is made with: with fused columns a
+            term per axis, else the full operator.
 
     Returns:
         float: Seconds, after ``WARMUP_STEPS``.
     """
-    axes = candidate is Operator.AXES
+    axes = candidate.fused_columns > 0
     program = functools.partial(
         rk4_params,
         rk4_dz=1.0,
         propagator=PROPAGATOR_AXES if axes else PROPAGATOR_GRID,
     )
     try:
-        with contextlib.closing(MetalStep(grid, *chosen_with, batch=planes)) as step:
+        with contextlib.closing(MetalStep(grid, *candidate, batch=planes)) as step:
             for factor in (step.rows(), step.columns()) if axes else (step.grid(),):
                 factor[...] = 1
             field = mx.zeros((planes, *grid), mx.complex64)
-            return _time_native(step, field, {}, TUNE_STEPS // planes, program)
+            return _time_native(step, field, {}, RK4_TUNE_STEPS // planes, program)
     except RuntimeError as e:
-        say(f"RK4 on {_name(grid)}: {candidate.value} fails ({e}).")
+        say(f"RK4 on {_name(grid)}: {candidate} fails ({e}).")
         return math.inf
 
 
