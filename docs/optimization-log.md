@@ -4910,11 +4910,11 @@ of 5 interleaved rounds, load 1 to 3 on the RTX 3050 and 2 to 19 on the M3 Max:
 | 64 lines of 4096 | 2.77 | 0.0450 | 62x | 1.162 | 0.0333 | 35x |
 | 512 lines of 1024 | 21.06 | 0.0528 | 399x | 8.960 | 0.0363 | 247x |
 
-(The first three RTX 3050 rows are the table above's.) The last two gains are
-not the transforms': VkFFT's path launches its kernels once per member where a
-grid is shared by the batch (`_member_launches`), 41 us a line on the RTX
-3050, and the passes take the batch in one launch. What stays on VkFFT keeps
-that cost.
+(The first three RTX 3050 rows are the table above's.) The last two gains are not the
+transforms': VkFFT's path launches its kernels once per member where a grid is shared by
+the batch (`_member_launches`), 41 us a line on the RTX 3050, and the passes take the
+batch in one launch. What stayed on VkFFT kept that cost until members that share their
+numbers and grids took one launch (2026-12-22).
 
 **Error**, relative L2 against the complex128 CPU field after 200 steps of the
 same 16 cases: the passes are at 0.85 to 1.01 times VkFFT's on the RTX 3050

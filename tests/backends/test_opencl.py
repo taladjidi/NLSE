@@ -52,7 +52,7 @@ class TestSharedGridBroadcast:
     ]
 
     def test_shared_grid_reads_use_the_launch_offset(self):
-        """Every kernel reading a shared grid must subtract the offset."""
+        """Every kernel reading a shared grid must read it at GRID_ID."""
         import re
 
         from NLSE.kernels.cl import COMPLEX_V_SUFFIX, REAL_V_SUFFIX, _get_kernel_source
@@ -67,9 +67,13 @@ class TestSharedGridBroadcast:
             for suffix in (REAL_V_SUFFIX, COMPLEX_V_SUFFIX)
         ]
         for name in names:
-            assert "get_global_offset(0)" in bodies[name], (
+            assert "GRID_ID" in bodies[name], (
                 f"{name} indexes its shared grid without the launch offset, so "
                 f"a batched run reads the wrong slice"
+            )
+        for name, body in bodies.items():
+            assert "get_global_offset" not in body, (
+                f"{name} reads the launch offset itself: a grid is read at GRID_ID"
             )
 
     def test_a_potentials_start_is_the_only_offset_a_kernel_takes(self):
@@ -985,3 +989,135 @@ def test_two_threads_share_one_backend(case, dtype):
         cwd=Path(helpers.__file__).parent,  # where the child finds helpers too
     )
     assert child.returncode == 0, child.stderr[-2000:]
+
+
+BATCH, ROWS, COLUMNS = 3, 8, 64  # members, and a member's grid
+GRID_RANK = 2  # axes of a grid
+NL_NUMBERS = (1e-2, 3.0, 2.0, 5.0)  # dz, alpha, g, Isat: each acts on the field
+# id: (field shape, propagator or V shape, alpha shape or None, launches).
+BATCH_CASES = {
+    "shared propagator": ((BATCH, ROWS, COLUMNS), (ROWS, COLUMNS), None, 1),
+    "shared V": ((BATCH, ROWS, COLUMNS), (ROWS, COLUMNS), (), 1),
+    "V per member": ((BATCH, ROWS, COLUMNS), (BATCH, ROWS, COLUMNS), (), 1),
+    "V on the first of two batch axes": (
+        (BATCH, 2, ROWS, COLUMNS),
+        (BATCH, 1, ROWS, COLUMNS),
+        (),
+        BATCH,
+    ),
+    "V on the second of two batch axes": (
+        (BATCH, 2, ROWS, COLUMNS),
+        (1, 2, ROWS, COLUMNS),
+        (),
+        1,
+    ),
+    "alpha per member": ((BATCH, ROWS, COLUMNS), (ROWS, COLUMNS), (BATCH, 1, 1), BATCH),
+    "alpha on the first of two batch axes": (
+        (BATCH, 2, ROWS, COLUMNS),
+        (ROWS, COLUMNS),
+        (BATCH, 1, 1, 1),
+        BATCH,
+    ),
+    "64 lines of 1000": ((64, 1000), (1000,), None, 1),
+    "a shared grid padded with ones": (
+        (BATCH, ROWS, COLUMNS),
+        (1, ROWS, COLUMNS),
+        None,
+        1,
+    ),
+}
+
+
+def _complex64(rng, shape):
+    """Return a complex64 host array of entries with parts in [0, 1)."""
+    return (rng.random(shape) + 1j * rng.random(shape)).astype(np.complex64)
+
+
+def _nl_step(kernels, queue, field, V, alpha):
+    """Return ``field`` after one nonlinear step with the potential ``V``."""
+    A = cla.to_device(queue, field.copy())
+    dz, _, g, Isat = NL_NUMBERS
+    kernels.square_mod_nl_prop_v(A, cla.to_device(queue, V), dz, alpha, g, Isat)
+    return A.get()
+
+
+def _propagated(kernels, queue, field, propagator):
+    """Return ``field`` times ``propagator``."""
+    A = cla.to_device(queue, field.copy())
+    kernels.apply_propagator(A, cla.to_device(queue, propagator))
+    return A.get()
+
+
+@pytest.mark.parametrize("case", list(BATCH_CASES))
+def test_a_batch_takes_one_launch_where_its_members_share(case, monkeypatch):
+    """Launches are counted, and each member equals the member stepped alone."""
+    shape, grid_shape, alpha_shape, expected = BATCH_CASES[case]
+    backend = get_backend("CL")
+    seen = _record_launches(monkeypatch, backend)
+    kernels, queue = backend.kernels, backend.queue
+    rng = np.random.default_rng(0)
+    field, grid = _complex64(rng, shape), _complex64(rng, grid_shape)
+    batch = shape[:-GRID_RANK] if len(shape) > GRID_RANK else shape[:1]
+    member_grids = np.broadcast_to(grid, shape)
+
+    if alpha_shape is None:
+        result = _propagated(kernels, queue, field, grid)
+        alone = [
+            _propagated(kernels, queue, field[i], member_grids[i].copy())
+            for i in np.ndindex(batch)
+        ]
+    else:
+        V = grid.real.copy()
+        member_grids = np.broadcast_to(V, shape)
+        alpha = NL_NUMBERS[1]
+        if alpha_shape:
+            count = alpha_shape[0]
+            alpha = alpha * np.arange(1, count + 1).reshape(alpha_shape)
+        alphas = np.broadcast_to(alpha, shape)
+        result = _nl_step(kernels, queue, field, V, alpha)
+        alone = [
+            _nl_step(
+                kernels,
+                queue,
+                field[i],
+                member_grids[i].copy(),
+                float(alphas[i].flat[0]),
+            )
+            for i in np.ndindex(batch)
+        ]
+
+    name = "apply_propagator" if alpha_shape is None else "square_mod_nl_prop_v"
+    launches = [kernel for kernel, _ in seen if kernel == name]
+    assert len(launches) - len(alone) == expected
+    np.testing.assert_array_equal(result, np.reshape(alone, shape))
+
+
+def test_a_coupled_batch_sharing_its_grids_takes_one_launch(monkeypatch):
+    """Its pairs are strided by two components in the one launch."""
+    backend = get_backend("CL")
+    seen = _record_launches(monkeypatch, backend)
+    queue = backend.queue
+    rng = np.random.default_rng(0)
+    field = _complex64(rng, (BATCH, 2, ROWS, COLUMNS))
+    potentials = [rng.random((ROWS, COLUMNS)).astype(np.float32) for _ in range(2)]
+    V1, V2 = (cla.to_device(queue, V) for V in potentials)
+    # alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2, half the Rabi coupling
+    physics = (3.0, 2.0, 2.0, 1.0, 1.0, 1.5, 5.0, 4.0, 7.0)
+    after = templating.RabiPlacement.AFTER
+
+    results = []
+    for members in (field, *field[:, np.newaxis]):
+        A = cla.to_device(queue, members.copy())
+        backend.kernels.coupled_nonlinear_step(A, V1, V2, 1e-2, physics, after, 2)
+        results.append(A.get())
+
+    names = [kernel for kernel, _ in seen]
+    assert names == ["coupled_nl_prop_c_v"] * (1 + BATCH)
+    np.testing.assert_array_equal(results[0], np.concatenate(results[1:]))
+
+
+def test_an_empty_batch_launches_nothing():
+    """A batch of no members has no launch, whatever it shares."""
+    backend = get_backend("CL")
+    grid = cla.to_device(backend.queue, np.ones((ROWS, COLUMNS), np.complex64))
+    assert backend.kernels._member_launches((0, ROWS, COLUMNS), (), (grid,)) == []
