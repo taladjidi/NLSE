@@ -503,6 +503,21 @@ def test_a_host_field_rates_as_the_device_field(backend_name, cls):
 
 
 @pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+def test_the_coupled_rates_take_one_reduction(monkeypatch, backend_name):
+    """The base class's own reduction runs only for an empty field, whose rates are 0."""
+    solver, field = prepared(CNLSE, backend_name)
+    kernels = solver._backend.kernels
+    reduction = mock.Mock(wraps=kernels.intensity_moments)
+    monkeypatch.setattr(kernels, "intensity_moments", reduction)
+    rates = solver._real_space_rates(field)
+    assert reduction.call_count == 1
+    empty = solver._real_space_rates(field * 0)
+    assert set(rates) == set(empty) == {"potential", "interaction", "loss", "peak"}
+    assert rates["interaction"] > 0
+    assert empty["interaction"] == empty["peak"] == empty["potential"] == 0
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
 def test_rates_before_the_transforms_are_planned_plan_their_own(backend_name):
     """It uses the plan the run already has, and may be asked before there is one."""
     solver, field = prepared(NLSE, backend_name)

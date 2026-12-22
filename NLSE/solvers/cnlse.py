@@ -312,16 +312,15 @@ class CNLSE(NLSE):
         component's own ``|Re V|`` and ``SECOND`` by its own ``|Im V|``; the
         loss rate is the larger component's.
         """
-        A = self._on_backend(A)
-        rates = super()._real_space_rates(A)
+        A = self._broadcast_to_run_batch(self._on_backend(A))
         real_dtype = self._real_dtype(self._field_dtype(A))
         member_rows = self._component_rows(A, real_dtype)
         rows = member_rows.sum(axis=0)
         totals = rows[:, moments.SUM]
         if not np.any(totals > 0):
-            return rates
-        rates["loss"] = float(
-            np.max(_loss_rate(self._peak_loss_half(), rows[:, moments.SECOND], totals))
+            return super()._real_space_rates(A)
+        loss = np.max(
+            _loss_rate(self._peak_loss_half(), rows[:, moments.SECOND], totals)
         )
         means = np.divide(
             rows, totals[:, None], out=np.zeros_like(rows), where=totals[:, None] > 0
@@ -330,24 +329,24 @@ class CNLSE(NLSE):
             self._as_host_array(V) is not None
             for V in (self._V_scaled, self._V2_scaled)
         ]
-        rates["potential"] = float(
-            max(
-                (means[c, moments.FIRST] for c in range(COMPONENTS) if present[c]),
-                default=0.0,
-            )
+        potential = max(
+            (means[c, moments.FIRST] for c in range(COMPONENTS) if present[c]),
+            default=0.0,
         )
         # Batched runs carry one value per simulation; reduce with max so the
         # step satisfies the fastest component of the fastest simulation.
-        rates["interaction"] = float(
-            np.max(
-                self._interaction_rates(
-                    means[0, moments.SATURATED], means[1, moments.SATURATED]
-                )
+        interaction = np.max(
+            self._interaction_rates(
+                means[0, moments.SATURATED], means[1, moments.SATURATED]
             )
         )
         batch = A.shape[: A.ndim - self._field_ndim]
-        rates["peak"] = self._corner_rate(member_rows[:, :, moments.PEAK], batch)
-        return rates
+        return {
+            "potential": float(potential),
+            "interaction": float(interaction),
+            "loss": float(loss),
+            "peak": self._corner_rate(member_rows[:, :, moments.PEAK], batch),
+        }
 
     def _corner_rate(self, peaks: np.ndarray, batch: tuple) -> float:
         """Return the fastest interaction rate at the components' peak intensities.
