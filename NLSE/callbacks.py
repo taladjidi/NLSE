@@ -1,3 +1,4 @@
+import concurrent.futures
 import functools
 import inspect
 import math
@@ -10,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from .backends.backend import Method, Splitting
+from .backends.cpu_tuning import available_threads
 from .solvers.chi_medium import ChiTable
 from .solvers.cnlse import CNLSE
 from .solvers.ddgpe import checked_seed
@@ -78,6 +80,10 @@ TABLE_TOP_RTOL = 1e-6
 # march sits at 1.4e-15 of it, its last lit slab at 1.25e-5
 # (docs/optimization-log.md, "NonlocalChi leaves dark slabs unsolved").
 DARK_SHARE = 1e-12
+# Points a side of the blocks a host plane is turned in, and rows of a thread's
+# share: the fastest of 32 to 256 at 2048² (M3 Max, docs/optimization-log.md,
+# "NonlocalChi turns its host planes over threads").
+TURN_BLOCK = 256
 
 
 def sample(
@@ -797,12 +803,15 @@ class NonlocalChi:
         return allocate(shape, dtype)
 
     def _oriented(self, plane: Any) -> Any:
-        """Return an intensity turned for alkalichi, C-contiguous on the device."""
-        on_device = not isinstance(self._outside, np.ndarray)  # out_field's choice
-        oriented = self._turned(plane)
-        if on_device and self._turns:
-            oriented = oriented.copy()  # a device intensity must be C-contiguous
-        return oriented
+        """Return an intensity turned for alkalichi, C-contiguous, as it reads them."""
+        if not self._turns:
+            return plane
+        elif isinstance(plane, np.ndarray):
+            oriented = np.empty(plane.shape[::-1], plane.dtype)
+            _turn(plane, 0.0, oriented)
+            return oriented
+        else:
+            return plane.T.copy()
 
     def _where_set(self, simu: NLSE, chi: Any) -> Any:
         """Return alkalichi's chi where chi is set: the device or the host."""
@@ -810,6 +819,21 @@ class NonlocalChi:
         # CuPy's asarray: a view of chi_map's device chi, which it keeps alive;
         # a host chi (the CPU solve's, or chi_maps') is copied up.
         return simu._backend.from_numpy(chi) if on_device else np.asarray(chi)
+
+    def _write_chi(self, simu: NLSE, solved: Any, shift: float, out: Any) -> None:
+        """Write alkalichi's chi less shift into out, turned to the solver's axes.
+
+        Args:
+            simu (NLSE): The solver.
+            solved (Any): One line's chi, as alkalichi indexes it.
+            shift (float): Re chi(0), taken out of V.
+            out (Any): Where to write, the solver's plane, host or device.
+        """
+        chi = self._where_set(simu, solved)
+        if self._turns and isinstance(chi, np.ndarray):
+            _turn(chi, shift, out)
+        else:
+            np.subtract(self._turned(chi), shift, out=out)
 
     def _set_chi(self, simu: NLSE, A: Any) -> None:
         """Solve each member's chi from A's intensity and set the medium.
@@ -864,9 +888,7 @@ class NonlocalChi:
             member_chi, self._states[n] = self._solved(
                 simu, self._chi_map, (oriented,), self._states[n]
             )
-            np.subtract(
-                self._turned(self._where_set(simu, member_chi)), shift, out=chi[n]
-            )
+            self._write_chi(simu, member_chi, shift, chi[n])
 
     def _powers(self, members: Any) -> np.ndarray:
         """Return each member's power on the host: one reduction, one read a slab.
@@ -945,10 +967,11 @@ class NonlocalChi:
             )
             for line_index, line in enumerate(self._lines):
                 # numpy waits for JAX's work: a CUDA jaxlib's array looks on device
-                np.subtract(
-                    self._turned(self._where_set(simu, np.asarray(maps[line]))),
+                self._write_chi(
+                    simu,
+                    np.asarray(maps[line]),
                     self.medium.chi_zero[line].real,
-                    out=chi[line_index, n],
+                    chi[line_index, n],
                 )
         for line_chi, line in zip(chi, self._lines):  # no vapour past the wall
             np.copyto(line_chi, -self.medium.chi_zero[line].real, where=self._outside)
@@ -1152,6 +1175,31 @@ def _check_two_beam_solver(simu: NLSE) -> None:
         )
     else:
         simu._check_chi_is_the_medium()
+
+
+def _turn_rows(plane: np.ndarray, shift: float, out: np.ndarray, start: int) -> None:
+    """Write TURN_BLOCK rows of a plane's transpose less shift, block by block."""
+    rows = slice(start, start + TURN_BLOCK)
+    for column in range(0, out.shape[1], TURN_BLOCK):
+        columns = slice(column, column + TURN_BLOCK)
+        np.subtract(plane[columns, rows].T, shift, out=out[rows, columns])
+
+
+def _turn(plane: np.ndarray, shift: float, out: np.ndarray) -> None:
+    """Write a host plane's transpose less shift into out, over the CPU's threads.
+
+    One numpy call reads a column a row, a cache miss a point; numpy releases the
+    GIL in each block's.
+
+    Args:
+        plane (np.ndarray): The plane, ``(n, m)``.
+        shift (float): What to subtract.
+        out (np.ndarray): Where to write, ``(m, n)``, of the plane's dtype or a
+            narrower one.
+    """
+    starts = range(0, len(out), TURN_BLOCK)
+    with concurrent.futures.ThreadPoolExecutor(available_threads()) as pool:
+        list(pool.map(functools.partial(_turn_rows, plane, shift, out), starts))
 
 
 def _host_intensity(simu: NLSE, A: Any) -> np.ndarray:

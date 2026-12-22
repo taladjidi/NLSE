@@ -38,6 +38,9 @@ STEPS_AHEAD = (3, 5)
 # and the last, 10, so i (the steps before) 2, 5, 8 and 9.
 STEPS_AHEAD_CALLS = [2, 5, 8, 9]
 RUN_STEPS = 10  # L / DELTA_Z
+TURN_PAST_ROWS = 44  # points past one block, rows of the turned plane's source
+TURN_PAST_COLUMNS = 9  # points past two blocks, its columns
+TURN_SHIFT = -1.3e-5  # chi's size, dimensionless, subtracted while turning
 # Each scheme a run of steps ahead steps as a step a call does.
 AHEAD_SCHEMES = {
     "lie": {"splitting": Splitting.LIE},
@@ -936,3 +939,29 @@ def test_nonlocal_chi_without_alkalichi_says_how_to_install_it(monkeypatch):
         monkeypatch.setitem(sys.modules, name, None)
     with pytest.raises(ModuleNotFoundError, match="uv sync --group alkalichi"):
         callbacks.NonlocalChi(None, 1)
+
+
+@pytest.mark.parametrize(
+    "source, written",
+    [
+        (np.complex64, np.complex64),
+        (np.complex128, np.complex64),
+        (np.float64, np.float64),
+    ],
+)
+def test_a_plane_is_turned_block_by_block_to_the_bit(source, written):
+    """_turn writes the plane's transpose less the shift, past whole blocks too."""
+    shape = (
+        callbacks.TURN_BLOCK + TURN_PAST_ROWS,
+        2 * callbacks.TURN_BLOCK + TURN_PAST_COLUMNS,
+    )
+    rng = np.random.default_rng(3)
+    plane = (rng.normal(size=shape) + 1j * rng.normal(size=shape)).astype(np.complex128)
+    plane = (plane if np.issubdtype(source, np.complexfloating) else plane.real).astype(
+        source
+    )
+    turned = np.empty(shape[::-1], written)
+    callbacks._turn(plane, TURN_SHIFT, turned)
+    np.testing.assert_array_equal(
+        turned, np.subtract(plane.T, TURN_SHIFT, out=np.empty_like(turned))
+    )
