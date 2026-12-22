@@ -32,7 +32,12 @@ from NLSE.backends import (
     pass_tuning,
 )
 from NLSE.kernels import fused_axis as fused_kernels
-from NLSE.kernels.fused_axis import LENGTHS, KerrMedium, PassShape, Smoothing
+from NLSE.kernels.fused_axis import (
+    VOLUME_LENGTHS,
+    KerrMedium,
+    PassShape,
+    Smoothing,
+)
 from scipy.constants import c, epsilon_0
 from scipy.special import lambertw
 
@@ -47,9 +52,10 @@ if not BACKENDS:
 # Passes that fail hand the run to the library, whose field is right.
 pytestmark = pytest.mark.filterwarnings("error:The fused-axis")
 
-N = 256  # the shortest of LENGTHS
+N = 256  # the shortest side of a grid the passes take
 SLOTS, TILE = 8, 2  # points a thread, columns a group: any device takes them
-SHAPES = ((8, 1), (8, 4), (16, 2), (4, 2))  # (slots, tile) of the passes alone
+# (slots, tile) of the passes alone, every slot count the tuner tries
+SHAPES = ((8, 1), (8, 4), (16, 2), (4, 2), (2, 2))
 STEPS = 5  # an odd one: both axes end a run of Lie steps over the tests
 DZ = 1e-4  # m
 QUIET = {"plot": False, "verbose": False}
@@ -97,7 +103,7 @@ RK4 = {"method": Method.RK4}
 VOLUME = (64, 128, 256)  # points along y, x and t: no two axes alike
 PIXEL = WAIST / 128  # m, across the beam
 DURATION = 1e-12  # s, the time window
-D0 = 2e-26  # s^2/m, 0.7 rad a step at the time axis's highest frequency
+D0 = 1e-26  # s^2/m, 0.3 rad a step at the time axis's highest frequency
 PULSE_PIXELS = 6  # points in the 1/e radius of the closed form's pulse
 RAYLEIGH_LENGTHS = 0.7  # the closed form's distance, along y, x and t alike
 SKEW = 1e-15  # s, a volume's cross term K_x Omega in rad/m for K_x in 1/m
@@ -225,7 +231,7 @@ def case_of(case, backend, nl_length=0.0):
 
 
 @pytest.mark.parametrize(("slots", "tile"), SHAPES)
-@pytest.mark.parametrize("n", LENGTHS)
+@pytest.mark.parametrize("n", VOLUME_LENGTHS)
 @pytest.mark.parametrize("column", [False, True], ids=["lines", "columns"])
 def test_a_pass_is_a_step_of_one_axis(n, slots, tile, column, backend):
     """A pass adds each increment's convolution, along its axis alone, in place."""
@@ -408,7 +414,7 @@ def test_a_propagator_of_the_user_s_opens_no_one_axis_pass(backend, runs):
 
 
 @pytest.mark.parametrize(("slots", "tile"), SHAPES)
-@pytest.mark.parametrize("n", LENGTHS)
+@pytest.mark.parametrize("n", VOLUME_LENGTHS)
 @pytest.mark.parametrize("column", [False, True], ids=["lines", "columns"])
 def test_a_medium_reads_the_smoothed_intensity(n, slots, tile, column, backend):
     """A ripple of wavenumber q turns the phase by 1 / (1 + (l q)^2) of its own."""
@@ -620,10 +626,10 @@ def volume(backend, cls=NLSE_3d, shape=VOLUME, **changes):
     return simu
 
 
-def volume_case(case, backend, **options):
+def volume_case(case, backend, shape=VOLUME):
     """Return a case's 3D solver and complex128 field, off the centre of its grid."""
     members = MEMBERS[..., None]
-    ramp = np.linspace(0.5, 1.5, np.prod(VOLUME)).reshape(VOLUME)
+    ramp = np.linspace(0.5, 1.5, np.prod(shape)).reshape(shape)
     changes = {
         "lossless": {"alpha": 0.0, "Isat": np.inf},
         "a sweep": {
@@ -632,13 +638,13 @@ def volume_case(case, backend, **options):
         },
         "a medium on the grid": {"n2": PHYSICS["n2"] * ramp},
     }
-    simu = volume(backend, **changes.get(case, {}), **options)
+    simu = volume(backend, shape=shape, **changes.get(case, {}))
     y, x, t = simu.YY / np.ptp(simu.Y), simu.XX / np.ptp(simu.X), simu.TT / DURATION
     if "well" in case:
         well = -WELL_DEPTH * np.exp(-((4 * x) ** 2) - (2 * y) ** 2 - (3 * t) ** 2)
         simu.V = (well * (members if "a member" in case else 1)).astype(np.float32)
     # a quarter of a turn a point along each axis: each increment matters
-    ny, nx, nt = VOLUME
+    ny, nx, nt = shape
     turns = (ny * y + nx * x + nt * t) / 4
     envelope = np.exp(-((6 * x) ** 2) - (6 * y - 0.5) ** 2 - (6 * t + 0.3) ** 2)
     field = AMPLITUDE * envelope * np.exp(2j * np.pi * turns)
@@ -691,12 +697,16 @@ def test_a_volume_steps_as_in_double_precision(case, splitting, backend, runs):
 
 
 @pytest.mark.parametrize("shape", [(256, 64, 128), (128, 256, 64)])
-def test_a_volume_of_any_order_keeps_its_axes(shape, backend, runs, monkeypatch):
+def test_a_volume_of_any_order_keeps_its_axes(shape, backend, runs):
     """Each length is served along each axis."""
-    monkeypatch.setattr(f"{__name__}.VOLUME", shape)
-    out = volume_stepped("a well", backend)
+    simu, field = volume_case("a well", backend, shape)
+    assert (simu.NY, simu.NX, simu.NZ) == field.shape == shape
+    out = stepped(simu, field, normalize=False)
     assert runs == [STEPS]
-    assert relative_l2(out, on_the_cpu("a well")) < RUN_RTOL
+    exact, _ = volume_case("a well", "CPU", shape)
+    options = {**QUIET, "delta_z": DZ, "normalize": False}
+    expected = exact.out_field(field, STEPS * DZ, **options)
+    assert relative_l2(out, expected) < RUN_RTOL
 
 
 def noted_state(simu, A, z, i, states):
@@ -779,7 +789,8 @@ def test_what_no_pass_takes_of_a_volume_keeps_the_library_s_step(
     shape = (simu.NY, simu.NX, simu.NZ)
     if options.get("cls") is VolumePerMember:
         shape = (len(MEMBERS), *shape)
-    assert np.isfinite(stepped(simu, np.ones(shape), **run)).all()
+    out = stepped(simu, np.ones(shape), normalize=False, **run)
+    assert np.isfinite(out).all()
     assert runs == []
 
 

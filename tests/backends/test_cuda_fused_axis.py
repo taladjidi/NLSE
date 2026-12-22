@@ -667,9 +667,6 @@ def declined_cases():
         "a length outside LENGTHS": line_segment(
             cp.ones(64, cp.complex64), random_field((LINES, 64))
         ),
-        "three axes": dataclasses.replace(
-            grid, field=cp.zeros((2, N, N), cp.complex64), transform_axes=3
-        ),
         "g along the line": dataclasses.replace(line, g=np.full(N, KERR)),
         # The solver spreads all three terms or none (NLSE._medium): one alone
         # is not its medium.
@@ -733,7 +730,6 @@ DECLINED = (
     "RK4 on a grid",
     "RK4 on lines",
     "a length outside LENGTHS",
-    "three axes",
     "g along the line",
     "one term on the grid",
     "a map of other members",

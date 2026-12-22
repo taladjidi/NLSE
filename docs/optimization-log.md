@@ -7083,6 +7083,52 @@ is the passes' race against the library's step. The probe's best shapes at 64
 steps were others: 512 lines of 4096 took 217 us a step on CUPY at the best one,
 against 262 at the one kept.
 
+### Volumes in passes of one axis (2026-12-22)
+
+**`NLSE_3d` steps in passes of one axis on CUPY and OpenCL — deployed**
+(2026-12-22), for a local medium, `complex64` and lengths of 64 to 4096. The
+linear step is three one-axis increments in any order. The passes along x and t
+are the ones of a 2D grid, each closing a step, taking the nonlinear step and
+opening the next; the increment along y goes between them alone. That is 2 n + 1
+passes for n steps, 32 B a point and a step. No kernel is new: the pass along y
+is the column pass of the same buffer read as `(NY, NX * NZ)`.
+
+The solver is not timed yet. These are the prototype's, which the design rests
+on: one Lie step in ms, the solver's then the passes', and the relative L2
+distance to `complex128` after 10 steps; complex64, lossy saturable medium, no
+potential, slope between two run lengths:
+
+| device | 128³ | 256² x 64 | 256³ | distance |
+|---|---|---|---|---|
+| CUPY 14.2.0, RTX 3050 | 1.301 / 0.349 | 2.627 / 0.687 | 10.701 / 2.738 | 1.42e-7 / 1.82e-7 |
+| OpenCL, RTX 3050 (driver 620.70.10) | 1.484 / 0.347 | 3.285 / 0.680 | 13.247 / 2.683 | 1.45e-7 / 1.84e-7 |
+| OpenCL, M3 Max | 0.457 / 0.231 | 1.041 / 0.437 | 6.415 / 1.892 | 1.47e-7 / 1.85e-7 |
+
+- **The axis in the middle is y, a fixed rule.** With y / x / t between the other
+  two, ms a step: fastest or within 2% of it in all nine cells, so the tuner
+  settles three shapes, y's among them, and not an order.
+
+  | device | 128³ | 256² x 64 | 256³ |
+  |---|---|---|---|
+  | CUPY, RTX 3050 | 0.352 / 0.349 / 0.350 | 0.687 / 0.703 / 0.729 | 2.738 / 2.769 / 2.853 |
+  | OpenCL, RTX 3050 | 0.350 / 0.349 / 0.347 | 0.683 / 0.680 / 0.682 | 2.684 / 2.683 / 2.711 |
+  | OpenCL, M3 Max | 0.235 / 0.231 / 0.240 | 0.437 / 0.500 / 0.476 | 1.892 / 1.924 / 2.067 |
+
+- **The tuner** races the passes against the library's step for each device,
+  shape and dtype, as on a grid. A cached entry has one more key, `middle`; the
+  files keep version 7, since no volume had an entry and the others read the same.
+- **Left on the library's step.** RK4: a stage's slope would take three passes,
+  none written. A non-local medium: its response smooths x and y, and the
+  smoothing passes take the last two axes, x and t here. A propagator with a
+  cross term between axes, or one per member of a batch: the x pass counts
+  planes, not volumes. A complex potential, as on a grid: the passes read a
+  real one.
+
+**Open:** axes of 32 points, and of 512 or more, are not measured on a volume;
+the first stay on the library's step, the second are the tuner's to settle. The
+solver's own step, its runs of one step and its runs with a callback are to be
+timed on both devices.
+
 ### What Python costs a CuPy step
 
 A CPU or Metal run steps in a native loop; a CuPy run issues its launches

@@ -1,9 +1,9 @@
 """The fused-axis passes' shapes, media and launches, for CUDA and OpenCL.
 
 A 2D step in two passes over the field, or n of them in n + 1 passes of one axis
-each, n 3D ones in 2 n + 1, and 1D steps in one, many a launch, each from real space to real space
-(``shared_source/fused_axis.h``), where a transform library's path takes four or
-more. Each adds an increment, of one axis or the grid's
+each, n 3D ones in 2 n + 1, and 1D steps in one, many a launch, each from real
+space to real space (``shared_source/fused_axis.h``), where a transform library's
+path takes four or more. Each adds an increment, of one axis or the grid's
 ``IFFT((P - 1)/N FFT(A))`` to the field (``NLSE._steps_by_increment``); the
 grid's through one field-sized buffer, col_pass's output, which line_pass reads.
 Nothing here imports cupy or pyopencl: ``cupy_fused_axis`` and
