@@ -2,6 +2,7 @@
 
 import functools
 import math
+import subprocess
 import sys
 import warnings
 from unittest.mock import Mock
@@ -41,6 +42,19 @@ RUN_STEPS = 10  # L / DELTA_Z
 TURN_PAST_ROWS = 44  # points past one block, rows of the turned plane's source
 TURN_PAST_COLUMNS = 9  # points past two blocks, its columns
 TURN_SHIFT = -1.3e-5  # chi's size, dimensionless, subtracted while turning
+# Turns a plane of three blocks of rows, so over threads, while Python exits.
+TURN_AT_EXIT = """
+import atexit
+import numpy as np
+from NLSE import callbacks
+
+def turn(plane, turned):
+    callbacks._turn(plane, 0.0, turned)
+    print(np.array_equal(turned, plane.T))
+
+rows = 3 * callbacks.TURN_BLOCK
+atexit.register(turn, np.arange(2.0 * rows).reshape(2, rows), np.empty((rows, 2)))
+"""
 # Each scheme a run of steps ahead steps as a step a call does.
 AHEAD_SCHEMES = {
     "lie": {"splitting": Splitting.LIE},
@@ -965,3 +979,12 @@ def test_a_plane_is_turned_block_by_block_to_the_bit(source, written):
     np.testing.assert_array_equal(
         turned, np.subtract(plane.T, TURN_SHIFT, out=np.empty_like(turned))
     )
+
+
+@pytest.mark.untraced
+def test_a_plane_is_turned_while_python_exits():
+    """_turn runs in an atexit handler, where an executor takes no work."""
+    result = subprocess.run(
+        [sys.executable, "-c", TURN_AT_EXIT], capture_output=True, text=True
+    )
+    assert result.stdout.split()[-1:] == ["True"], result.stderr

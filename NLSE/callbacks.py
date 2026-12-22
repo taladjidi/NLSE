@@ -1,8 +1,8 @@
-import concurrent.futures
 import functools
 import inspect
 import math
 import operator
+import threading
 import warnings
 from collections.abc import Callable
 from types import ModuleType
@@ -81,8 +81,8 @@ TABLE_TOP_RTOL = 1e-6
 # (docs/optimization-log.md, "NonlocalChi leaves dark slabs unsolved").
 DARK_SHARE = 1e-12
 # Points a side of the blocks a host plane is turned in, and rows of a thread's
-# share: the fastest of 32 to 256 at 2048² (M3 Max, docs/optimization-log.md,
-# "NonlocalChi turns its host planes over threads").
+# block: the fastest of 32 to 256 at 2048² (M3 Max, benchmarks/chi_turn.py; in
+# docs/optimization-log.md, "NonlocalChi turns its host planes over threads").
 TURN_BLOCK = 256
 
 
@@ -1177,19 +1177,21 @@ def _check_two_beam_solver(simu: NLSE) -> None:
         simu._check_chi_is_the_medium()
 
 
-def _turn_rows(plane: np.ndarray, shift: float, out: np.ndarray, start: int) -> None:
-    """Write TURN_BLOCK rows of a plane's transpose less shift, block by block."""
-    rows = slice(start, start + TURN_BLOCK)
-    for column in range(0, out.shape[1], TURN_BLOCK):
-        columns = slice(column, column + TURN_BLOCK)
-        np.subtract(plane[columns, rows].T, shift, out=out[rows, columns])
+def _turn_rows(plane: np.ndarray, shift: float, out: np.ndarray, starts: range) -> None:
+    """Write a plane's transpose less shift, TURN_BLOCK rows from each start."""
+    for start in starts:
+        rows = slice(start, start + TURN_BLOCK)
+        for column in range(0, out.shape[1], TURN_BLOCK):
+            columns = slice(column, column + TURN_BLOCK)
+            np.subtract(plane[columns, rows].T, shift, out=out[rows, columns])
 
 
 def _turn(plane: np.ndarray, shift: float, out: np.ndarray) -> None:
     """Write a host plane's transpose less shift into out, over the CPU's threads.
 
     One numpy call reads a column a row, a cache miss a point; numpy releases the
-    GIL in each block's.
+    GIL in each block's. The caller takes a share, so a plane of one block starts
+    no thread. Plain threads: an executor takes no work once Python is exiting.
 
     Args:
         plane (np.ndarray): The plane, ``(n, m)``.
@@ -1198,8 +1200,16 @@ def _turn(plane: np.ndarray, shift: float, out: np.ndarray) -> None:
             narrower one.
     """
     starts = range(0, len(out), TURN_BLOCK)
-    with concurrent.futures.ThreadPoolExecutor(available_threads()) as pool:
-        list(pool.map(functools.partial(_turn_rows, plane, shift, out), starts))
+    count = min(available_threads(), len(starts))
+    helpers = [
+        threading.Thread(target=_turn_rows, args=(plane, shift, out, starts[i::count]))
+        for i in range(1, count)
+    ]
+    for helper in helpers:
+        helper.start()
+    _turn_rows(plane, shift, out, starts[::count])
+    for helper in helpers:
+        helper.join()
 
 
 def _host_intensity(simu: NLSE, A: Any) -> np.ndarray:
