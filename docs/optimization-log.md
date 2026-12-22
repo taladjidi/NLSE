@@ -2384,6 +2384,16 @@ new interleaved): 2048² 38.6 → 11.8 s (32.3 to 42.3 against 11.5 to 12.6), 10
 4.61 → 3.12 s (4.58 to 5.37 against 2.98 to 3.45). The solve is still about four
 fifths of the run.
 
+### A finer readout of chi keeps its transposition (2026-12-22, rejected)
+
+`NonlocalChi` hands alkalichi transposed planes, except on a square grid whose chi is
+read out where it is solved: there chi of a transposed intensity is chi's transpose.
+Dropping the turn on every square grid fails the turned-plane tests at 32² with a medium
+twice coarser, one beam and two (4 failed, 286 passed, M3 Max): the chi of two beams
+moves by up to 5.7 % of its local value in `complex128`. The readout interpolates along
+one axis, then the other, with only the stencil points inside the cell wall, so near the
+wall the order of the axes shows. The turn stays.
+
 ### A grid medium: what it costs, and what a scalar run pays for it (2026-12-09)
 
 `alpha`, `n2`, `Isat` and their coupled twins may be arrays of the grid's shape. Each
