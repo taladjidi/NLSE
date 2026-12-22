@@ -1,8 +1,10 @@
 """CUPY backend implementation."""
 
 import contextlib
+import functools
 import math
 import time
+from collections.abc import Callable
 from typing import Any
 
 import numpy as np
@@ -22,13 +24,14 @@ from ..kernels.templating import (
     store_callbacks_source,
     v_suffix,
 )
-from ..utils import __CUPY_AVAILABLE__, say
+from ..utils import __CUPY_AVAILABLE__, get_cuda_tuning_cache_path, say
 from .backend import (
     Backend,
     Segment,
     Timing,
 )
 from .fused_axis import FusedAxisDevice, FusedAxisStepper, open_segment
+from .steady_step import TUNE_DZ, TUNE_MEDIUM
 
 if not __CUPY_AVAILABLE__:
     raise ImportError("CuPy is not available - cannot import CUPYBackend")
@@ -40,6 +43,7 @@ from cupyx.scipy.fftpack import get_fft_plan
 from ..kernels import cupy_fused_axis as fa
 from ..kernels.fused_axis import GRID_AXES, PassShape, Stepped
 
+MS_PER_S = 1e3  # CUDA events time in milliseconds
 # Rewrites a store callback's block. A launch rather than a host-to-device
 # copy, which a CUDA graph capture forbids from pageable memory: Yoshida's
 # sub-steps change the arguments within one captured step.
@@ -707,6 +711,10 @@ class CuPyFusedAxis(FusedAxisDevice):
         OSError,
         cp.cuda.memory.OutOfMemoryError,
     )
+    label = "CUDA"
+    tuning_path = staticmethod(get_cuda_tuning_cache_path)
+    tiles = (4, 2, 1)
+    layouts = ((2, 4),)
 
     def holds(self, array: Any) -> bool:
         """Whether an array is this device's."""
@@ -743,39 +751,92 @@ class CuPyFusedAxis(FusedAxisDevice):
         """Return one-dimensional arrays end to end."""
         return cp.concatenate(arrays)
 
+    def identity(self) -> str:
+        """Return the current device's name and the CUDA runtime's version."""
+        return _identity(cp.cuda.Device().id)
+
+    def fits(self, shape: PassShape) -> bool:
+        """Whether a block of the shape is within the current device's limits."""
+        return fa.fits(shape)
+
+    def built(self, shape: PassShape) -> fa.FusedAxisKernels:
+        """Return a shape's kernels, made once a device."""
+        return fa.kernels(shape)
+
+    def seconds_of(self, step: Callable[[], Any], calls: int, *, warmup: int) -> float:
+        """Return the seconds the device takes to replay a step's graph.
+
+        One step a graph, as ``execute_loop`` replays it: a graph's launch costs
+        more the more kernels it holds, and that is part of a step.
+        """
+        stream = cp.cuda.Stream(non_blocking=True)
+        stream.wait_event(cp.cuda.get_current_stream().record())
+        start, stop = cp.cuda.Event(), cp.cuda.Event()
+        with stream:
+            step()
+            graph = _captured(stream, step)
+            for _ in range(warmup):
+                graph.launch(stream)
+            start.record(stream)
+            for _ in range(calls):
+                graph.launch(stream)
+            stop.record(stream)
+        stop.synchronize()
+        return cp.cuda.get_elapsed_time(start, stop) / MS_PER_S
+
+    def library_step(self, field: Any, V: Any, axes: int, plan: Any) -> Callable:
+        """Return a field's Lie step on cuFFT's path."""
+        grid = field.shape[-axes:]
+        factors = None
+        if axes == GRID_AXES:
+            sizes = (field.size // grid[-1], grid[-1], grid[-1])
+            arrays = tuple(cp.zeros(n, cp.complex64) for n in sizes)
+            factors = functools.partial(tuple, arrays)
+        P = cp.zeros(grid, cp.complex64)
+        return functools.partial(
+            _cufft_step, self.backend.kernels, field, V, P, plan, factors
+        )
+
     def passes(
         self, shape: tuple, axes: int, *, potential: bool, stepped: Stepped
     ) -> tuple | None:
-        """Return a shape's ``(line kernels, column kernels or None)``, or None.
+        """Return a shape's passes as ``FusedAxisDevice.passes`` does.
 
-        None where its grids outnumber a launch's, where cuFFT's path stepped it
-        faster, or where no kernels fit the device.
-
-        Args:
-            shape (tuple): The field's.
-            axes (int): Transformed axes, 1 or 2.
-            potential (bool): Whether the run applies a potential.
-            stepped (Stepped): What the passes step.
+        None too where its grids outnumber a launch's.
         """
-        # Loaded here: through cpu_tuning, it loads libnlse_cpu.
-        from . import cuda_tuning
+        if axes == GRID_AXES and math.prod(shape[:-GRID_AXES]) > _max_grids():
+            return None
+        return super().passes(shape, axes, potential=potential, stepped=stepped)
 
-        ny, nx = (1, *shape[-axes:])[-2:]
-        if axes == GRID_AXES and math.prod(shape) // (ny * nx) > _max_grids():
-            return None
-        # A pair's shared memory, the same for any slots, may be past an older device's.
-        if not fa.fits(PassShape(nx, cuda_tuning.UNTUNED, stepped.lines)):
-            return None
-        line_slots, column_slots, tile, serve = cuda_tuning.slots(
-            shape, axes, self, potential=potential, stepped=stepped
-        )
-        if not serve:
-            return None
-        line = fa.kernels(nx, line_slots)
-        column = fa.kernels(ny, column_slots, tile) if axes == GRID_AXES else None
-        if line is None or (axes == GRID_AXES and column is None):
-            return None
-        return line, column
+
+def _cufft_step(
+    kernels: Any, field: Any, V: Any, P: Any, plan: Any, factors: Callable | None
+) -> None:
+    """Step a field as the solver does on cuFFT's path (``NLSE._linear_then_nonlinear``).
+
+    Args:
+        kernels (CUDAKernels): The backend's.
+        field (cp.ndarray): Stepped in place.
+        V (cp.ndarray or None): The potential, of the field's shape.
+        P (cp.ndarray): The increment on the grid.
+        plan (_CuFFTPlan): The field's.
+        factors (callable or None): Returns the increment's, on a grid.
+    """
+    medium = (TUNE_DZ, *TUNE_MEDIUM)
+    if kernels.linear_nonlinear_step(field, P, plan, V, *medium, factors=factors):
+        return
+    kernels.linear_increment_step(field, P, plan, unnorm_ifft=True)
+    if V is None:
+        kernels.square_mod_nl_prop(field, *medium)
+    else:
+        kernels.square_mod_nl_prop_v(field, V, *medium)
+
+
+@functools.cache
+def _identity(device: int) -> str:
+    """Return a device's name and the CUDA runtime's version."""
+    name = cp.cuda.runtime.getDeviceProperties(device)["name"].decode()
+    return f"{name} CUDA {cp.cuda.runtime.runtimeGetVersion()}"
 
 
 def _max_grids() -> int:

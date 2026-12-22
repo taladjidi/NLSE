@@ -10,12 +10,14 @@ import functools
 import math
 import warnings
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import numpy as np
 
 from ..kernels import batching, fused_axis as fa, templating
 from ..kernels.templating import RabiPlacement
+from . import pass_tuning
 from .backend import (
     NONLINEAR_SHARES,
     RUN_CACHE_SIZE,
@@ -48,10 +50,18 @@ class FusedAxisDevice(abc.ABC):
         library (str): The transform library of that path.
         errors (tuple of type): What a pass raises that failed to build, launch
             or allocate, where the backend's own path still steps.
+        label (str): What the tuner's messages call the device's API.
+        tuning_path (Callable[[], Path]): The ``utils`` getter of its tuning cache.
+        tiles (tuple of int): Columns a col_pass group may take, widest first.
+        layouts (tuple): The ``(planes, pad_shift)`` of ``fa.PassShape`` to try.
     """
 
     library: str
     errors: tuple
+    label: str
+    tuning_path: Callable[[], Path]
+    tiles: tuple
+    layouts: tuple
 
     def __init__(self, backend: Backend) -> None:
         self.backend = backend
@@ -89,12 +99,44 @@ class FusedAxisDevice(abc.ABC):
         """Return one-dimensional arrays end to end."""
 
     @abc.abstractmethod
+    def identity(self) -> str:
+        """Return what a measurement holds for: the device and its driver."""
+
+    @abc.abstractmethod
+    def fits(self, shape: fa.PassShape) -> bool:
+        """Whether a group of the shape is within the device's limits."""
+
+    @abc.abstractmethod
+    def built(self, shape: fa.PassShape) -> fa.FusedAxisPasses:
+        """Return a shape's passes, made once."""
+
+    @abc.abstractmethod
+    def seconds_of(self, step: Callable[[], Any], calls: int, *, warmup: int) -> float:
+        """Return the seconds the device takes to run a step a number of times.
+
+        Launched as ``execute_loop`` launches it, after ``warmup`` untimed calls.
+        """
+
+    @abc.abstractmethod
+    def library_step(self, field: Any, V: Any, axes: int, plan: Any) -> Callable:
+        """Return a field's Lie step as the solver takes it on the backend's path.
+
+        In ``steady_step.TUNE_MEDIUM``, over ``TUNE_DZ``.
+
+        Args:
+            field (Any): Stepped in place.
+            V (Any): The potential, of the field's shape, or None.
+            axes (int): Transformed axes, 1 or 2.
+            plan (Any): The backend's, of the field.
+        """
+
     def passes(
         self, shape: tuple, axes: int, *, potential: bool, stepped: fa.Stepped
     ) -> tuple | None:
         """Return a shape's ``(line passes, column passes or None)``, or None.
 
-        None where the backend's own path stepped it faster, or no pass fits.
+        None where the backend's own path stepped it faster, no pass fits, or
+        another process is measuring.
 
         Args:
             shape (tuple): The field's.
@@ -102,6 +144,13 @@ class FusedAxisDevice(abc.ABC):
             potential (bool): Whether the run applies a potential.
             stepped (fa.Stepped): What the passes step.
         """
+        best = pass_tuning.choice(
+            shape, axes, self, potential=potential, stepped=stepped
+        )
+        if best is None or best.line is None:
+            return None
+        else:
+            return self.built(best.line), best.column and self.built(best.column)
 
 
 def open_segment(device: FusedAxisDevice, segment: Segment) -> Any:

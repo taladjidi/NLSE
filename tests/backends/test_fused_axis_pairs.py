@@ -12,7 +12,12 @@ import warnings
 import numpy as np
 import pytest
 from NLSE import CNLSE, DDGPE, CNLSE_1d, Splitting
-from NLSE.backends import cl_tuning, fused_axis, get_backend, list_available_backends
+from NLSE.backends import (
+    fused_axis,
+    get_backend,
+    list_available_backends,
+    pass_tuning,
+)
 from NLSE.backends.backend import Coupling, Drive, LinearStep, Method, Segment
 from NLSE.kernels.fused_axis import GRID_AXES, PassShape
 
@@ -52,15 +57,10 @@ AXES = pytest.mark.parametrize("axes", [1, 2])
 
 
 def fixed_choice(shape, axes, device, *, potential, stepped):
-    """Stand for OpenCL's tuner: SLOTS points a thread, one column a group."""
+    """Stand for the tuner: SLOTS points a thread, one column a group."""
     column = PassShape(shape[-2], SLOTS, pad_shift=0) if axes == GRID_AXES else None
     line = PassShape(shape[-1], SLOTS, stepped.lines, pad_shift=0)
-    return cl_tuning.Choice(line, column)
-
-
-def fixed_slots(shape, axes, device, *, potential, stepped):
-    """Stand for CUDA's tuner: SLOTS points a thread, the widest tile."""
-    return SLOTS, SLOTS if axes == GRID_AXES else None, None, True
+    return pass_tuning.Choice(pass_tuning.Step.PASSES, line, column)
 
 
 @pytest.fixture(params=["CUPY", "CL"])
@@ -71,13 +71,7 @@ def gpu(request, monkeypatch):
     backend = get_backend(request.param)
     if backend._fused_axis is None:
         pytest.skip("the passes serve GPUs alone")
-    if request.param == "CUPY":
-        # Not importable without CuPy.
-        from NLSE.backends import cuda_tuning
-
-        monkeypatch.setattr(cuda_tuning, "slots", fixed_slots)
-    else:
-        monkeypatch.setattr(cl_tuning, "choice", fixed_choice)
+    monkeypatch.setattr(pass_tuning, "choice", fixed_choice)
     return backend
 
 

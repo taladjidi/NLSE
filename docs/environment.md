@@ -32,7 +32,7 @@ created when first needed.
 | `cpu_blocking.lock` | The process measuring `cpu_blocking.json` | While it measures |
 | `cpu_kernels.json` | The native CPU kernels' task sizes | At the first import on a machine |
 | `cpu_kernels.lock` | The process measuring `cpu_kernels.json` | While it measures |
-| `cuda_tuning.json` | The CUDA fused-axis passes' points per thread and column tile, per device and grid | By the first CUPY run on a grid the passes serve |
+| `cuda_tuning.json` | The CUDA fused-axis passes' shapes, or that cuFFT is faster, per device and grid | By the first CUPY run on a grid the passes serve |
 | `cuda_tuning.lock` | The process measuring `cuda_tuning.json` | While it measures |
 | `cl_tuning.json` | The OpenCL fused-axis passes' shapes, or that VkFFT is faster, per device and grid | By the first OpenCL run on a GPU of a grid the passes serve |
 | `cl_tuning.lock` | The process measuring `cl_tuning.json` | While it measures |
@@ -91,25 +91,19 @@ import's own under `NLSE_FORCE_TUNING=1`. A process that finds
 `cpu_kernels.lock` held runs on the kernels' default task sizes for its whole
 lifetime: it measures at import only, and does not try again.
 
-`cuda_tuning.json` is `{"version": "3", "entries": {key: entry}}`, the key
-`<device> <shape> <axes>D[ V] CUDA <runtime>`: the device's name, the grid,
-the transformed axes, ` V` when the run has a potential, and the CUDA
-runtime's version. An entry is `{"line": int, "column": int | null, "tile": int | null,
-"serve": bool, "timestamp": ISO 8601}`: the points each thread holds along a
-line and along a column, the columns a col_pass block takes (both null for a
-batch of lines), and, for a batch of lines, whether the passes serve it rather
-than cuFFT. A file of another version is measured again.
-
-`cl_tuning.json` is `{"version": "1", "entries": {key: entry}}`, the key
-`<platform> <device> <shape> <axes>D[ V] driver <version>`, read as
-`cuda_tuning.json`'s. An entry is `{"line": shape | null, "column": shape |
-null, "timestamp": ISO 8601}`, a shape being `[length, points per work-item,
-columns per group, planes, pad shift]`: planes is 2 where the real and
-imaginary parts cross local memory at once, 1 in turn; the pad shift is s for
-one float of padding every 2^s, 0 for none. `line` is null where VkFFT's step
-was the faster, `column` also for a batch of lines. A shape past the device's
-limits, a file of another version or an entry older than 30 days is measured
-again.
+`cuda_tuning.json` and `cl_tuning.json` are `{"version": "5", "entries": {key:
+entry}}`, the key `<shape> <axes>D[ V][ pair| polariton] <device>`: the field's
+shape, the transformed axes, ` V` when the run has a potential, what a coupled
+run is, and the device: `<name> CUDA <runtime>`, or `<platform> <name> driver
+<version>` for OpenCL. An entry is `{"step": "passes" | "library", "line": shape
+| null, "column": shape | null, "timestamp": ISO 8601}`. `step` names the
+fastest: the fused-axis passes, or the backend's own step on cuFFT or VkFFT,
+whose shapes are null. A shape is `[length, points per thread, columns per
+group, planes, pad shift]`: planes is 2 where the real and imaginary parts cross
+local memory at once, 1 in turn; the pad shift is s for one float of padding
+every 2^s, 0 for none. `column` is null for a batch of lines too. A shape past
+the device's limits, a file of another version or an entry older than 30 days is
+measured again.
 
 `metal_tuning.json` is `{"version": "5", "entries": {key: entry}}`, the key
 `<device> <grid> VkFFT <version>`: the GPU's name, the grid of the Metal step

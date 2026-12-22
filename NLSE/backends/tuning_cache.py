@@ -1,7 +1,7 @@
 """The tuning caches' shared parts: reading, writing, freshness and the lock.
 
-Each tuner (``cpu_tuning``, ``metal_tuning``, ``cuda_tuning``, ``cl_tuning``)
-keeps its measurements in a JSON file of its own in the cache directory,
+Each tuner (``cpu_tuning``, ``metal_tuning``, and ``pass_tuning`` for CUDA and
+for OpenCL) keeps its measurements in a JSON file of its own in the cache directory,
 ``{"version": ..., "entries": {key: entry}}``, each entry stamped with the
 local time it was measured at. One process measures at a time, through a
 lock file beside the cache; ``cpu_wisdom`` takes the same lock for FFTW's

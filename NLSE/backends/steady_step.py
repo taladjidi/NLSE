@@ -1,14 +1,16 @@
-"""A steady step of a field's shape, as ``cuda_tuning`` and ``cl_tuning`` time it."""
+"""A steady step of a field's shape, as ``pass_tuning`` times it."""
 
 import functools
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 from ..kernels import fused_axis as fa
 from .backend import Splitting
-from .fused_axis import FusedAxisDevice
+
+if TYPE_CHECKING:
+    from .fused_axis import FusedAxisDevice
 
 # What the timed passes apply: the cost does not depend on the values. A run
 # with a potential is timed with one of the field's shape, each line its own.
@@ -30,7 +32,7 @@ class SteadyStep:
 
     def __init__(
         self,
-        device: FusedAxisDevice,
+        device: "FusedAxisDevice",
         shape: tuple,
         axes: int,
         *,
@@ -151,12 +153,22 @@ class SteadyStep:
         else:
             return functools.partial(_in_turn, self.column(column), self.line(line))
 
-    def pair_on_backend(self) -> Callable[[], Any]:
-        """Return a coupled pair's step on the backend's own path."""
-        backend, axes = self._device.backend, tuple(range(-self.axes, 0))
-        plan = backend.build_fft(self.field.shape, axes, self.field.dtype)[0]
+    def plans(self) -> list:
+        """Return the backend's plans of the field."""
+        axes = tuple(range(-self.axes, 0))
+        backend = self._device.backend
+        return backend.build_fft(self.field.shape, axes, self.field.dtype)
+
+    def on_library(self, plan: Any) -> Callable[[], Any]:
+        """Return the step on the backend's own path.
+
+        Args:
+            plan (Any): The first of ``plans``.
+        """
+        if self.stepped is fa.Stepped.FIELD:
+            return self._device.library_step(self.field, self.V, self.axes, plan)
         return functools.partial(
-            backend.kernels.split_step_coupled_fused,
+            self._device.backend.kernels.split_step_coupled_fused,
             self.field,
             self._increment(),
             self.V,
