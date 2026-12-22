@@ -93,6 +93,8 @@ METAL_CONVOLUTION_PASSES = 9
 # sin+cos+exp, as this tool has always charged them (not re-derived here).
 PROPAGATOR_FLOPS = 6
 NONLINEAR_FLOPS = 14.0
+SLOPE_FLOPS = 12  # of the nonlinear term of an RK4 slope, charged as before
+RK4_STAGES = 4
 NONLINEAR_TRANSCENDENTALS = 1.0
 # The CPU's sine, cosine and exponential probe: the native step's frozen lossy
 # branch, one exp and one sincos an element. alpha (1/m) alternates in sign so
@@ -196,14 +198,13 @@ def step_cost(method, splitting, n, itemsize, path):
         flops = 2 * ffts + PROPAGATOR_FLOPS + NONLINEAR_FLOPS
         return moved[path], flops, NONLINEAR_TRANSCENDENTALS
 
-    if path == "mixed":
-        return MIXED_RK4_PASSES * c, 4 * (2 * ffts + 6 + 12), 4.0
     # RK4: four right-hand sides, each a transform pair plus an additive
     # nonlinear term, and the stage updates between them.
     rhs_b = 2 * f + 3 * c + 3 * c
-    rhs_f = 2 * ffts + 6 + 12
     stages = 5 * c + 6 * c + 6 * c + 5 * c
-    return (4 * rhs_b + stages, 4 * rhs_f, 4.0)
+    moved = MIXED_RK4_PASSES * c if path == "mixed" else RK4_STAGES * rhs_b + stages
+    flops = RK4_STAGES * (2 * ffts + PROPAGATOR_FLOPS + SLOPE_FLOPS)
+    return moved, flops, float(RK4_STAGES)
 
 
 # ── Ceiling probes ───────────────────────────────────────────────────────────
@@ -749,24 +750,21 @@ def step_path(simu, method):
     """
     from NLSE import Method
 
-    if simu._stepper.last == "SpectralStepper":
-        return "mixed"
-    # RK4 is charged its separate passes elsewhere: the callbacks in CUPY's
-    # slopes are not counted.
-    if method is not Method.SPLIT_STEP:
-        return "separate"
+    path = "separate"
     match simu._backend.name, simu._stepper.last:
-        case "CPU", _:
-            blocked = simu.plans[0].blocked_step() is not None
-            return "blocked" if blocked else "separate"
+        case _, "SpectralStepper":
+            path = "mixed"
+        case _ if method is not Method.SPLIT_STEP:
+            pass  # the callbacks in CUPY's slopes are not counted
+        case "CPU", _ if simu.plans[0].blocked_step() is not None:
+            path = "blocked"
         case _, "MetalStepper":
-            return metal_path(simu.NY)
+            path = metal_path(simu.NY)
         case _, "FusedAxisStepper":
-            return "fused"
+            path = "fused"
         case "CUPY", _:
-            return cufft_path(simu.plans[0])
-        case _:
-            return "separate"
+            path = cufft_path(simu.plans[0])
+    return path
 
 
 def cufft_path(plan):

@@ -600,6 +600,8 @@ def _fastest_spectral(
 ) -> tuple[Any, tuple]:
     """Return the spectral step on its fastest thread count, one of them 1.
 
+    One count at a time holds its buffers, each a field and more.
+
     Args:
         problem (tuple): ``(field, factors)`` from ``_tuning_problem``.
         shape (tuple): ``(NY, NX)``, which ``holds`` takes.
@@ -610,13 +612,18 @@ def _fastest_spectral(
     Returns:
         tuple: ``(_spectral_steps, arguments)`` of the step to duel.
     """
-    runs: list[tuple[Any, tuple]] = [
-        (_spectral_steps, (SpectralStep(shape, dtype, count), *problem))
-        for count in dict.fromkeys((*_thread_counts(threads), 1))
-    ]
-    for run, arguments in runs:
-        run(*arguments, 1)  # touches its buffers
-    return runs[_fastest(runs)]
+    counts = dict.fromkeys((*_thread_counts(threads), 1))
+    steps = [SpectralStep(shape, dtype, count) for count in counts]
+    best = [float("inf")] * len(steps)
+    for _ in range(ROUNDS):
+        for i, step in enumerate(steps):
+            _spectral_steps(step, *problem, 1)  # maps its buffers
+            seconds = _time_per_step(_spectral_steps, (step, *problem))
+            best[i] = min(best[i], seconds)
+            step.release()
+    fastest = steps[best.index(min(best))]
+    _spectral_steps(fastest, *problem, 1)
+    return _spectral_steps, (fastest, *problem)
 
 
 def _fastest_blocked(
@@ -1111,8 +1118,9 @@ def _settle(
         dict or None:
             The entry, whose step is also remembered for the rest of the process,
             with the ``fft_threads`` its transforms run on (``fft_threads``);
-            None for the unblocked step without an entry. While another process
-            measures nothing is remembered, and the grid is asked for again.
+            None for the unblocked step without an entry, which it stays on in
+            this process where memory runs out for the measurement. While another
+            process measures nothing is remembered, and the grid is asked for again.
     """
     settled = _settled_key(shape, dtype, threads)
     path = tuning_cache.cache_path(get_blocking_cache_path, LABEL)
@@ -1126,7 +1134,11 @@ def _settle(
     if _usable(cached, shape, threads):
         entry = cached
     elif measure:
-        entry = _measure_and_store(backend, shape, dtype, threads, path)
+        try:
+            entry = _measure_and_store(backend, shape, dtype, threads, path)
+        except MemoryError:
+            _SETTLED[settled] = None
+            return None
         if entry is None:
             _defer(settled)
             return None
@@ -1152,7 +1164,7 @@ def tune(backend: Any, shape: tuple, dtype: np.dtype, force: bool) -> dict | Non
     Returns:
         dict or None:
             The entry, as ``_measure`` documents it; None while another process
-            measures, and the grid runs unblocked in this one.
+            measures, or without the memory to, and the grid runs unblocked.
     """
     return _settle(backend, shape, dtype, available_threads(), force, measure=True)
 
@@ -1185,6 +1197,11 @@ def blocked_step(
         force = tuning_cache.forced_tuning()
         _settle(backend, shape, dtype, threads, force, TUNE_ON_FIRST_RUN or force)
     return _SETTLED.get(settled)
+
+
+def settled_step(shape: tuple, dtype: np.dtype) -> BlockedStep | SpectralStep | None:
+    """Return the step this process has settled on for a grid, measuring nothing."""
+    return _SETTLED.get(_settled_key(shape, dtype, available_threads()))
 
 
 def awaits_tuning(shape: tuple, dtype: np.dtype) -> bool:

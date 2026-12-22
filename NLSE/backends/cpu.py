@@ -14,7 +14,7 @@ import numpy.typing as npt
 from ..kernels import batching, cpu as kernels_cpu
 from ..kernels.cpu import BLOCKED_AXES, _takes_factors, _takes_potential
 from ..kernels.cpu_blocked import BlockedStep, _scratch
-from ..kernels.cpu_spectral import Program, RK4Program, SpectralStep
+from ..kernels.cpu_spectral import Program, RK4Program, SpectralStep, holds
 from . import cpu_fft, cpu_tuning, cpu_wisdom
 from .backend import NONLINEAR_SHARES, RUN_CACHE_SIZE, Backend, Method, Segment
 
@@ -217,11 +217,12 @@ class SpectralStepper:
 
         Returns:
             np.ndarray or None: The field, modified in place; None, nothing run, where
-            it is not one the step takes or ``retarget`` was given a linear part
-            that does not separate.
+            it is not one the step takes, ``retarget`` was given a linear part
+            that does not separate or there is no memory for the step's buffers.
 
         Raises:
             ValueError: If n_steps is below 1 or past the steps left.
+            MemoryError: If the buffers went after a member of the batch stepped.
         """
         if not 1 <= n_steps <= self._left:
             raise ValueError(f"a run of {n_steps} steps with {self._left} left")
@@ -239,10 +240,14 @@ class SpectralStepper:
                 closing=(program.closing[0], -half if closing else 0.0),
             )
             take = partial(self._step.run, program=program)
-        for plane, (V, medium) in zip(
-            field.reshape(-1, *self._step.shape), self._members, strict=True
-        ):
-            take(plane, V=V, medium=medium, n_steps=n_steps)
+        planes = field.reshape(-1, *self._step.shape)
+        for i, (V, medium) in enumerate(self._members):
+            try:
+                take(planes[i], V=V, medium=medium, n_steps=n_steps)
+            except MemoryError:
+                if i > 0:
+                    raise
+                return None
         self._left -= n_steps
         return field
 
@@ -495,14 +500,27 @@ class CPUBackend(Backend):
         every other segment: the solver steps those.
         """
         members = _spectral_members(segment)
-        if members is None:
-            return None
         grid = segment.field.shape[-len(BLOCKED_AXES) :]
+        # Before it is tuned: RK4 would wait for a split step it does not take.
+        if members is None or not holds(grid):
+            return None
         step = cpu_tuning.blocked_step(self, grid, segment.field.dtype)
         if not isinstance(step, SpectralStep):
             return None
         stepper = SpectralStepper(step, segment, members)
         return stepper if stepper.steps else None
+
+    def release_run_buffers(self, plans: list) -> None:
+        """Free the spectral step's buffers of a finished run's grids.
+
+        The step is the process's, kept for later runs; its buffers are of the
+        field's size, four of them after RK4.
+        """
+        for plan in plans:
+            grid = plan.shape[-len(BLOCKED_AXES) :]
+            step = cpu_tuning.settled_step(grid, plan.dtype)
+            if isinstance(step, SpectralStep):
+                step.release()
 
     @property
     def kernels(self) -> Any:
@@ -542,7 +560,7 @@ def tune_cpu_step(
             ``cpu_tuning.CONTROL_DRIFT``, the entry is not cached);
             ``timestamp``. None, measuring nothing, while another process
             tunes (it holds ``cpu_blocking.lock`` in the cache directory): call
-            again once it is done.
+            again once it is done. None too where memory runs out.
 
     Raises:
         ValueError: If ``shape`` is not two positive sizes or ``dtype`` not complex.

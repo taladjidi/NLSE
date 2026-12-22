@@ -6,10 +6,14 @@
 #include "kernels.h"
 #include "kernels_simd.h"
 #include "kernels_transform.h"
+#include "nlse_cpu_spectral.h"
 #include "spectral.h"
 
 namespace nlse::kernels::NLSE_ISA {
 namespace {
+
+// The row transform's level across lanes joins lanes^2 points.
+static_assert(NLSE_CPU_SPECTRAL_MIN_POINTS >= F32::lanes * F32::lanes);
 
 // __builtin_prefetch's arguments.
 constexpr int FOR_WRITE = 1;
@@ -51,20 +55,22 @@ void prefetch_rows(const Spectral<T> &run, const Block<T> &b, std::size_t i, Arr
 template <class T>
 void multiply(const Spectral<T> &run, const Block<T> &b, T *rows) {
     using F = Vector<T>;
-    const T *columns = run.columns + b.first, *offsets = run.offsets + b.first;
     for (std::size_t i = 0; i < b.inner; ++i) {
         const T *at = run.rows + 2 * (b.k * b.inner + i);
         const Complex<F> row{F(at[0]), F(at[1])};
         T *x = rows + i * b.row;
         if (run.offsets == nullptr) {
+            const T *columns = run.columns + b.first;
             for (std::size_t c = 0; c < b.row; c += SPLIT<T>) {
                 put(x + c, get(x + c) * (row * get(columns + c)));
             }
         } else if (run.columns == nullptr) {
+            const T *offsets = run.offsets + b.first;
             for (std::size_t c = 0; c < b.row; c += SPLIT<T>) {
                 put(x + c, get(x + c) * (row + get(offsets + c)));
             }
         } else {
+            const T *columns = run.columns + b.first, *offsets = run.offsets + b.first;
             for (std::size_t c = 0; c < b.row; c += SPLIT<T>) {
                 put(x + c, get(x + c) * ((row + get(offsets + c)) * get(columns + c)));
             }
@@ -225,8 +231,8 @@ void middle(const Spectral<T> &run, std::size_t y, std::size_t radix, T *x, T *l
     for (std::size_t i = 0; i < rest; i += CHUNK) {
         const std::size_t count = std::min(CHUNK, rest - i);
         if constexpr (PASS != RowPass::Enter) {
-            inverse_last<false>(radix, x + i * SPLIT<T>, rest * SPLIT<T>, legs, LEG, count,
-                                run.twiddles);
+            inverse_last(radix, x + i * SPLIT<T>, rest * SPLIT<T>, legs, LEG, count,
+                         run.twiddles);
         }
         for (std::size_t k = 0; k < radix; ++k) {
             const std::size_t first = y * run.nx + (k * rest + i) * W;
@@ -239,7 +245,7 @@ void middle(const Spectral<T> &run, std::size_t y, std::size_t radix, T *x, T *l
                 run.kernels->slope_split(leg, leg, scale, potential_at(run, first),
                                          run.complex_potential, run.scalars, count * W);
             } else {
-                write_field<PASS == RowPass::Add>(field, leg, count);
+                write_field<PASS != RowPass::Leave>(field, leg, count);
                 step_field(run, first, first + count * W);
             }
         }
@@ -250,9 +256,27 @@ void middle(const Spectral<T> &run, std::size_t y, std::size_t radix, T *x, T *l
     }
 }
 
+// `outer` groups of the state at p, `step` Ts apart, less those of the rows `x`,
+// a group into their vectors, onto `group`: x forward on its levels first.
+template <class T>
+void subtract_rows(const Spectral<T> &run, const T *p, std::size_t step, const T *x,
+                   std::size_t x_step, const T *lane_twiddles, T *group) {
+    constexpr std::size_t W = Vector<T>::lanes, GROUP = W * SPLIT<T>;
+    for (std::size_t k = 0; k < run.outer; ++k) {
+        forward_lanes(x + k * x_step, group + k * GROUP, lane_twiddles);
+    }
+    forward_first(run.outer, group, GROUP, group, GROUP, W, run.twiddles);
+    for (std::size_t k = 0; k < run.outer; ++k) {
+        for (std::size_t c = k * GROUP; c < (k + 1) * GROUP; c += SPLIT<T>) {
+            put(group + c, get(p + k * step + c - k * GROUP) - get(group + c));
+        }
+    }
+}
+
 // Rows j, j + inner, ... of the state on their last levels back to the frequencies
 // along x, `x` theirs, x_step Ts apart: across the rows, then across lanes.
-template <class T>
+// SINCE: of the state less what x holds, close_rows' input.
+template <bool SINCE, class T>
 void open_rows(const Spectral<T> &run, std::size_t j, T *x, std::size_t x_step, bool writes) {
     constexpr std::size_t W = Vector<T>::lanes, GROUP = W * SPLIT<T>;
     const std::size_t step = run.ny / run.outer * run.stride, at = j * run.stride;
@@ -265,7 +289,13 @@ void open_rows(const Spectral<T> &run, std::size_t j, T *x, std::size_t x_step, 
                 if (writes) prefetch(run.into + next + c);
             }
         }
-        inverse_last<false>(run.outer, run.state + at + g, step, group, GROUP, W, run.twiddles);
+        if constexpr (SINCE) {
+            subtract_rows(run, run.state + at + g, step, x + g, x_step, run.lane_twiddles + g,
+                          group);
+            inverse_last(run.outer, group, GROUP, group, GROUP, W, run.twiddles);
+        } else {
+            inverse_last(run.outer, run.state + at + g, step, group, GROUP, W, run.twiddles);
+        }
         for (std::size_t k = 0; k < run.outer; ++k) {
             inverse_lanes(group + k * GROUP, x + k * x_step + g, run.lane_twiddles + g);
         }
@@ -286,14 +316,26 @@ void close_rows(const Spectral<T> &run, std::size_t j, const T *x, std::size_t x
     }
 }
 
+// Rows j, j + inner, ... of the field forward, `x` theirs as close_rows takes them.
+template <class T>
+void read_rows(const Spectral<T> &run, std::size_t j, T *x, std::size_t x_step, T *legs) {
+    const std::size_t vectors = run.nx / Vector<T>::lanes, radix = first_radix(vectors);
+    for (std::size_t k = 0; k < run.outer; ++k) {
+        const std::size_t y = j + k * (run.ny / run.outer);
+        middle<RowPass::Enter>(run, y, radix, x + k * x_step, legs);
+        forward_levels(x + k * x_step, vectors / radix, 1, radix, 0, run.twiddles);
+    }
+}
+
 // The pass on rows j, j + inner, ...: `outer` of them.
 template <RowPass PASS, class T>
 void rows(const Spectral<T> &run, std::size_t j, T *scratch) {
     const std::size_t vectors = run.nx / Vector<T>::lanes, radix = first_radix(vectors);
     const std::size_t rest = vectors / radix, x_step = run.stride;
     T *const legs = scratch + run.outer * x_step;
+    if constexpr (PASS == RowPass::Settle) read_rows(run, j, scratch, x_step, legs);
     if constexpr (PASS != RowPass::Enter) {
-        open_rows(run, j, scratch, x_step, PASS == RowPass::Slope);
+        open_rows<PASS == RowPass::Settle>(run, j, scratch, x_step, PASS == RowPass::Slope);
     }
     for (std::size_t k = 0; k < run.outer; ++k) {
         const std::size_t y = j + k * (run.ny / run.outer);
@@ -347,6 +389,8 @@ void spectral_rows(const Spectral<T> &run, RowPass pass, std::size_t task, T *sc
         return rows<RowPass::Leave>(run, task, scratch);
     case RowPass::Add:
         return rows<RowPass::Add>(run, task, scratch);
+    case RowPass::Settle:
+        return rows<RowPass::Settle>(run, task, scratch);
     case RowPass::Slope:
         return rows<RowPass::Slope>(run, task, scratch);
     }

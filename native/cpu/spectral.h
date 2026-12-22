@@ -1,15 +1,5 @@
 // The split step on a power-of-two grid held transformed along x between steps
 // (spectral.cpp): what its two passes read, and where each ISA's are.
-//
-// The transforms are radix-4, one radix-8 where the length is no power of 4,
-// on vectors: the levels run across them, so nothing is shuffled but the
-// lanes of the row transform's last level, and leave the frequencies in
-// bit-reversed order, which the propagator's factors are put in. Forward then
-// inverse, the order cancels.
-//
-// The row pass takes the column transform's outermost level, on the `outer`
-// rows it joins, so that the column pass works on one of `outer` blocks at a
-// time: a whole column of a 4096 grid leaves L2.
 #pragma once
 
 #include <algorithm>
@@ -35,7 +25,9 @@ constexpr std::size_t TWIDDLES = 3;
 constexpr std::size_t CHUNK_BYTES = 2048;
 constexpr std::size_t LEGS = 8;
 
-// The radix of the outermost level of n points, 8 where n is no power of 4.
+// The radix of the outermost level of n points, 8 where n is no power of 4; the
+// others are radix-4. The row pass takes the columns' outermost level, so that
+// the column pass works on a block at a time: a whole column of 4096 leaves L2.
 constexpr std::size_t first_radix(std::size_t n) {
     std::size_t radix = n;
     while (radix > LEGS) radix /= 4;
@@ -48,6 +40,7 @@ enum class RowPass : int {
     Turn,   // state = FFT(N(IFFT(state))), by its increment at complex64
     Leave,  // field = N(IFFT(state))
     Add,    // field = N(field + IFFT(state)): the state is an increment
+    Settle,  // field = N(field + IFFT(state - FFT(field))), the field it entered from
     Slope,  // into = FFT(slope(IFFT(state))), RK4's nonlinear one
 };
 

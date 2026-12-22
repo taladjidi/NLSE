@@ -5,26 +5,14 @@
 
 #include <cstddef>
 
+#include "kernels_group.h"
+#include "kernels_math.h"
 #include "kernels_simd.h"
 #include "spectral.h"
 
 namespace nlse::kernels::NLSE_ISA {
 
-constexpr double SQRT_HALF = 0.70710678118654752440;  // cos(pi/4)
 constexpr std::size_t BIT_REVERSED_8[8] = {0, 4, 2, 6, 1, 5, 3, 7};
-
-template <class T>
-struct VectorOf;
-template <>
-struct VectorOf<float> {
-    using type = F32;
-};
-template <>
-struct VectorOf<double> {
-    using type = F64;
-};
-template <class T>
-using Vector = typename VectorOf<T>::type;
 
 template <class F>
 struct Complex {
@@ -37,12 +25,13 @@ constexpr std::size_t SPLIT = 2 * Vector<T>::lanes;
 
 template <class T, class F = Vector<T>>
 Complex<F> get(const T *p) {
-    return {load(p), load(p + F::lanes)};
+    Complex<F> x;
+    load_split(p, x.re, x.im);
+    return x;
 }
 template <class T, class F>
 void put(T *p, Complex<F> x) {
-    store(p, x.re);
-    store(p + F::lanes, x.im);
+    store_split(p, x.re, x.im);
 }
 template <class F>
 Complex<F> operator+(Complex<F> a, Complex<F> b) {
@@ -192,7 +181,7 @@ void forward8(const T *in, std::size_t in_step, T *out, std::size_t out_step,
         }
     }
 }
-template <bool ADD, class T>
+template <class T>
 void inverse8(const T *in, std::size_t in_step, T *out, std::size_t out_step,
               std::size_t count) {
     for (std::size_t i = 0; i < count * SPLIT<T>; i += SPLIT<T>) {
@@ -201,7 +190,7 @@ void inverse8(const T *in, std::size_t in_step, T *out, std::size_t out_step,
             x[BIT_REVERSED_8[k]] = swapped(get(in + k * in_step + i));
         }
         dft(x);
-        for (std::size_t k = 0; k < 8; ++k) leave<ADD>(out + k * out_step + i, swapped(x[k]));
+        for (std::size_t k = 0; k < 8; ++k) put(out + k * out_step + i, swapped(x[k]));
     }
 }
 
@@ -214,13 +203,13 @@ void forward_first(std::size_t radix, const T *in, std::size_t in_step, T *out,
         forward4<true, ADD>(in, in_step, out, out_step, count, twiddles);
     }
 }
-template <bool ADD, class T>
+template <class T>
 void inverse_last(std::size_t radix, const T *in, std::size_t in_step, T *out,
                   std::size_t out_step, std::size_t count, const T *twiddles) {
     if (radix == 8) {
-        inverse8<ADD>(in, in_step, out, out_step, count);
+        inverse8(in, in_step, out, out_step, count);
     } else {
-        inverse4<true, ADD>(in, in_step, out, out_step, count, twiddles);
+        inverse4<true, false>(in, in_step, out, out_step, count, twiddles);
     }
 }
 

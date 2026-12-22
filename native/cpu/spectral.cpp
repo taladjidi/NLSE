@@ -6,6 +6,7 @@
 #include <bit>
 #include <cmath>
 #include <cstddef>
+#include <iterator>
 #include <new>
 #include <numbers>
 
@@ -40,6 +41,16 @@ constexpr std::size_t TASK_ROWS = 4;
 // Fields RK4's stages take besides the state: the next one's, a slope and the
 // sum of the slopes.
 constexpr std::size_t STAGE_FIELDS = 3;
+
+// What each of the four stages does with its slope.
+constexpr Stage STAGES[] = {Stage::First, Stage::Middle, Stage::Middle, Stage::Last};
+
+// The lengths of a row pass without a nonlinear step.
+constexpr double NOTHING[2] = {0, 0};
+
+// Points along an axis and parts of the largest plan: its bytes stay below 2^63.
+constexpr std::size_t MAX_POINTS = std::size_t{1} << 28;
+constexpr std::size_t MAX_PARTS = std::size_t{1} << 20;
 
 // The frequency of row b of a bit-reversed transform, in turns.
 double turns(std::size_t b) {
@@ -78,6 +89,7 @@ template <class T>
 struct Plan {
     Spectral<T> run{};
     std::size_t parts = 0, scratch_size = 0;
+    bool entered = false;  // whether the run has left its first pass, which may write the field
     T *memory = nullptr;  // one allocation, all below in it
     T *scratch = nullptr, *twiddles = nullptr, *lane_twiddles = nullptr;
     T *rows = nullptr, *columns = nullptr, *offsets = nullptr;  // one of each a sub-step
@@ -264,6 +276,27 @@ bool complete(const nlse_cpu_spectral_run &run) {
     return whole;
 }
 
+template <class T>
+int enter(Plan<T> &plan, const double (&lengths)[2]) {
+    const int status = run_rows(plan, RowPass::Enter, lengths);
+    plan.entered = plan.entered || status == NLSE_CPU_OK;
+    return status;
+}
+
+// The pass a run closes on. There and back a complex64 field loses 3e-8 of its
+// norm, always the same way, so a run by increments adds the field its change.
+RowPass leaving(bool one, bool increments) {
+    if (one) return RowPass::Add;
+    return increments ? RowPass::Settle : RowPass::Leave;
+}
+
+// What a run returns, `status` its last pass's.
+template <class T>
+int outcome(const Plan<T> &plan, int status) {
+    if (status == NLSE_CPU_OK) return NLSE_CPU_OK;
+    return plan.entered ? NLSE_CPU_HALF_RUN : NLSE_CPU_NO_THREADS;
+}
+
 // `turns` consecutive sub-steps of the run from sub-step `first` on, from the
 // field and back to it, with `opening` before them and `closing` after the last.
 template <class T>
@@ -275,7 +308,7 @@ int run_turns(Plan<T> &plan, const nlse_cpu_spectral_run &run, std::size_t first
     const bool add = increments && turns == 1;
     s.accumulate = increments && !add;
     const double before[2] = {opening, 0};
-    int status = run_rows(plan, RowPass::Enter, before);
+    int status = enter(plan, before);
     for (std::size_t turn = 0; status == NLSE_CPU_OK && turn < turns; ++turn) {
         const std::size_t k = (first + turn) % run.substeps;
         s.rows = plan.rows + 2 * k * s.ny;
@@ -287,7 +320,7 @@ int run_turns(Plan<T> &plan, const nlse_cpu_spectral_run &run, std::size_t first
         }
     }
     if (status == NLSE_CPU_OK) {
-        status = run_rows(plan, add ? RowPass::Add : RowPass::Leave, closing);
+        status = run_rows(plan, leaving(add, increments), closing);
     }
     return status;
 }
@@ -296,6 +329,7 @@ int run_turns(Plan<T> &plan, const nlse_cpu_spectral_run &run, std::size_t first
 template <class T, class Run>
 void put_medium(Plan<T> &plan, T *field, const Run &run) {
     Spectral<T> &s = plan.run;
+    plan.entered = false;
     s.state = s.into = plan.memory;
     s.field = field;
     s.potential = static_cast<const T *>(run.potential);
@@ -318,18 +352,16 @@ int execute(Plan<T> &plan, T *field, const nlse_cpu_spectral_run &run) {
     } else {
         status = run_turns(plan, run, 0, run.n_steps * run.substeps, run.opening, run.closing);
     }
-    return status == NLSE_CPU_OK ? NLSE_CPU_OK : NLSE_CPU_NO_THREADS;
+    return outcome(plan, status);
 }
 
 // Stage `index` of the four of a step of h: y' = L y + slope(y) in the mixed
 // domain, the row pass its second term, the column pass its first and the sums.
 template <class T>
-int run_stage(Plan<T> &plan, int index, double h) {
-    constexpr Stage KINDS[] = {Stage::First, Stage::Middle, Stage::Middle, Stage::Last};
+int run_stage(Plan<T> &plan, std::size_t index, double h) {
     const double reach[] = {h / 2, h / 2, h, h / 6};  // of the slope the next field takes
-    constexpr double NOTHING[2] = {0, 0};
     Spectral<T> &s = plan.run;
-    const Stage kind = KINDS[index];
+    const Stage kind = STAGES[index];
     T *const following = plan.stages;
     s.state = kind == Stage::First ? s.base : following;
     s.next = kind == Stage::Last ? s.base : following;
@@ -342,8 +374,6 @@ int run_stage(Plan<T> &plan, int index, double h) {
 
 template <class T>
 int execute_rk4(Plan<T> &plan, T *field, const nlse_cpu_spectral_rk4_run &run) {
-    constexpr int STAGES = 4;
-    constexpr double NOTHING[2] = {0, 0};
     Spectral<T> &s = plan.run;
     const std::size_t size = state_size(s);
     if (plan.stages == nullptr) plan.stages = allocate<T>(STAGE_FIELDS * size);
@@ -359,21 +389,22 @@ int execute_rk4(Plan<T> &plan, T *field, const nlse_cpu_spectral_rk4_run &run) {
     s.slopes = plan.stages + size;
     s.sum = s.slopes + size;
     // One complex64 step adds its increment to the field, as execute's.
-    const bool add = sizeof(T) == sizeof(float) && run.n_steps == 1;
+    const bool single = sizeof(T) == sizeof(float), add = single && run.n_steps == 1;
     s.keep = add ? T(0) : T(1);
-    int status = run_rows(plan, RowPass::Enter, NOTHING);
-    for (std::size_t i = 0; status == NLSE_CPU_OK && i < STAGES * run.n_steps; ++i) {
-        status = run_stage(plan, static_cast<int>(i % STAGES), run.h);
+    int status = enter(plan, NOTHING);
+    for (std::size_t i = 0; status == NLSE_CPU_OK && i < std::size(STAGES) * run.n_steps; ++i) {
+        status = run_stage(plan, i % std::size(STAGES), run.h);
     }
     s.state = s.base;
     if (status == NLSE_CPU_OK) {
-        status = run_rows(plan, add ? RowPass::Add : RowPass::Leave, NOTHING);
+        status = run_rows(plan, leaving(add, single), NOTHING);
     }
-    return status == NLSE_CPU_OK ? NLSE_CPU_OK : NLSE_CPU_NO_THREADS;
+    return outcome(plan, status);
 }
 
 bool taken(std::size_t points) {
-    return points >= NLSE_CPU_SPECTRAL_MIN_POINTS && std::has_single_bit(points);
+    return points >= NLSE_CPU_SPECTRAL_MIN_POINTS && points <= MAX_POINTS &&
+           std::has_single_bit(points);
 }
 
 }  // namespace
@@ -386,7 +417,7 @@ struct nlse_cpu_spectral_plan {
 nlse_cpu_spectral_plan *nlse_cpu_spectral_create(size_t ny, size_t nx, size_t complex_bytes,
                                                  size_t parts) {
     const bool single = complex_bytes == 2 * sizeof(float);
-    if (!taken(ny) || !taken(nx) || parts == 0 ||
+    if (!taken(ny) || !taken(nx) || parts == 0 || parts > MAX_PARTS ||
         (!single && complex_bytes != 2 * sizeof(double))) {
         return nullptr;
     }
