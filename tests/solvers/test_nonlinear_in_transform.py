@@ -618,7 +618,7 @@ def test_a_new_step_does_not_rebuild_the_operator(monkeypatch, backend):
 def test_a_new_step_computes_no_grid_factor_before_its_grid_is_read(
     monkeypatch, backend
 ):
-    """The passes of one axis each never read it."""
+    """One-axis passes never read it; read late, it is still the solver's as built."""
     simu = make(NLSE, backend, n=N)
     calls = []
     factors = propagator_module._increment_factors
@@ -629,7 +629,10 @@ def test_a_new_step_computes_no_grid_factor_before_its_grid_is_read(
     )
     step = simu._built_step(np.dtype(np.complex64), DELTA_Z)
     assert not calls, "computed with the step"
-    assert step.grid is not None and len(calls) == 1
+    expected = make(NLSE, backend, n=N)._build_propagator(np.complex64, DELTA_Z)
+    simu.k = 2 * simu.k
+    got = as_numpy(simu, step.grid)
+    assert np.array_equal(got, as_numpy(simu, expected)), "not at the step's own k"
 
 
 class EdgeLoss(NLSE):
@@ -642,7 +645,7 @@ class EdgeLoss(NLSE):
 
 
 def test_a_grid_past_the_factor_bound_is_built_whole(backend):
-    """Factors past the bound are declined: expm1 of the grid, to a last place."""
+    """Factors past the bound are declined: expm1 of the grid, rounded once."""
     simu = make(EdgeLoss, backend, n=N)
     planes = simu._dispersion_planes()[1]
     assert propagator_module._increment_planes(planes, DELTA_Z) is None, (
@@ -651,4 +654,4 @@ def test_a_grid_past_the_factor_bound_is_built_whole(backend):
     operator = np.asarray(simu._compute_propagator_rk4(), np.complex128)
     expected = np.expm1(operator * DELTA_Z).astype(np.complex64)
     got = as_numpy(simu, simu._build_propagator(np.complex64, DELTA_Z))
-    assert np.all(np.abs(got - expected) <= np.finfo(np.float32).eps * np.abs(expected))
+    assert np.array_equal(got, expected)
