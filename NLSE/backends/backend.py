@@ -53,7 +53,7 @@ NONLINEAR_SHARES = {
     Splitting.YOSHIDA: (0.5, 0.5),
 }
 # Step sizes a native stepper keeps the runs of (Stepper.retarget): the
-# solver's PROPAGATOR_CACHE_SIZE (solvers/nlse.py), whose propagators they bind.
+# solver's PROPAGATOR_CACHE_SIZE (solvers/propagator.py), whose propagators they bind.
 RUN_CACHE_SIZE = 8
 # rk4_accumulate's weight in a bare increment step, A += 1 * increment
 # (dimensionless; NLSE._steps_by_increment): 1 * x is exact, so A + increment rounds
@@ -122,19 +122,34 @@ def _dtype_key(dtype: Any) -> str:
         return str(dtype)
 
 
+def multiplier_of(propagator: Any) -> Any:
+    """Return what a kernel multiplies the spectrum by, built here if it was not.
+
+    Args:
+        propagator (Any): A ``StepPropagator`` (solvers/propagator.py), or the array.
+    """
+    return getattr(propagator, "multiplier", propagator)
+
+
 @dataclass(frozen=True)
 class LinearStep:
     """One linear sub-step of a segment's steps, as the solver's kernels take it."""
 
     delta_z: float
-    # What the kernel multiplies the spectrum by: the twin carrying 1/N where
-    # unnorm_ifft, as the solver's _fused_propagator says.
-    propagator: Any
+    linear: Any  # what multiplier_of takes
     unnorm_ifft: bool
     # (rows, columns) of it from _propagator_factors, (rows, columns, offsets)
     # where the field steps by increment, or None where the dispersion has a
     # cross term or the propagator is not one the solver built.
     factors: tuple | None
+
+    @property
+    def propagator(self) -> Any:
+        """What the kernel multiplies the spectrum by: over N where unnorm_ifft.
+
+        Read it only without factors: reading builds it.
+        """
+        return multiplier_of(self.linear)
 
 
 @dataclass(frozen=True)
@@ -285,19 +300,21 @@ class Backend(ABC):
 
     # kernels.split_step_fused(A, propagator, V_scaled, dz, alpha, g, Isat,
     #     splitting, plan, unnorm_ifft=False, factors=None): a whole one-component
-    # split step without returning to Python; factors() returns the propagator
-    # as (rows, columns) of one grid, or None.
+    # split step without returning to Python; propagator is what multiplier_of
+    # takes, and factors() returns it as (rows, columns) of one grid, or None.
     has_fused_split_step = False
 
     # kernels.linear_nonlinear_step(A, propagator, plan, V_scaled, dz, alpha, g,
     #     Isat, factors=None) -> bool: both steps in fewer passes (cuFFT store
     # callback on CUPY, blocked passes on CPU). False, A untouched, where it cannot;
-    # factors() returns the propagator as (rows, columns) or None.
+    # propagator is what multiplier_of takes, and factors() returns it as
+    # (rows, columns) or None.
     has_linear_nonlinear_step = False
 
     # kernels.blocked_linear_step(A, propagator, plan, factors) -> bool: the
     # linear step alone, plane by plane of a 2D transform, in fewer passes;
-    # False, A untouched, where it cannot. factors() returns each plane's
+    # False, A untouched, where it cannot. propagator is a StepPropagator, of
+    # which it reads the shape; factors() returns each plane's
     # (rows, columns), plus offsets where the field steps by increment, or None.
     has_blocked_linear_step = False
 
@@ -457,6 +474,15 @@ class Backend(ABC):
 
         """
         pass
+
+    def cast(self, array: Any, dtype: np.dtype) -> Any:
+        """Return a device array at dtype, itself if it has it, without the host.
+
+        Args:
+            array (Any): Array on device.
+            dtype (np.dtype): The dtype, numpy's.
+        """
+        return array if array.dtype == dtype else array.astype(dtype)
 
     @abstractmethod
     def _build_fft(

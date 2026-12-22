@@ -220,17 +220,15 @@ def _trial_propagation(simu: NLSE, A: np.ndarray, step: float, count: int):
     dtype = simu._field_dtype(A)
     trial = simu._backend.copy_field(A)
     scratch = simu._backend.allocate_real_field(trial.shape, simu._real_dtype(dtype))
-    # The propagator is built from the step, so a trial at another step needs
-    # its own, and the run's has to come back whatever happens.
+    # The propagator is built from the step, so a trial at another needs its own.
+    linear = simu._handed_to("_split_step", simu._step_for(dtype, step))
     with simu._trial_state_kept():
-        simu.propagator = simu._build_propagator(dtype, step)
-        simu._update_propagator_fft()
         for _ in range(count):
             trial = simu._split_step(
                 trial,
                 scratch,
                 simu.V,
-                simu.propagator,
+                linear,
                 simu.plans,
                 step,
                 Splitting.STRANG,

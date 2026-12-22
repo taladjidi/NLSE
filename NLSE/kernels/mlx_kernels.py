@@ -15,7 +15,7 @@ from typing import Any
 import mlx.core as mx
 import numpy as np
 
-from ..backends.backend import Splitting
+from ..backends.backend import Splitting, multiplier_of
 from . import moments, templating
 from .batching import (
     check_device_map,
@@ -1303,7 +1303,7 @@ def split_step_fused(
 
     Args:
         A (mx.array): The field to propagate.
-        propagator (mx.array): P - 1, the propagator less 1: the step adds IFFT((P - 1) FFT(A)).
+        propagator (StepPropagator or mx.array): P - 1, the propagator less 1: the step adds IFFT((P - 1) FFT(A)).
         V_scaled (mx.array or None): Pre-scaled potential (V * k/2), or None.
         dz (float): Nonlinear step (whole for Lie, half for Strang).
         alpha (float): Loss coefficient (half of total).
@@ -1333,8 +1333,7 @@ def split_step_fused(
             splitting, V_scaled is not None, axes, mode
         )
     fn = _SPLIT_STEP_CACHE[key]
-    if built is not None:
-        propagator = built
+    propagator = multiplier_of(propagator) if built is None else built
     if V_scaled is not None:
         return fn(
             A,

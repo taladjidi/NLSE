@@ -81,7 +81,7 @@ void forward_rows(void *context, std::size_t k) {
 }
 
 // Column j's factor along y: the row factor, plus the column's offset where the
-// step is the increment's, M = (r[ky] + u[kx]) s[kx] (NLSE/solvers/nlse.py).
+// step is the increment's, M = (r[ky] + u[kx]) s[kx] (NLSE/solvers/propagator.py).
 template <class T>
 void multiply_column(const Step<T> &s, T *row, std::size_t column) {
     const auto &kernels = table<T>();

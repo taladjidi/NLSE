@@ -212,10 +212,12 @@ def test_a_very_weak_field_is_normalized(backend):
 
 def test_the_separability_residual_reads_every_slab(monkeypatch):
     """Slabs of two rows over five: zero when separable, the cross term when not."""
-    from NLSE.solvers import nlse
+    from NLSE.solvers import propagator
 
     ny, *rest_shape = SLAB_VOLUME
-    monkeypatch.setattr(nlse, "SEPARABLE_SLAB_POINTS", SLAB_ROWS * np.prod(rest_shape))
+    monkeypatch.setattr(
+        propagator, "SEPARABLE_SLAB_POINTS", SLAB_ROWS * np.prod(rest_shape)
+    )
     rng = np.random.default_rng(0)
     first = rng.standard_normal(ny) + 1j * rng.standard_normal(ny)
     rest = rng.standard_normal(rest_shape) + 1j * rng.standard_normal(rest_shape)

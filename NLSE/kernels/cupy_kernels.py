@@ -13,7 +13,7 @@ from pathlib import Path
 import cupy as cp
 import numpy as np
 
-from ..backends.backend import INCREMENT_WEIGHT, Splitting
+from ..backends.backend import INCREMENT_WEIGHT, Splitting, multiplier_of
 from . import moments, templating
 from .batching import (
     RESERVOIR_FIELDS,
@@ -885,9 +885,9 @@ class CUDAKernels:
 
         Args:
             A (cp.ndarray): Field, modified in place.
-            propagator (cp.ndarray):
+            propagator (StepPropagator or cp.ndarray):
                 Propagator pre-divided by the transform size: the inverse
-                transform here does not normalize.
+                transform here does not normalize. Read where factors has none.
             plan (_CuFFTPlan): Pre-built FFT plan.
             V_scaled (cp.ndarray or None): Pre-scaled potential, or None.
             dz (float): Distance the nonlinear step advances by.
@@ -913,7 +913,7 @@ class CUDAKernels:
         built = None if factors is None else factors()
         out = plan.increment if A.dtype == np.complex64 else A
         if built is None or not plan.fft_propagate_separable(A, out, *built):
-            self.fft_propagate(plan, A, out, propagator)
+            self.fft_propagate(plan, A, out, multiplier_of(propagator))
         plan.ifft_nonlinear(out, A, V_scaled, dz, alpha, g, Isat)
         return True
 
