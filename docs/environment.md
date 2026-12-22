@@ -118,7 +118,7 @@ waits up to 60 s, once, then reads the file again.
 name, the grid of the Metal step (`NYxNX`, `1xNX` for a line, `NYxNXxNZ`), the fields
 it was timed on (2 for a batch of planes the fused passes may step, 1 for all else),
 VkFFT's version as an integer and the library's ABI, for example
-`Apple M3 Max 1024x1024 x1 VkFFT 10304 libnlse_metal ABI 24` for VkFFT 1.3.4. An entry is
+`Apple M3 Max 1024x1024 x1 VkFFT 10304 libnlse_metal ABI 25` for VkFFT 1.3.4. An entry is
 `{"coalesced_bytes": int, "fused_columns": int, "timestamp": ISO 8601}`: VkFFT's
 `coalescedMemory`, 8, 16, 32 or 64 B, the fastest as measured, and the columns a
 group of the fused column pass takes, 0 where the fused passes take over 95% of

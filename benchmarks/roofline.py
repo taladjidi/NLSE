@@ -85,8 +85,8 @@ FUSED_AXIS_PASSES = 4
 # The same of a split step in passes of one axis each (CUPY, CL): one pass a step,
 # the run's one more not counted (kernels/shared_source/fused_axis.h, axis_pass).
 ONE_AXIS_PASSES = 2
-# The same of an RK4 step there, four passes: what each stage reads and writes of
-# the field u, the stage's y, the sum s and the open slope p
+# The same of an RK4 step there and on MLX's fused columns, four passes: what each
+# stage reads and writes of the field u, the stage's y, the sum s and the open slope p
 # (kernels/shared_source/fused_axis.h, rk4_pass).
 ONE_AXIS_RK4_PASSES = (
     (2 + 2)  # u and p to s and p
@@ -767,7 +767,8 @@ def step_path(simu, method):
     Returns:
         str: "mixed" where the CPU ran in the mixed domain, either method,
             "one-axis" where CUPY or CL stepped in passes of one axis each, either
-            method, "in place" where the Metal step took two passes (`metal_path`),
+            method, or RK4 in those of the Metal step's fused columns, "in place"
+            where the Metal step took two passes (`metal_path`),
             "blocked" where it takes its three-pass split step, "fused" where
             the fused-axis passes of CUPY or CL stepped the last run, "callbacks"
             where CUPY's cuFFT store callbacks carry the propagator (forward
@@ -787,6 +788,10 @@ def step_path(simu, method):
         case _, "SpectralStepper":
             path = "mixed"
         case _, "OneAxisStepper" | "Rk4Stepper":
+            path = "one-axis"
+        case _, "MetalStepper" if (
+            method is Method.RK4 and metal_path(simu.NY) == "in place"
+        ):
             path = "one-axis"
         case _ if method is not Method.SPLIT_STEP:
             pass  # the callbacks in CUPY's slopes are not counted

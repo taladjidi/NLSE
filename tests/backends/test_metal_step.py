@@ -52,6 +52,7 @@ from NLSE.kernels.metal_step import (
     MAP_POTENTIAL,
     MAP_POTENTIAL2,
     METHOD_RK4,
+    PROPAGATOR_AXES,
     PROPAGATOR_GRID,
     PROPAGATOR_SEPARABLE,
     MetalStep,
@@ -645,12 +646,17 @@ def test_an_encode_without_a_command_buffer_is_refused(step):
         ({"n_linear": 4}, "n_linear"),
         ({"potential": 3}, "potential kind"),
         ({"potential": PotentialKind.REAL}, "potential map, which is not bound"),
-        ({"propagator": 2}, "propagator kind"),
+        ({"propagator": 3}, "propagator kind"),
+        ({"propagator": PROPAGATOR_AXES}, "RK4's alone"),
         ({"propagator": PROPAGATOR_GRID}, "never requested"),
         ({"open": float("inf")}, "not finite"),
         ({"close": float("nan")}, "not finite"),
         ({"method": 2}, "method must be 0 or 1"),
-        ({"method": METHOD_RK4}, "RK4 takes the GRID propagator"),
+        ({"method": METHOD_RK4}, "RK4 takes the GRID or the AXES propagator"),
+        (
+            {"method": METHOD_RK4, "propagator": PROPAGATOR_AXES},
+            "context of fused columns",
+        ),
     ],
     ids=lambda x: str(x),
 )
@@ -2237,5 +2243,133 @@ def test_a_fused_context_keeps_vkffts_step_on_a_grid_propagator():
             step, wave, run_params(1, after=(0.0,), propagator=PROPAGATOR_GRID)
         )
         assert relative_error(out, wave * grid[KY, KX]) <= PLANE_WAVE_TOL
+    finally:
+        step.close()
+
+
+# (ny, nx, columns): the test grid, then a group of columns exchanged whole and split.
+AXES_GRIDS = [(NY, NX, FUSED_COLUMNS), (64, 128, 64), (128, 64, 64), (32, 256, 256)]
+# id: (potential kind, alpha, grid medium).
+AXES_FORMS = {
+    "local": (PotentialKind.NONE, 0.0, False),
+    "real V, loss": (PotentialKind.REAL, LOSS_ALPHA, False),
+    "complex V": (PotentialKind.COMPLEX, 0.0, False),
+    "grid medium, real V": (PotentialKind.REAL, LOSS_ALPHA, True),
+}
+
+
+def fill_axes(step) -> np.ndarray:
+    """Fill step's operator with a random term per axis, and return their sum on the grid."""
+    rng = np.random.default_rng(31)
+    along_y, along_x = (-0.5j * RK4_D_MAX * rng.random(n) for n in step.shape)
+    step.rows()[...] = along_y / along_y.size
+    step.columns()[...] = along_x / along_x.size
+    return np.add.outer(along_y, along_x)
+
+
+@pytest.mark.parametrize("form", AXES_FORMS)
+@pytest.mark.parametrize(("ny", "nx", "columns"), AXES_GRIDS)
+def test_an_rk4_run_on_a_term_per_axis_matches_numpy(ny, nx, columns, form):
+    """Each member's steps: its own g, inv_isat and potential, or its medium's grids."""
+    kind, alpha, grid_medium = AXES_FORMS[form]
+    fields = random_fields((BATCH, ny, nx))
+    rng = np.random.default_rng(32)
+    v = rng.random((BATCH, ny, nx)).astype(np.float32)
+    if kind == PotentialKind.COMPLEX:
+        v = (v * ABSORBING).astype(np.complex64)
+    elif kind == PotentialKind.NONE:
+        v = np.zeros((BATCH, ny, nx))
+    maps = [] if kind == PotentialKind.NONE else potential_maps(v)
+    gs = NL_G * np.arange(1, BATCH + 1) / BATCH
+    inv_isat = NL_INV_ISAT * np.arange(1, BATCH + 1)
+    alphas = np.full((BATCH, 1, 1), alpha)
+    if grid_medium:  # one alpha grid for every member, a g grid each
+        alphas = alpha * rng.random((1, ny, nx), dtype=np.float32)
+        gs = NL_G * rng.random((BATCH, ny, nx), dtype=np.float32)
+        maps += [(MAP_ALPHA, mx.array(alphas[0])), (MAP_G, mx.array(gs))]
+    step = MetalStep((ny, nx), fused_columns=columns, batch=BATCH)
+    try:
+        d = fill_axes(step)
+        # stand-ins of 1 the grids override: a member's alpha or g read would show
+        rows = [np.ones(BATCH)] * 2 if grid_medium else [np.full(BATCH, alpha), gs]
+        step.members()[...] = np.stack([*rows, inv_isat], 1)
+        params = rk4_params(
+            RK4_STEPS, RK4_DZ, potential=kind, propagator=PROPAGATOR_AXES
+        )
+        out = run_on(step, fields, params, maps)
+    finally:
+        step.close()
+    for m in range(BATCH):
+        slope = functools.partial(
+            rk4_rhs,
+            d=d,
+            v=v[m],
+            alpha=alphas[m % len(alphas)],
+            g=gs[m],
+            inv_isat=inv_isat[m],
+            response=None,
+        )
+        assert relative_error(out[m], rk4_steps(fields[m], slope)) <= RK4_TOL
+
+
+@pytest.mark.parametrize("per_call", [1, 2, RK4_STEPS])
+def test_an_rk4_run_on_a_term_per_axis_cut_into_calls_steps_as_whole(per_call):
+    """Each call opens its first stage and ends its last: nothing is left in the scratch."""
+    field = random_field()
+    step = MetalStep((NY, NX), fused_columns=FUSED_COLUMNS)
+    try:
+        d = fill_axes(step)
+        step.members()[...] = (LOSS_ALPHA, NL_G, NL_INV_ISAT)
+        params = rk4_params(RK4_STEPS, RK4_DZ, propagator=PROPAGATOR_AXES)
+        out = run_in_calls(step, field, params, per_call)
+    finally:
+        step.close()
+    expected = rk4_reference(field, d, 0.0, LOSS_ALPHA, NL_G)
+    assert relative_error(out[0], expected) <= RK4_TOL
+
+
+def test_a_profiled_rk4_run_on_a_term_per_axis_takes_four_passes_a_step():
+    """The run's opening lines, then columns and lines twice a step, on three scratch fields."""
+    field = random_field()
+    step = MetalStep((NY, NX), fused_columns=FUSED_COLUMNS)
+    try:
+        fill_axes(step)
+        step.members()[...] = (LOSS_ALPHA, NL_G, NL_INV_ISAT)
+        params = rk4_params(RK4_STEPS, RK4_DZ, propagator=PROPAGATOR_AXES)
+        first = step.context_bytes()
+        _, kinds, profiled = step.profile(params, field, PROFILE_CAPACITY)
+        names = [metal_step.PASS_NAMES[kind] for kind in kinds]
+        assert names == ["lines", *["columns", "lines"] * 2 * RK4_STEPS, "rest"]
+        np.testing.assert_array_equal(profiled, run_on(step, field, params)[0])
+        assert step.context_bytes() == first + 3 * field.nbytes
+    finally:
+        step.close()
+
+
+@pytest.mark.parametrize(
+    ("change", "match"),
+    [
+        ({"method": metal_step.METHOD_SPLIT}, "RK4's alone"),
+        ({"coupled": 1}, "a local run of members alone"),
+        ({"nonlocal_response": 1}, "a local run of members alone"),
+        ({}, "never requested"),
+    ],
+    ids=["split", "coupled", "non-local", "no factors"],
+)
+def test_a_refused_run_on_a_term_per_axis_raises_and_runs_nothing(change, match):
+    """Each clause a fused context checks of the AXES propagator: the field untouched."""
+    fields = random_fields((PAIR, NY, NX))
+    bound = mlx_field(fields, fields.shape)
+    step = MetalStep((NY, NX), fused_columns=FUSED_COLUMNS, batch=PAIR)
+    try:
+        step.response()[...] = 1  # requested, as the coupling: the propagator refuses
+        step.coupling()[...] = 0
+        step.rows()[...] = 0  # and no columns
+        params = rk4_params(RK4_STEPS, RK4_DZ, propagator=PROPAGATOR_AXES)
+        for name, value in change.items():
+            setattr(params, name, value)
+        with pytest.raises(RuntimeError, match=match):
+            native_run(step, bound, params)
+        np.testing.assert_array_equal(np.array(bound), fields)
     finally:
         step.close()

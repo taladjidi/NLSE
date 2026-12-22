@@ -325,6 +325,12 @@ of components as two members, the potential shared by every pair or one per
 pair: a `CNLSE` split step on each component's separable propagator, the rest on
 full ones.
 
+A local RK4 run of a plane whose split step takes the two passes below, on an
+operator that is a sum of a term per axis (one the solver built, with no cross
+term), steps in four passes of one axis, the columns and the lines in turn, each
+ending a stage and opening the next. Any other RK4 run, a pair's or a non-local
+one's among them, keeps the full operator.
+
 A plane of powers of two from 32 to 4096 a side, on the separable propagator,
 runs each linear sub-step as two passes in place, the columns then the lines,
 each a transform, its product, the inverse and the add. The second takes the

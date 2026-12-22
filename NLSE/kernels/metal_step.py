@@ -42,7 +42,7 @@ MAP_POTENTIAL, MAP_POTENTIAL2, MAP_DRIVE = 0, 1, 2
 MAP_ALPHA, MAP_G, MAP_INV_ISAT, MAP_ALPHA2, MAP_G2, MAP_INV_ISAT2 = 3, 4, 5, 6, 7, 8
 MAP_G12, MAP_G21 = 9, 10
 MAP_KINDS = 11
-PROPAGATOR_SEPARABLE, PROPAGATOR_GRID = 0, 1
+PROPAGATOR_SEPARABLE, PROPAGATOR_GRID, PROPAGATOR_AXES = 0, 1, 2
 METHOD_SPLIT, METHOD_RK4 = 0, 1
 # float32 values a member has in nlse_metal_members: alpha, g, inv_isat.
 MEMBER_VALUES = 3
@@ -189,10 +189,11 @@ def rk4_params(
     potential: int = PotentialKind.NONE,
     nonlocal_response: int = 0,
     coupled: int = 0,
+    propagator: int = PROPAGATOR_GRID,
 ) -> RunParams:
     """Return the program of ``n_steps`` classic RK4 steps of ``rk4_dz``.
 
-    Sub-step 0's ``PROPAGATOR_GRID`` is the dispersion operator; no length is read.
+    Sub-step 0's ``propagator`` is the dispersion operator; no length is read.
 
     Args:
         n_steps (int): Whole steps, ``>= 0``.
@@ -204,6 +205,9 @@ def rk4_params(
             1: every stage reads |A|^2 smoothed by :meth:`MetalStep.response`;
             0: local.
         coupled (int): As :func:`run_params`'.
+        propagator (int):
+            ``PROPAGATOR_GRID``, or ``PROPAGATOR_AXES``: a term per axis, 1/n in
+            each, for a local run of members alone on a context of fused columns.
 
     Returns:
         RunParams: For ``_nlse_mlx.run``.
@@ -213,7 +217,7 @@ def rk4_params(
         n_linear=1,
         grid_scale=grid_scale,
         potential=potential,
-        propagator=PROPAGATOR_GRID,
+        propagator=propagator,
         nonlocal_response=nonlocal_response,
         method=METHOD_RK4,
         rk4_dz=rk4_dz,
@@ -426,8 +430,9 @@ class MetalStep:
             contiguous.
         coalesced_bytes (int, optional): VkFFT's ``coalescedMemory``; 0 keeps its own.
         fused_columns (int, optional): Columns a group of the fused column pass
-            transforms (fused_axis.metal), which steps a plane's uncoupled split
-            runs on separable factors in place of VkFFT; 0 keeps VkFFT's step.
+            transforms (fused_axis.metal), which steps a plane's split runs on
+            separable factors and its RK4 runs on ``PROPAGATOR_AXES`` in place of
+            VkFFT; 0 keeps VkFFT's step.
         batch (int, optional): Fields propagated together, ``>= 1``.
         hankel (bool, optional): A radial line's, ``(1, nodes)``: its runs bind the
             Hankel matrix and scale (``nlse_metal_create_hankel``), no VkFFT plan.
@@ -502,6 +507,8 @@ class MetalStep:
     def rows(self, j: int = 0, component: int = 0) -> np.ndarray:
         """Return sub-step ``j``'s ``(ny,)`` row factor, carrying 1/(ny nx nz).
 
+        On ``PROPAGATOR_AXES``, RK4's operator along y, carrying 1/ny, as
+        :meth:`columns` is its term along x, carrying 1/nx.
         ``component`` 1 is a coupled run's second's, each pair's odd member.
         """
         pointer = self._checked(_library().nlse_metal_rows(self._handle, j))

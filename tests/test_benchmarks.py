@@ -401,6 +401,22 @@ def test_the_metal_path_follows_the_grid_setting(monkeypatch):
         assert roofline.metal_path(1024) == path
 
 
+@pytest.mark.parametrize("columns,path", [(4, "one-axis"), (0, "separate")])
+def test_a_metal_rk4_step_is_charged_the_passes_it_takes(monkeypatch, columns, path):
+    """Fused columns take RK4's passes of one axis; without them, the full operator."""
+    pytest.importorskip("mlx.core")
+    from NLSE.backends import metal_tuning
+
+    chosen = metal_tuning.Setting(8, columns)
+    monkeypatch.setattr(metal_tuning, "setting", lambda grid: chosen)
+    simu = types.SimpleNamespace(
+        _backend=types.SimpleNamespace(name="MLX"),
+        _stepper=types.SimpleNamespace(last="MetalStepper"),
+        NY=1024,
+    )
+    assert roofline.step_path(simu, Method.RK4) == path
+
+
 class StubRuns:
     """A `fastest_run` of a fixed cost and a cost per step, keeping the steps asked."""
 

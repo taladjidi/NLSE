@@ -401,8 +401,9 @@ def _measure(grid: tuple, planes: int) -> Setting | None:
     """Return the fastest of ``COALESCED_BYTES``, then the fastest fused step beside it.
 
     Best of ``TUNE_PASSES`` each, the fused step where it takes ``NATIVE_MARGIN``
-    less time. The fused step does not read ``coalescedMemory``,
-    which the grid's other runs (RK4's, those on a full propagator) do.
+    less time. The fused step, and RK4's passes of one axis on its
+    columns, do not read ``coalescedMemory``, which the grid's other runs (on a
+    full propagator) do.
 
     Args:
         grid (tuple): ``(ny, nx)``, ``(1, nx)`` or ``(ny, nx, nz)``.

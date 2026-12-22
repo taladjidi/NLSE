@@ -12,7 +12,7 @@
 #endif
 
 // Bumped whenever a declaration here changes; NLSE/_native.py checks it.
-#define NLSE_METAL_ABI_VERSION 24
+#define NLSE_METAL_ABI_VERSION 25
 
 // Linear sub-steps a step may have: 3, Yoshida's.
 #define NLSE_METAL_MAX_LINEAR 3
@@ -48,9 +48,11 @@
 // How the linear step multiplies the spectrum.
 #define NLSE_METAL_PROPAGATOR_SEPARABLE 0  // (rows[y] + offsets[x, z]) * columns[x, z]
 #define NLSE_METAL_PROPAGATOR_GRID 1       // grid[y, x, z] * grid_scale
+#define NLSE_METAL_PROPAGATOR_AXES 2       // rows[y] + columns[x], RK4's alone, 1 / ny and 1 / nx in them
 // How a step integrates: the split step below, or classic RK4.
 #define NLSE_METAL_METHOD_SPLIT 0
-#define NLSE_METAL_METHOD_RK4 1  // dA/dz = L(A) + N(A), L(A) = ifft(grid * fft(A)) * grid_scale
+#define NLSE_METAL_METHOD_RK4 1  // dA/dz = L(A) + N(A), L(A) = ifft(grid * fft(A)) * grid_scale, or, on
+                                 // the AXES propagator, ifft_y(rows * fft_y(A)) + ifft_x(columns * fft_x(A))
 
 // One grid and batch size's context: its transform and buffers; the field it
 // steps and the command buffer it encodes into are the caller's, bound for one
@@ -66,9 +68,10 @@ typedef struct nlse_metal_step nlse_metal_step;
 // those of the loss model (kernels.metal) with alpha, then Im V's exp(-d Im V).
 // alpha, g and inv_isat are each member's, from nlse_metal_members, or each point's where a
 // medium map (NLSE_METAL_MAP_ALPHA to _G21) binds them; a chi run binds none.
-// RK4 steps n_steps times by rk4_dz with sub-step 0's GRID propagator as L and
+// RK4 steps n_steps times by rk4_dz with sub-step 0's GRID or AXES propagator as L and
 // N(A) = (i g I sat - alpha sat + i V) A, I = |A|^2 or its smoothing, sat =
-// 1 / (1 + I inv_isat); n_linear, before, after, open and close are checked but not read.
+// 1 / (1 + I inv_isat); n_linear, before, after, open and close are checked but not read. The AXES
+// propagator takes a context of fused_columns > 0 and a local run of members alone.
 // A coupled run steps each pair of members (2q, 2q + 1), the two components c
 // of field q, x the other: nl(d) is A_c *= exp(d (i (g_c I_c + g_x I_x) sat -
 // alpha_c sat + i V_c)), sat = 1 / (1 + I_1 inv_isat_1 + I_2 inv_isat_2), the loss
@@ -96,7 +99,7 @@ typedef struct nlse_metal_run_params {
     // 1: every nonlinear application reads |A|^2 smoothed by nlse_metal_response
     // (circular convolution over the grid's axes) in place of |A|^2; 0: local.
     int32_t nonlocal_response;
-    int32_t method;  // NLSE_METAL_METHOD_*; RK4 takes the GRID propagator
+    int32_t method;  // NLSE_METAL_METHOD_*; RK4 takes the GRID or the AXES propagator
     double rk4_dz;   // RK4's step, signed; not read by SPLIT
     // 1: a coupled run, on an even batch: nlse_metal_grid2 the second component's GRID propagator,
     // each SEPARABLE factor the first component's then the second's; 0: every member alone.
@@ -144,7 +147,8 @@ NLSE_METAL_API int nlse_metal_device_name(char* out, int outlen);
 // together; a plane has nz = 1. The transform runs over the axes longer than 1,
 // so 1 x nx x 1 is a line. coalesced_bytes is VkFFT's coalescedMemory, 0 keeps
 // its own. fused_columns > 0 runs the SEPARABLE split steps of a plane as two passes in
-// place of VkFFT's (fused_axis.metal), its columns fused_columns a group: a power of two up to nx,
+// place of VkFFT's (fused_axis.metal) and RK4's on the AXES propagator as four, their columns
+// fused_columns a group: a power of two up to nx,
 // ny and nx powers of two from 32 to 4096, a group's points at most 8192; 0 keeps VkFFT's. 0 and *out set, or 1 and err filled.
 NLSE_METAL_API int nlse_metal_create(int batch, int ny, int nx, int nz, int coalesced_bytes, int fused_columns,
                                      nlse_metal_step** out, char* err, int errlen);
@@ -205,7 +209,8 @@ NLSE_METAL_API long long nlse_metal_context_bytes(const nlse_metal_step* step);
                                       // stage's kernel or its smoothing
 #define NLSE_METAL_PASS_ADD 5          // an owed increment alone (increment_add)
 #define NLSE_METAL_PASS_REST 6         // the rest: a kernel fill, RK4's load, the last encoder
-#define NLSE_METAL_PASS_COLUMNS 7      // a fused step's columns: transform, multiply, inverse, add
+#define NLSE_METAL_PASS_COLUMNS 7      // a fused step's columns: transform, multiply, inverse, add;
+                                      // or an AXES RK4 stage's end and the next one's opening on them
 #define NLSE_METAL_PASS_LINES 8        // its lines, the same, with the pending lengths it takes
 // Runs params as nlse_metal_encode does on values (values_bytes, at least the context's field),
 // copied to a buffer and a queue of its own, each pass in its own command buffer, waited on:
@@ -232,8 +237,8 @@ NLSE_METAL_API long long nlse_metal_working_set_bytes(void);
 // set. nlse_metal_encode then fails only where Metal does, or making the
 // convolution where runs issued before any is encoded repeat a serial. Refused: a field shorter
 // than batch x ny x nx x nz complex64, a kind, method or count out of range, RK4 on a
-// SEPARABLE propagator, a length or a (member's) parameter not finite, a map the run
-// reads not bound, one it does not read bound, or one of other than 1 grid or one a
+// SEPARABLE propagator, the AXES one but for a local RK4 run of members alone on fused columns,
+// a length or a (member's) parameter not finite, a map the run reads not bound, one it does not read bound, or one of other than 1 grid or one a
 // member (a pair, coupled), a coupled run on an odd batch, and with
 // n_steps > 0 a sub-step's propagator never requested. A drive (drive == 1) also
 // refuses: a run not coupled and SPLIT; null drive_rates with n_steps > 0; a last after[]

@@ -518,10 +518,13 @@ def test_a_propagator_with_a_cross_term_runs_natively_on_the_grid(
     ids=["no V", "real V", "loss-real V", "loss-complex V"],
 )
 @pytest.mark.parametrize("nl_length", [0.0, NL_LENGTH], ids=["local", "non-local"])
+@pytest.mark.parametrize("columns", [0, TUNED[1]], ids=["VkFFT", "fused columns"])
 def test_an_rk4_segment_runs_natively_as_close_to_cpu_as_mlx(
-    runs, monkeypatch, potential, overrides, nl_length
+    runs, monkeypatch, potential, overrides, nl_length, columns
 ):
-    """One native RK4 program on the dispersion operator, per form."""
+    """One native RK4 program per form, on a term per axis where local on fused columns."""
+    chosen = metal_tuning.Setting(TUNED[0], columns)
+    monkeypatch.setattr(metal_tuning, "setting", lambda grid, batch: chosen)
     native, mlx = errors(
         monkeypatch,
         Splitting.LIE,
@@ -533,8 +536,21 @@ def test_an_rk4_segment_runs_natively_as_close_to_cpu_as_mlx(
     assert len(runs) == 1
     params = runs[0][0]
     assert params.method == metal_step.METHOD_RK4
-    assert params.propagator == metal_step.PROPAGATOR_GRID
+    axes = columns > 0 and nl_length == 0
+    assert params.propagator == (
+        metal_step.PROPAGATOR_AXES if axes else metal_step.PROPAGATOR_GRID
+    )
     assert params.nonlocal_response == int(nl_length > 0)
+    assert native <= error_bound(mlx)
+
+
+def test_an_rk4_operator_with_a_cross_term_stays_on_the_grid(runs, monkeypatch):
+    """No term per axis: a fused context's RK4 keeps the full operator."""
+    tuned = metal_tuning.Setting(*TUNED)
+    monkeypatch.setattr(metal_tuning, "setting", lambda grid, batch: tuned)
+    monkeypatch.setattr(NLSE, "_dispersion_planes", lambda self: None)
+    native, mlx = errors(monkeypatch, Splitting.LIE, method=Method.RK4)
+    assert [params.propagator for params, _ in runs] == [metal_step.PROPAGATOR_GRID]
     assert native <= error_bound(mlx)
 
 
@@ -1323,9 +1339,9 @@ def test_a_new_step_retargets_the_stepper(runs, monkeypatch):
     assert relative_error(native, mlx) < REFILL_TOL
 
 
-def declined_past(native_params, delta_z, segment):
+def declined_past(native_params, delta_z, segment, **fused):
     """``_native_params``, declining a segment of any step but delta_z."""
-    return native_params(segment) if segment.delta_z == delta_z else None
+    return native_params(segment, **fused) if segment.delta_z == delta_z else None
 
 
 def test_a_declined_new_step_steps_the_rest_on_mlx(runs, monkeypatch):
