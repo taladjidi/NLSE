@@ -378,11 +378,12 @@ def _linear_factors(linear: LinearStep, step: SpectralStep | LineStep) -> Any:
         own = linear.propagator
         takes = own.shape == step.shape and own.dtype == step.dtype
         return step.ordered(np.ascontiguousarray(own)) if takes else None
-    elif linear.factors is None:
-        return None
     else:
-        takes = _takes_factors(linear.factors, step.shape, step.dtype)
-        return linear.factors if takes else None
+        factors = linear.factors
+        if factors is None:
+            return None
+        takes = _takes_factors(factors, step.shape, step.dtype)
+        return factors if takes else None
 
 
 def _spectral_program(

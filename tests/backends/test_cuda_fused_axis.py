@@ -219,7 +219,7 @@ def grid_step(rows, cols, delta_z):
     factors = (r - 1 / n, s, (1 - 1 / s) / n)
     full = (factors[0][:, None] + factors[2][None, :]) * s[None, :]
     narrow = tuple(f.astype(cp.complex64) for f in factors)
-    return LinearStep(delta_z, full.astype(cp.complex64), True, narrow)
+    return LinearStep(delta_z, full.astype(cp.complex64), True, lambda: narrow)
 
 
 def max_error(got, expected):
@@ -698,12 +698,13 @@ def declined_cases():
         ),
         # The product's two factors: the passes add the increment's three.
         "two factors": dataclasses.replace(
-            grid, linear=lambda: (LinearStep(DZ, full, True, (ones / N**2, ones)),)
+            grid,
+            linear=lambda: (LinearStep(DZ, full, True, lambda: (ones / N**2, ones)),),
         ),
         # The passes fold 1/N into the propagator; one without it is not theirs.
         "a normalized inverse on a grid": dataclasses.replace(
             grid,
-            linear=lambda: (LinearStep(DZ, full, False, (ones / N**2, ones)),),
+            linear=lambda: (LinearStep(DZ, full, False, lambda: (ones / N**2, ones)),),
         ),
         "a normalized inverse on lines": dataclasses.replace(
             line, linear=lambda: (LinearStep(DZ, ones / N, False, None),)

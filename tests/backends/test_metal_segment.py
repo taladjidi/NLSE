@@ -1507,7 +1507,7 @@ def lie_segment(backend, field, rows):
         g=1.0,
         Isat=np.inf,
         V_scaled=None,
-        linear=lambda: (LinearStep(Z / STEPS, None, False, factors),),
+        linear=lambda: (LinearStep(Z / STEPS, None, False, lambda: factors),),
         transform_axes=2,
     )
 

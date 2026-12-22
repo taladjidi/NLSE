@@ -2769,7 +2769,7 @@ class NLSE(Propagator, StepSize, ChiRun, RungeKutta4):
         self, step: StepPropagator, delta_z: float, rows: int
     ) -> LinearStep:
         """Return the linear sub-step of ``delta_z`` that ``step`` takes."""
-        factors = self._propagator_factors(step, rows)
+        factors = partial(self._propagator_factors, step, rows)
         increments = partial(self._axis_increments, step)
         built = self._built_now(step) is not None
         return LinearStep(delta_z, step, step.unnorm, factors, increments, built)

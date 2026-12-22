@@ -5,6 +5,7 @@ import operator
 import secrets
 from collections import OrderedDict
 from collections.abc import Callable, Generator
+from functools import partial
 from typing import Any, ClassVar
 
 import numpy as np
@@ -720,11 +721,15 @@ class DDGPE(CNLSE):
         """
         built = self._built_now(step) is not None
         if self._backend.takes_component_factors and built:
-            exciton = self._flat_exciton()
+            factors = partial(self._exciton_factors, delta_z)
         else:
-            exciton = None
-        factors = None if exciton is None else ((np.expm1(exciton * delta_z),), None)
+            factors = None
         return LinearStep(delta_z, step, step.unnorm, factors, built=built)
+
+    def _exciton_factors(self, delta_z: float) -> tuple | None:
+        """Return ``LinearStep.factors`` of a flat exciton, None where it disperses."""
+        exciton = self._flat_exciton()
+        return None if exciton is None else ((np.expm1(exciton * delta_z),), None)
 
     def _dispersion_operator(self) -> np.ndarray:
         """Return the DDGPE polariton dispersion eigenvalues.

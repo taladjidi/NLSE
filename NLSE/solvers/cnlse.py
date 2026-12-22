@@ -1038,7 +1038,7 @@ class CNLSE(NLSE):
         Its factors are one tuple per component, where the backend takes them.
         """
         taken = self._backend.takes_component_factors
-        factors = self._plane_factors(step) if taken else None
+        factors = functools.partial(self._plane_factors, step) if taken else None
         built = self._built_now(step) is not None
         return LinearStep(delta_z, step, step.unnorm, factors, built=built)
 

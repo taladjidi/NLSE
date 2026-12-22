@@ -139,13 +139,13 @@ class LinearStep:
     delta_z: float
     linear: Any  # what multiplier_of takes
     unnorm_ifft: bool
-    # (rows, columns) of it from _propagator_factors, (rows, columns, offsets)
+    # Returns (rows, columns) of it from _propagator_factors, (rows, columns, offsets)
     # where the field steps by increment, or None where the dispersion has a
     # cross term or the propagator is not one the solver built. A coupled pair's,
     # None unless the backend takes_component_factors: such a tuple per component,
     # or DDGPE's ((values,), None), its exciton's P - 1 flat over the grid, one
     # value or one per member, and its cavity's not in factors.
-    factors: tuple | None
+    build_factors: Callable[[], tuple | None] | None
     # Returns a grid's or a volume's step as an increment an axis (_axis_increments),
     # RK4's operator as a term an axis (_axis_operator), or None: called by the passes
     # that step so alone, as it builds them. None where none are known.
@@ -160,6 +160,11 @@ class LinearStep:
         Read it only without factors: reading builds it.
         """
         return multiplier_of(self.linear)
+
+    @property
+    def factors(self) -> tuple | None:
+        """The step's factors (``build_factors``), or None: built, and uploaded, here."""
+        return None if self.build_factors is None else self.build_factors()
 
 
 @dataclass(frozen=True)

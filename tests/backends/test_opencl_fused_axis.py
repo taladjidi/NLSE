@@ -331,7 +331,9 @@ def grid_step(delta_z):
     factors = (rows - 1 / N**2, s, np.zeros(N, np.complex128))
     full = (factors[0][:, None] + factors[2][None, :]) * s[None, :]
     narrow = tuple(CL.from_numpy(f.astype(np.complex64)) for f in factors)
-    return LinearStep(delta_z, CL.from_numpy(full.astype(np.complex64)), True, narrow)
+    return LinearStep(
+        delta_z, CL.from_numpy(full.astype(np.complex64)), True, lambda: narrow
+    )
 
 
 def grid_segment(field, **changes):
