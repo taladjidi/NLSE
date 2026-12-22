@@ -538,26 +538,37 @@ __kernel void rabi_slope(
     k2[idx] += ({{FP2_TYPE}})(omega * a1.y, -omega * a1.x);
 }
 
-// One component of a coupled field (members, 2, size) += scale * profile. The
-// scale is scales[member] (per_member != 0) or the launch's (scale_r, scale_i);
-// the profile one grid of size points shared by every member (shared != 0) or
-// one per member.
+// One component of a coupled field (members, 2, size) += scale * profile, scales
+// [member] (per_member != 0) or (scale_r, scale_i). The profile broadcasts as
+// numpy's: block_stride 0 where every member shares it, row_stride and col_stride
+// 0 where that axis holds one value, blocks where batch axes broadcast partly.
 __kernel void add_to_component(
     __global {{FP2_TYPE}}* A,
     __global const {{FP2_TYPE}}* profile,
     __global const {{FP2_TYPE}}* scales,
+    __global const int* blocks,
     const {{FP_TYPE}} scale_r,
     const {{FP_TYPE}} scale_i,
     const int size,
     const int component,
-    const int shared,
+    const int nx,
+    const int block_stride,
+    const int row_stride,
+    const int col_stride,
+    const int indexed,
     const int per_member
 ) {
     int idx = get_global_id(0);
     int member = idx / size;
     int point = idx - member * size;
+    int block = indexed ? blocks[member] : member;
+    int at = point;  // a whole grid
+    if (row_stride != nx || col_stride != 1) {
+        int row = point / nx;
+        at = row * row_stride + (point - row * nx) * col_stride;
+    }
     {{FP2_TYPE}} s = per_member ? scales[member] : ({{FP2_TYPE}})(scale_r, scale_i);
-    {{FP2_TYPE}} p = profile[shared ? point : idx];
+    {{FP2_TYPE}} p = profile[block * block_stride + at];
     A[(2 * member + component) * size + point] +=
         ({{FP2_TYPE}})(s.x * p.x - s.y * p.y, s.x * p.y + s.y * p.x);
 }

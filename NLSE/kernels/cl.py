@@ -10,7 +10,7 @@ import threading
 from collections import OrderedDict
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
 import pyopencl as cl
@@ -231,6 +231,52 @@ def _compile_shared(context, dtype, render):
     if np.dtype(dtype) == np.complex128:
         source = FP64_PRAGMA + source
     return cl.Program(context, source).build()
+
+
+class ProfileStrides(NamedTuple):
+    """How add_to_component reads a broadcast profile."""
+
+    nx: int  # of the grid
+    block: int  # points from a member's block to the next's, 0 for a shared grid
+    row: int
+    col: int
+    blocks: np.ndarray | None  # each member's block, where not the member itself
+
+
+def _profile_strides(own: tuple, extent: tuple, grid_rank: int) -> ProfileStrides:
+    """Return how to read a profile of shape own as broadcast to extent.
+
+    Args:
+        own (tuple): The profile's shape, which broadcasts to extent.
+        extent (tuple): ``(*batch, *grid)``.
+        grid_rank (int): Number of grid axes.
+
+    Returns:
+        ProfileStrides: The kernel's arguments.
+
+    Raises:
+        ValueError: If the profile's rows are neither one nor the grid's.
+    """
+    own = (1,) * (len(extent) - len(own)) + own
+    batch, grid = extent[:-grid_rank], extent[-grid_rank:]
+    own_batch, own_grid = own[:-grid_rank], own[-grid_rank:]
+    nx, own_nx = grid[-1], own_grid[-1]
+    own_rows = math.prod(own_grid[:-1])
+    if own_rows not in (1, math.prod(grid[:-1])):
+        raise ValueError(f"profile of shape {own} has part of the rows of {grid}")
+    whole = own_grid == grid
+    members = math.prod(own_batch)
+    blocks = None
+    if members != 1 and own_batch != batch:
+        index = np.arange(members, dtype=np.int32).reshape(own_batch)
+        blocks = np.ascontiguousarray(np.broadcast_to(index, batch))
+    return ProfileStrides(
+        nx=nx,
+        block=math.prod(own_grid) if members > 1 else 0,
+        row=nx if whole else (own_nx if own_rows > 1 else 0),
+        col=1 if whole or own_nx > 1 else 0,
+        blocks=blocks,
+    )
 
 
 class LockedKernel:
@@ -1537,17 +1583,17 @@ class OpenCLKernels:
             A (cla.Array): Contiguous coupled field, of shape (..., 2, *grid).
             component (int): Component to add to, 0 or 1.
             grid_rank (int): Number of grid axes.
-            profile (cla.Array): Contiguous: one grid shared by every member, or
-                one per member. Another dtype is cast to A's, as numpy's
-                ``A += profile`` casts.
+            profile (cla.Array): Contiguous, of any shape that broadcasts to
+                ``(*batch, *grid)``, on the device. Another dtype is cast to A's,
+                as numpy's ``A += profile`` casts.
             scales (np.ndarray): On the host: 0-d for one value, else one per
                 member, of shape ``A.shape[:-1 - grid_rank]``. One value is a
                 launch argument; a set per member is uploaded when it differs
                 from the last one added (held_scales), without blocking.
 
         Raises:
-            ValueError: If A or profile is not contiguous, or profile is neither
-                one grid nor one per member.
+            ValueError: If A or profile is not contiguous, or profile does not
+                broadcast to ``(*batch, *grid)``.
         """
         size = math.prod(A.shape[-grid_rank:])
         points = A.size // 2
@@ -1555,11 +1601,22 @@ class OpenCLKernels:
             raise ValueError("add_to_component takes contiguous arrays")
         # A device profile of the user's may be real, or of the other width.
         profile = profile if profile.dtype == A.dtype else profile.astype(A.dtype)
-        if profile.size not in (size, points):
+        batch = tuple(A.shape[: A.ndim - 1 - grid_rank])
+        extent = (*batch, *A.shape[-grid_rank:])
+        try:
+            spread = np.broadcast_shapes(profile.shape, extent)
+        except ValueError:  # numpy's message names neither profile nor field
+            spread = None
+        if spread != extent:
             raise ValueError(
-                f"profile of shape {profile.shape} is neither one grid nor one "
-                f"per member of a field of shape {A.shape}"
+                f"profile of shape {profile.shape} does not broadcast to {extent}"
             )
+        strides = _profile_strides(profile.shape, extent, grid_rank)
+        blocks = None
+        if strides.blocks is not None:
+            # Copied at creation: nothing to wait for on the queue.
+            flags = cl.mem_flags.READ_ONLY | cl.mem_flags.COPY_HOST_PTR
+            blocks = cl.Buffer(self.context, flags, hostbuf=strides.blocks)
         # Held scales are refilled in place: nothing may come before their launch
         with LAUNCH_LOCK:
             if np.ndim(scales) == 0:
@@ -1567,7 +1624,6 @@ class OpenCLKernels:
                 one, members = complex(scales), profile
             else:
                 # Flat, one per member: the kernel reads its member's.
-                batch = tuple(A.shape[: A.ndim - 1 - grid_rank])
                 values = np.broadcast_to(scales, batch).astype(A.dtype).reshape(-1)
                 one = 0j
                 members = held_scales(self._drive_scales, values, self._upload_scales)
@@ -1578,10 +1634,16 @@ class OpenCLKernels:
                 A.data,
                 profile.data,
                 members.data,
+                # Unindexed, the profile stands in, unread.
+                profile.data if blocks is None else blocks,
                 *self._cast_params(A.dtype, one.real, one.imag),
                 np.int32(size),
                 np.int32(component),
-                np.int32(profile.size == size),
+                np.int32(strides.nx),
+                np.int32(strides.block),
+                np.int32(strides.row),
+                np.int32(strides.col),
+                np.int32(blocks is not None),
                 np.int32(members is not profile),
             )
 

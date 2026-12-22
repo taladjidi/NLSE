@@ -46,6 +46,8 @@ FINE_EXACT = -1j * F0 * FINE_DT**2 * sum(range(50))  # -i dt sum_j j dt, j < 50
 CAPPED_W = 10.0
 SMALL_N = 32
 # Every kind of profile shape a drive takes (N a grid side), by the field's batch.
+# Bounds of an uneven profile's parts, multiples of F0 (dimensionless).
+UNEVEN_LOW, UNEVEN_HIGH = 0.5, 1.5
 PROFILE_SHAPES = [
     ((), (SMALL_N, SMALL_N)),
     ((), (1, SMALL_N, SMALL_N)),
@@ -709,7 +711,7 @@ def test_a_pump_per_member_at_a_rate_per_member_drives_each_member(
 
 def uneven_profile(shape, seed):
     """Return a complex64 profile of shape, its every value its own."""
-    values = np.random.default_rng(seed).uniform(0.5, 1.5, (2, *shape))
+    values = np.random.default_rng(seed).uniform(UNEVEN_LOW, UNEVEN_HIGH, (2, *shape))
     return np.asarray(F0 * (values[0] + 1j * values[1]), np.complex64)
 
 
@@ -759,6 +761,40 @@ def test_a_profile_that_does_not_broadcast_is_refused(backend, callback):
     pump = uneven_profile((2, simu.NY, simu.NX), SEED)
     with pytest.raises(ValueError, match=r"\(2, 32, 32\).*\(32, 32\)"):
         run_profiles(simu, (), pump, pump, callback)
+
+
+@pytest.mark.parametrize("callback", [None, keep_step], ids=["native", "callback"])
+@pytest.mark.parametrize("number", [F0, complex(F0, F0), np.float32(F0)])
+def test_a_number_as_a_profile_drives_as_its_grid(backend, number, callback):
+    """A number as pump and 0 as probe drive as the full grids of those values."""
+    simu = pump_solver(backend)
+    grid = (simu.NY, simu.NX)
+    got = run_profiles(simu, (), number, 0, callback)
+    full = [np.full(grid, v, np.complex64) for v in (number, 0)]
+    expected = run_profiles(simu, (), *full, callback)
+    np.testing.assert_allclose(got, expected, rtol=0, atol=PUMP_ATOL)
+
+
+def record_size(sizes, convert, array):
+    """Append the array's size, then convert it."""
+    sizes.append(array.size)
+    return convert(array)
+
+
+def test_a_custom_excitation_converts_a_row_as_a_row(backend, monkeypatch):
+    """A profile no run keeps is converted at its own size, never as a grid."""
+    simu = pump_solver(backend)
+    row = uneven_profile((simu.NX,), SEED)
+    A = simu._backend.from_numpy(np.zeros((2, simu.NY, simu.NX), np.complex64))
+    simu._current_delta_z = simu._drive_step = PUMP_DT
+    sizes = []
+    upload = functools.partial(record_size, sizes, simu._backend.from_numpy)
+    monkeypatch.setattr(
+        type(simu._backend), "from_numpy", lambda self, array: upload(array)
+    )
+    on = np.ones(SAMPLES, np.complex64)
+    DDGPE.laser_excitation(simu, A, PUMP_DT, 0, row, on, row, 0 * on)
+    assert row.size in sizes and simu.NY * simu.NX not in sizes, sizes
 
 
 def test_pump_and_probe_each_keep_their_members_rates_as_they_change(backend):

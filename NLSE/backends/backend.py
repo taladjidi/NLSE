@@ -802,7 +802,8 @@ class Backend(ABC):
             A (Any): Coupled field, of shape ``(..., 2, *grid)``.
             component (int): Component to add to, 0 or 1.
             grid_rank (int): Number of grid axes.
-            profile (Any): One grid, or one per member, on this backend.
+            profile (Any): Of any shape that broadcasts to ``(*batch, *grid)``,
+                on the device.
             scales (np.ndarray): On the host, at A's dtype: 0-d for one value,
                 else one per member, of shape ``A.shape[:-1 - grid_rank]``.
         """
