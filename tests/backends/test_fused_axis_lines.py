@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 from helpers import note_launches
 from NLSE import NLSE_1d, Splitting
+from NLSE.backends.backend import Backend
 from NLSE.kernels import fused_axis as fa
 from NLSE.solvers.chi_medium import ChiTable
 
@@ -35,6 +36,7 @@ from .test_fused_axis_pairs import (
 # a shorter last.
 LONG_RUN = 5 * fa.STEPS_A_LAUNCH + 7
 LOOK_EVERY = fa.STEPS_A_LAUNCH + 36  # steps between a callback's looks
+UNPACED = 1e6  # s, a run's length no test reaches: the callbacks size the runs
 MODE = 9  # Fourier mode of the plane waves
 ALPHA = 20.0  # 1/m
 WINDOW = 8e-3  # m, the line solver's window
@@ -55,6 +57,12 @@ CUT_RTOL = LONG_RTOL
 # g of that pair: a few rad over the run, or the waves' own modulation instability
 # grows the round-off by exp(g I z).
 LONG_KERR = KERR / 100
+
+
+@pytest.fixture(autouse=True)
+def runs_the_clock_never_cuts(monkeypatch):
+    """Let the callbacks alone size the runs: a slow first step would add a look."""
+    monkeypatch.setattr(Backend, "run_seconds", UNPACED)
 
 
 def line_solver(backend, *, well=False, n2=N2, alpha=ALPHA, chi=False):
