@@ -100,8 +100,11 @@ VELOCITY_CHANGING_SCALE = 0.93959
 RANGE = 0.59017  # of the atoms' transport speed in alkalichi (fitted)
 FLUID_TOP = 3e6  # W/m^2, top of the table's fluid intensities
 # W/m^2, top of the table's impurity intensities: it self-traps to 6e7.
-DEFECT_TOP = 3e8
+DEFECT_TOP = 1e8
 POINTS_PER_DECADE = 32  # table nodes per decade of intensity
+# Velocity classes of the table: chi within 0.5 % of 385 classes' up to
+# DEFECT_TOP, where alkalichi's default is 5 % off.
+N_VELOCITY = 193
 # The beams' static intensity noise, read on the reference-arm frames of the
 # scan's runs (ref_arm_fluid.npy, ref_arm_defect.npy) with their parasitic
 # fringes taken out: a Gaussian pattern in this band.
@@ -347,6 +350,7 @@ def vapour():
         fluid_range=(FLUID_INTENSITY_MIN, FLUID_TOP),
         defect_range=(DEFECT_INTENSITY_MIN, DEFECT_TOP),
         points_per_decade=POINTS_PER_DECADE,
+        n_velocity=N_VELOCITY,
     )
     transport = default_transport(
         table,
@@ -593,6 +597,7 @@ MODEL_INPUTS = (
         FLUID_TOP,
         DEFECT_TOP,
         POINTS_PER_DECADE,
+        N_VELOCITY,
         WINDOW,
         N_PTS,
         SLAB,
