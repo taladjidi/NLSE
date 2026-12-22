@@ -1,10 +1,12 @@
 """Tests for choosing the step from a measured error."""
 
+from functools import partialmethod
+
 import numpy as np
 import pytest
-from helpers import make
-from NLSE import NLSE, Method, Splitting
-from NLSE.callbacks import adapt_delta_z_to_error
+from helpers import AVAILABLE_BACKENDS, make
+from NLSE import CNLSE, NLSE, Method, Splitting
+from NLSE.callbacks import _trial_propagation, adapt_delta_z_to_error
 from NLSE.solvers.nlse import DEFAULT_PHASE_PER_STEP
 
 N = 64
@@ -17,6 +19,11 @@ STEPS_IN_L = 4.25  # four whole steps and a quarter of one, cut at L
 LOOSE_TOLERANCE = 1e-3
 TIGHT_TOLERANCE = 1e-8
 KEEP = (1.0, 1.0)  # bounds under which the controller returns the step it scaled
+TRIAL_STEPS = 3
+TRIAL_RTOL = 1e-5  # complex64 round-off of a few steps, against the largest modulus
+TRIAL_STEPS_IN_L = 20
+TRIAL_POWER = 4.0  # W
+TRIAL_CHI = (1 + 1j) * 1e-5  # peak V, dimensionless; Im V > 0 absorbs (set_medium)
 
 
 def beam(dtype=np.complex64):
@@ -145,8 +152,6 @@ def test_it_beats_the_fixed_default_it_replaces():
 
 def test_a_trial_leaves_the_run_untouched():
     """A trial step leaves the run untouched."""
-    from NLSE.callbacks import _trial_propagation
-
     simu = solver()
     field = beam()
     simu.out_field(
@@ -165,6 +170,98 @@ def test_a_trial_leaves_the_run_untouched():
     assert np.array_equal(before, np.asarray(simu._backend.to_numpy(live))), (
         "the trial propagated the live field"
     )
+
+
+class RefusingStepper:
+    """A backend stepper that refuses every segment it is asked to run."""
+
+    def advance(self, *args, **kwargs):
+        """Refuse, as a stepper does when issued."""
+        return None
+
+    def retarget(self, segment):
+        """Refuse."""
+        return None
+
+
+def refuse_segment(backend, segment):
+    """Stand in for ``open_segment``: open a stepper that refuses."""
+    return RefusingStepper()
+
+
+def spy_segment(backend, original, offered, segment):
+    """Record the segment offered to the backend, then open it."""
+    offered.append(segment)
+    return original(backend, segment)
+
+
+def keep_trial(simu, A, z, i, kept):
+    """After the first step, keep the trial carried TRIAL_STEPS further."""
+    if i == 0:
+        trial = _trial_propagation(simu, A, simu._step_in_force, TRIAL_STEPS)
+        kept.append(np.array(simu._backend.to_numpy(trial)))
+
+
+def keep_offered(simu, A, z, i, taken):
+    """After the first step, keep the segments a trial offers the backend."""
+    if i == 0:
+        cls = type(simu._backend)
+        spy = partialmethod(spy_segment, cls.open_segment, taken)
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(cls, "open_segment", spy)
+            _trial_propagation(simu, A, simu._step_in_force, TRIAL_STEPS)
+
+
+def field_of(simu):
+    """Return the beam, for each component of a coupled solver."""
+    return np.stack([beam(), beam()]) if isinstance(simu, CNLSE) else beam()
+
+
+def run_with(simu, callback, callback_args):
+    """Run 1 + TRIAL_STEPS Strang steps with the callback; return the field."""
+    delta_z = L / TRIAL_STEPS_IN_L
+    out = simu.out_field(
+        field_of(simu),
+        (1 + TRIAL_STEPS) * delta_z,
+        delta_z=delta_z,
+        verbose=False,
+        plot=False,
+        splitting=Splitting.STRANG,
+        callback=callback,
+        callback_args=callback_args,
+    )
+    return np.asarray(simu._backend.to_numpy(out))
+
+
+@pytest.mark.parametrize("refused", [False, True])
+@pytest.mark.parametrize("absorbing", [False, True])
+@pytest.mark.parametrize("cls", [NLSE, CNLSE], ids=lambda c: c.__name__)
+@pytest.mark.parametrize("backend", AVAILABLE_BACKENDS)
+def test_a_trial_ends_where_the_run_does(backend, cls, absorbing, refused, monkeypatch):
+    """A trial from the first step's field reaches the run's last field."""
+    V = TRIAL_CHI * np.abs(beam()) ** 2 if absorbing else None
+    simu = make(cls, backend, n=N, power=TRIAL_POWER, window=WINDOW, L=L, V=V)
+    if refused:
+        monkeypatch.setattr(
+            type(simu._backend), "open_segment", partialmethod(refuse_segment)
+        )
+    kept = []
+    out = run_with(simu, keep_trial, (kept,))
+    (trial,) = kept
+    assert np.abs(trial - out).max() <= TRIAL_RTOL * np.abs(out).max()
+
+
+@pytest.mark.parametrize("backend", AVAILABLE_BACKENDS)
+def test_a_trial_is_offered_to_the_backend(backend):
+    """A trial offers its steps to the backend as one undriven segment."""
+    simu = make(NLSE, backend, n=N, power=TRIAL_POWER, window=WINDOW, L=L)
+    taken: list = []
+    run_with(simu, keep_offered, (taken,))
+    (segment,) = taken
+    assert segment.n_steps == TRIAL_STEPS
+    assert segment.drive is None
+    assert segment.delta_z == L / TRIAL_STEPS_IN_L
+    assert not segment.merged  # as a run with callbacks
 
 
 @pytest.mark.parametrize("tolerance", [1e-2, 1e-3])

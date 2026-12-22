@@ -7,7 +7,7 @@ import inspect
 import math
 import warnings
 from collections import OrderedDict
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Generator, Iterator, Mapping
 from functools import cache, partial
 from typing import Any, ClassVar, TypeVar
 
@@ -2547,14 +2547,32 @@ class NLSE(Propagator, StepSize, ChiRun, RungeKutta4):
         overrides it for the loop body only, and its bracket is closed before
         the remainder is reached, so the leftover is a whole step of its own.
         """
-        # Swapped rather than rebuilt afterwards: the solver should describe
-        # the run it just did, not the sliver at the end of it.
+        with self._stepping_by(remainder, dtype, method):
+            step_factory(remainder)()
+
+    @contextlib.contextmanager
+    def _stepping_by(
+        self, delta_z: float, dtype: np.dtype, method: Method
+    ) -> Generator[None]:
+        """Put another step and its propagator in force for the block, then the run's.
+
+        Swapped rather than rebuilt afterwards: the solver should describe the
+        run, not the cut or trial step taken beside it.
+
+        Args:
+            delta_z (float): The block's step, signed.
+            dtype (np.dtype): Complex dtype of the field.
+            method (Method): The block's; RK4 reads no propagator of a step's.
+
+        Yields:
+            None: The block takes its steps.
+        """
         in_force = self._current_delta_z, self._linear
         if method is not Method.RK4:
-            self._linear = self._step_for(dtype, remainder)
-        self._current_delta_z = remainder
+            self._linear = self._step_for(dtype, delta_z)
+        self._current_delta_z = delta_z
         try:
-            step_factory(remainder)()
+            yield
         finally:
             self._current_delta_z, linear = in_force
             self._put_in_force(linear)

@@ -8,7 +8,7 @@ calling the callbacks between steps.
 import numbers
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
@@ -276,6 +276,32 @@ class HostStepper:
         self._delta_z, self._merged = segment.delta_z, segment.merged
         self._drive = segment.drive
         self._n_steps, self._done = segment.n_steps, 0
+
+
+def trial_steps(steps: StepFactory, delta_z: float, n_steps: int) -> Any:
+    """Return the field of steps after n_steps whole steps of delta_z, undriven.
+
+    On the segment the backend opens, else on a ``HostStepper``, as a run's own
+    steps; the solver's propagator in force is delta_z's (``NLSE._stepping_by``).
+    Strang halves stay unmerged, as in the run with callbacks a trial is taken from.
+
+    Args:
+        steps (StepFactory): The trial's steps, on a copy of the run's field.
+        delta_z (float): The step, signed.
+        n_steps (int): How many, at least 1.
+
+    Returns:
+        Any: The field after the last, left where the backend keeps it.
+    """
+    solver, field = steps.solver, steps.state[0]
+    segment = replace(solver._segment(steps, False, n_steps, delta_z, 0.0), drive=None)
+    stepper = solver._stepper(steps, segment)
+    stepped = stepper.advance(field, n_steps, opening=True, closing=True)
+    if stepped is None:  # refused when issued, so nothing ran
+        host = HostStepper(steps, segment)
+        return host.advance(field, n_steps, opening=True, closing=True)
+    else:
+        return stepped
 
 
 class Propagation:
