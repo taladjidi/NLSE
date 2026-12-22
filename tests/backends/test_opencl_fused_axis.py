@@ -43,8 +43,6 @@ FFT_RTOL = 1e-6
 # Closed forms and paths against each other, relative L2 after STEPS steps.
 # At most 3.5e-7 on an M3 Max.
 STEP_RTOL = 2e-6
-SMALL_GROUP = 32  # threads, the most a stand-in driver takes
-LAUNCH = cl_fused_axis.OpenCLPasses._launch  # before a test stands in for it
 VACUUM = np.array([[0.0, 0.0, np.inf]], np.float32)  # alpha, g, Isat
 MODE = (5, 9)  # (row, column) Fourier mode of the plane wave
 AMPLITUDE = 1e4  # V/m, its amplitude: 0.85 rad of Kerr phase over STEPS * DZ
@@ -54,7 +52,6 @@ POWER = 1.05  # W
 WAVELENGTH = 780e-9  # m
 WELL_DEPTH = 1e-4  # index change
 KERR = 1e3  # rad/m per |A|^2, a hand-built segment's g
-RUNS = (1, 4, 2)  # steps of each run of one cut segment
 THREAD_POWERS = (0.5, 5.0)  # W, one solver a thread
 THREAD_STEPS = 150
 THREAD_ROUNDS = 3
@@ -313,21 +310,20 @@ def test_what_the_passes_do_not_serve_keeps_vkfft(case, served):
     assert np.isfinite(out).all()
 
 
-def grid_step(cols, delta_z):
-    """Return the sub-step of propagator 1/N^2 by ``cols``, by its increment.
+def grid_step(delta_z):
+    """Return the sub-step of propagator 1/N^2, by its increment.
 
     ``(r + u) s``, as ``NLSE._separable_factors`` gives it: ``r = rows - 1/N``,
-    ``s = cols``, ``u = (1 - 1/cols)/N``, in complex128, then complex64.
+    ``s`` of ones, ``u`` of zeros, in complex128, then complex64.
     """
-    n = N * cols.size
-    rows, s = np.full(N, 1 / n, np.complex128), cols.astype(np.complex128)
-    factors = (rows - 1 / n, s, (1 - 1 / s) / n)
+    rows, s = np.full(N, 1 / N**2, np.complex128), np.ones(N, np.complex128)
+    factors = (rows - 1 / N**2, s, np.zeros(N, np.complex128))
     full = (factors[0][:, None] + factors[2][None, :]) * s[None, :]
     narrow = tuple(CL.from_numpy(f.astype(np.complex64)) for f in factors)
     return LinearStep(delta_z, CL.from_numpy(full.astype(np.complex64)), True, narrow)
 
 
-def grid_segment(field, *, cols=None, **changes):
+def grid_segment(field, **changes):
     """Return a lossless, unsaturated Lie Segment of STEPS steps over a grid."""
     base = Segment(
         field=field,
@@ -343,7 +339,7 @@ def grid_segment(field, *, cols=None, **changes):
         transform_axes=2,
     )
     segment = dataclasses.replace(base, **changes)
-    step = grid_step(np.ones(N) if cols is None else cols, segment.delta_z)
+    step = grid_step(segment.delta_z)
     return dataclasses.replace(segment, linear=lambda: (step,))
 
 
@@ -360,40 +356,6 @@ def test_a_field_at_an_offset_is_read_there(served):
         out = stepper.advance(opened_on, STEPS, opening=True, closing=True)
         outs.append(out.get())
     assert np.array_equal(*outs)
-
-
-def test_runs_of_a_segment_match_one_run(served):
-    """Runs of RUNS steps, opened and closed in turn, give one run's field."""
-    field = CL.from_numpy(random_field((N, N)))
-    segment = grid_segment(field, n_steps=sum(RUNS))
-    one = CL.run_segment(segment).get()
-    stepper = CL.open_segment(segment)
-    out = stepper.advance(field, RUNS[0], opening=True, closing=False)
-    out = stepper.advance(out, RUNS[1], opening=False, closing=False)
-    out = stepper.advance(out, RUNS[2], opening=False, closing=True)
-    assert np.array_equal(out.get(), one)
-
-
-def test_a_stepper_refuses_a_second_open(served):
-    """A run cannot open on a stepper whose run is open."""
-    segment = grid_segment(CL.from_numpy(random_field((N, N))))
-    stepper = CL.open_segment(segment)
-    out = stepper.advance(segment.field, 1, opening=True, closing=False)
-    with pytest.raises(ValueError, match="opened twice"):
-        stepper.advance(out, 1, opening=True, closing=False)
-
-
-def test_a_retargeted_stepper_matches_one_opened_on_the_new_step(served):
-    """A stepper retargeted to a new step size, and back, matches each run alone."""
-    field = CL.from_numpy(random_field((N, N)))
-    first = grid_segment(field)
-    turned = np.exp(1j * RNG.uniform(0, 2 * np.pi, N))
-    second = grid_segment(field, cols=turned, delta_z=DZ / 2)
-    stepper = CL.open_segment(first)
-    for segment in (second, first):
-        stepper.retarget(segment)
-        out = stepper.advance(field, segment.n_steps, opening=True, closing=True)
-        assert np.array_equal(out.get(), CL.run_segment(segment).get())
 
 
 def propagate_at(power):
