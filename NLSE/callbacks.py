@@ -51,6 +51,7 @@ NATIVE_METHOD = "native"
 JAX_METHOD = "jax"
 # The backend whose fields chi_map's "cuda" solve reads and writes on the device:
 # CuPy's arrays carry __cuda_array_interface__ (alkalichi.nonlocal_chi.chi_map).
+# chi_maps reads there and answers on the host.
 DEVICE_CHI_BACKEND = "CUPY"
 # The advice out_field gives on a complex128 Strang run (NLSE._warn_about_splitting),
 # a regex: NonlocalChi's first predictor runs Strang, which the user did not choose.
@@ -672,8 +673,8 @@ class NonlocalChi:
             grid = self.medium.grid
             same_grid = factors == (1, 1) and self.undersampling == 1
             self._turns = not (same_grid and np.array_equal(grid.x, grid.y))
-        # Where chi is set: the device for the one-beam CUDA solve; two beams' is the host.
-        on_device = simu._backend.name == DEVICE_CHI_BACKEND and not self._two_beams
+        # Where chi is set, one beam or two: the device under a CUPY solver.
+        on_device = simu._backend.name == DEVICE_CHI_BACKEND
         self._outside = simu._on_backend(outside) if on_device else outside
         self._area = simu._on_backend(area) if on_device and self._axes == 1 else area
         self._slab_end = self.slab_length
@@ -793,6 +794,32 @@ class NonlocalChi:
         # at least one: a slab end already passed is acted on after the next step
         return max(1, _steps_to(end - abs(z), step))
 
+    def _intensity(self, simu: NLSE, A: Any) -> Any:
+        """Return A's intensity, W/m^2, where chi is set: the device or the host."""
+        on_device = not isinstance(self._outside, np.ndarray)  # out_field's choice
+        return _device_intensity(simu, A) if on_device else _host_intensity(simu, A)
+
+    def _empty_chi(self, simu: NLSE, shape: tuple[int, ...], dtype: Any) -> Any:
+        """Return an array for a slab's chi, where it is set: the device or the host."""
+        on_device = not isinstance(self._outside, np.ndarray)  # out_field's choice
+        allocate = simu._backend.allocate_field if on_device else np.empty
+        return allocate(shape, dtype)
+
+    def _oriented(self, plane: Any) -> Any:
+        """Return an intensity turned for alkalichi, C-contiguous on the device."""
+        on_device = not isinstance(self._outside, np.ndarray)  # out_field's choice
+        oriented = self._turned(plane)
+        if on_device and self._turns:
+            oriented = oriented.copy()  # a device intensity must be C-contiguous
+        return oriented
+
+    def _where_set(self, simu: NLSE, chi: Any) -> Any:
+        """Return alkalichi's chi where chi is set: the device or the host."""
+        on_device = not isinstance(self._outside, np.ndarray)  # out_field's choice
+        # CuPy's asarray: a view of chi_map's device chi, which it keeps alive;
+        # a host chi (the CPU solve's, or chi_maps') is copied up.
+        return simu._backend.from_numpy(chi) if on_device else np.asarray(chi)
+
     def _set_chi(self, simu: NLSE, A: Any) -> None:
         """Solve each member's chi from A's intensity and set the medium.
 
@@ -811,14 +838,8 @@ class NonlocalChi:
             assert isinstance(simu, CNLSE), "out_field checked the solver"
             self._set_chi_maps(simu, A)
             return
-        on_device = not isinstance(self._outside, np.ndarray)  # out_field's choice
-        dtype = simu._field_dtype(A)
-        if on_device:
-            intensity = _device_intensity(simu, A)
-            chi = simu._backend.allocate_field(intensity.shape, dtype)
-        else:
-            intensity = _host_intensity(simu, A)
-            chi = np.empty(intensity.shape, dtype=dtype)
+        intensity = self._intensity(simu, A)
+        chi = self._empty_chi(simu, intensity.shape, simu._field_dtype(A))
         members = intensity.reshape(-1, *intensity.shape[-self._axes :])
         chi = chi.reshape(members.shape)
         assert len(members) == len(self._states), "out_field set one state a member"
@@ -843,22 +864,18 @@ class NonlocalChi:
             dark (np.ndarray): Which members take chi(0) unsolved, ``(members,)``.
             chi (Any): Where to write, members' shape, host or device.
         """
-        on_device = not isinstance(self._outside, np.ndarray)  # out_field's choice
-        # CuPy's asarray: a view of chi_map's device chi, which it keeps alive;
-        # a host chi (the CPU solve's) is copied up.
-        as_array = simu._backend.from_numpy if on_device else np.asarray
         shift = self.medium.chi_zero.real  # chi(0)'s dispersion, taken out of V
         for n, member in enumerate(members):
             if dark[n]:
                 chi[n] = self.medium.chi_zero - shift  # the linear medium, unsolved
                 continue
-            oriented = self._turned(member)
-            if on_device and self._turns:
-                oriented = oriented.copy()  # a device intensity must be C-contiguous
+            oriented = self._oriented(member)
             member_chi, self._states[n] = self._solved(
                 simu, self._chi_map, (oriented,), self._states[n]
             )
-            np.subtract(self._turned(as_array(member_chi)), shift, out=chi[n])
+            np.subtract(
+                self._turned(self._where_set(simu, member_chi)), shift, out=chi[n]
+            )
 
     def _powers(self, members: Any) -> np.ndarray:
         """Return each member's power on the host: one reduction, one read a slab.
@@ -898,19 +915,19 @@ class NonlocalChi:
         A member dark in both lines, each line's power under ``DARK_SHARE``
         of its own at the run's start, is not solved: both lines take
         chi(0), the linear medium, and the member's slab state is kept.
-        Either line lit solves the slab.
+        Either line lit solves the slab. Under a CUPY solver V and V2 are set
+        on the device; chi_maps' maps come back on the host.
 
         Args:
             simu (CNLSE): The solver.
             A (Any): The field the chi is solved under, ``(*batch, 2, NY, NX)``.
         """
-        intensity = _host_intensity(simu, A)
+        intensity = self._intensity(simu, A)
         grid = intensity.shape[-PLANE_AXES:]
         members = intensity.reshape(-1, len(self._lines), *grid)
         # A line first: each line's V is then contiguous.
-        chi = np.empty(
-            (len(self._lines), len(members), *grid), dtype=simu._field_dtype(A)
-        )
+        shape = (len(self._lines), len(members), *grid)
+        chi = self._empty_chi(simu, shape, simu._field_dtype(A))
         assert len(members) == len(self._states), "out_field set one state a member"
         powers = np.stack(
             [self._powers(members[:, line]) for line in range(len(self._lines))], axis=1
@@ -932,12 +949,12 @@ class NonlocalChi:
             maps, self._states[n] = self._solved(
                 simu,
                 solve,
-                (self._turned(fluid), self._turned(defect)),
+                (self._oriented(fluid), self._oriented(defect)),
                 self._states[n],
             )
             for line_index, line in enumerate(self._lines):
                 np.subtract(
-                    self._turned(np.asarray(maps[line])),
+                    self._turned(self._where_set(simu, maps[line])),
                     self.medium.chi_zero[line].real,
                     out=chi[line_index, n],
                 )
@@ -993,8 +1010,8 @@ class NonlocalChi:
             solve (Callable): alkalichi's chi_map (one intensity) or chi_maps
                 (the fluid's and the defect's).
             intensities (tuple): The member's intensities, each indexed
-                ``[ix, iy]``: on the device under a CUPY solver with one beam,
-                which only the CUDA solve reads.
+                ``[ix, iy]``: on the device under a CUPY solver, which only
+                the CUDA solve reads.
             state (Any): The member's state of the slab before, the warm start.
         """
         self._warn_past_table(intensities)
