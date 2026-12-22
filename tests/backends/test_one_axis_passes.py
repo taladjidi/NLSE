@@ -7,7 +7,15 @@ import functools
 
 import numpy as np
 import pytest
-from helpers import WAIST, WINDOW, as_numpy, fixed_choice, gaussian_beam, make
+from helpers import (
+    PHYSICS,
+    WAIST,
+    WINDOW,
+    as_numpy,
+    fixed_choice,
+    gaussian_beam,
+    make,
+)
 from NLSE import NLSE, ChiTable, Method, Splitting, progress
 from NLSE.backends import (
     fused_axis,
@@ -51,6 +59,10 @@ SHORT = FAR / 2  # m, a batch's whose members diffract up to twice as much
 MEMBERS = np.array([1.0, 1.5, 2.0]).reshape(-1, 1, 1)  # a sweep's factors
 WELL_DEPTH = 1e-4  # index change
 CHI_NODES = np.geomspace(1e-3, 1e8, 705)  # W/m^2
+CHI_SATURATION = 1e5  # W/m^2, the intensity that halves a chi table's chi
+TILT = 1e3  # rad/m, the transverse wavenumber of case_of's beam
+OPERATOR_FACTOR = 2.0  # of the propagator the callback doubled assigns
+HALVED_DZ = DZ / 2  # m, the step the callback halved asks for
 CASES = (
     "a grid",
     "lossless",
@@ -156,10 +168,10 @@ def case_of(case, backend, nl_length=0.0):
         case "tall":
             changes = {"NY": 4 * N}
         case "a sweep":
-            changes = {"n2": -1.6e-9 * factor, "alpha": 20 * factor}
+            changes = {"n2": PHYSICS["n2"] * factor, "alpha": PHYSICS["alpha"] * factor}
         case "a medium on the grid" | "a medium on the grid a member":
             ramp = np.linspace(0.5, 1.5, N * N).reshape(N, N)
-            changes = {"n2": -1.6e-9 * ramp * factor}
+            changes = {"n2": PHYSICS["n2"] * ramp * factor}
         case "a chi table" | "a chi table a member":
             changes = {"alpha": 0.0, "n2": 0.0, "Isat": np.inf}
         case _:
@@ -169,14 +181,14 @@ def case_of(case, backend, nl_length=0.0):
         well = np.exp(-(simu.XX**2 + 2 * simu.YY**2) / WAIST**2)
         simu.V = (-WELL_DEPTH * well * factor).astype(np.float32)
     if "chi" in case:
-        n2 = -1.6e-9 * (1.0 if members is None else members[:, 0])
-        loss = 20j / simu.k
-        chi = (2 * n2 * CHI_NODES + loss) / (1 + CHI_NODES / 1e5)
+        n2 = PHYSICS["n2"] * (1.0 if members is None else members[:, 0])
+        loss = 1j * PHYSICS["alpha"] / simu.k
+        chi = (2 * n2 * CHI_NODES + loss) / (1 + CHI_NODES / CHI_SATURATION)
         zero = np.full(chi.shape[:-1], loss)
         spacing = np.log(CHI_NODES[1] / CHI_NODES[0])
         simu.chi = ChiTable(np.log(CHI_NODES[0]), spacing, chi, zero)
     r_sq = simu.XX**2 + (simu.YY - WAIST / 2) ** 2
-    beam = np.exp(-r_sq / WAIST**2 + 1e3j * simu.XX)
+    beam = np.exp(-r_sq / WAIST**2 + 1j * TILT * simu.XX)
     if case == "a batch":
         beam = beam * np.linspace(1, 2, 6).reshape(2, 3, 1, 1)
     elif members is not None:
@@ -356,7 +368,7 @@ def test_each_member_takes_its_own_propagator(
 def doubled(simu, A, z, i):
     """A callback that assigns another operator after the first step."""
     if i == 0:
-        simu.propagator = 2 * simu.propagator
+        simu.propagator = OPERATOR_FACTOR * simu.propagator
 
 
 def test_a_propagator_of_the_user_s_opens_no_one_axis_pass(backend, runs):
@@ -431,15 +443,39 @@ def test_a_non_local_run_cut_by_callbacks_keeps_the_field(splitting, backend, ru
     assert relative_l2(*outs) < RUN_RTOL
 
 
+def widened(simu, A, z, i):
+    """A callback that doubles nl_length and halves the potential after step 0."""
+    if i == 0:
+        simu.nl_length = 2 * simu.nl_length
+        simu.set_medium(simu.V / 2)
+
+
+@pytest.mark.parametrize("splitting", [Splitting.LIE, Splitting.STRANG])
+def test_a_callback_s_new_length_reaches_the_passes(
+    splitting, backend, runs, monkeypatch
+):
+    """A length and a potential set mid-run are the next step's, as the library's."""
+    simu, field = case_of("a well", backend, SMOOTHED)
+    out = stepped(simu, field, splitting=splitting, callback=widened)
+    assert runs == [1] * STEPS
+    library, _ = case_of("a well", backend, SMOOTHED)
+    with monkeypatch.context() as patched:
+        patched.setattr(type(library._backend), "open_segment", decline)
+        expected = stepped(library, field, splitting=splitting, callback=widened)
+    assert relative_l2(out, expected) < RUN_RTOL
+    kept, _ = case_of("a well", backend, SMOOTHED)
+    assert relative_l2(out, stepped(kept, field, splitting=splitting)) > 1e-3
+
+
+class Gaussian(NLSE):
+    """A medium of a Gaussian response."""
+
+    def _transverse_k_squared(self):
+        return np.expm1(super()._transverse_k_squared() * SMOOTHED**2) / SMOOTHED**2
+
+
 def test_a_response_of_its_own_keeps_the_library_s_step(backend, runs):
     """A response not in terms per axis is stepped by the library's transforms."""
-
-    class Gaussian(NLSE):
-        """A medium of a Gaussian response."""
-
-        def _transverse_k_squared(self):
-            return np.expm1(super()._transverse_k_squared() * SMOOTHED**2) / SMOOTHED**2
-
     simu = make(Gaussian, backend, N)
     simu.delta_z, simu.nl_length = DZ, SMOOTHED
     _, field = case_of("a grid", backend)
@@ -495,13 +531,25 @@ def test_rk4_turns_a_plane_wave_by_its_closed_form(backend, runs):
 
 def halved(simu, A, z, i):
     """A callback that halves the step after the first."""
-    return DZ / 2 if i == 0 else None
+    return HALVED_DZ if i == 0 else None
+
+
+def shallowed(simu, A, z, i):
+    """A callback that halves the potential after step 0."""
+    if i == 0:
+        simu.set_medium(simu.V / 2)
 
 
 @pytest.mark.parametrize(
     ("callback", "taken"),
-    [(None, [STEPS]), (look, [1] * STEPS), (halved, [1] * 2 * STEPS), (doubled, [1])],
-    ids=["none", "looks", "halves the step", "assigns the operator"],
+    [
+        (None, [STEPS]),
+        (look, [1] * STEPS),
+        (halved, [1] * 2 * STEPS),
+        (doubled, [1]),
+        (shallowed, [1] * STEPS),
+    ],
+    ids=["none", "looks", "halves the step", "assigns the operator", "sets V"],
 )
 def test_an_rk4_run_follows_its_callbacks(callback, taken, backend, runs, monkeypatch):
     """A length no step divides, steps one by one, and what a callback changes."""
