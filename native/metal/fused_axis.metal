@@ -65,7 +65,8 @@ template <int DIR> struct Dft<8, DIR> {
         dft4<DIR>(x, 0, 2, 4, 6);
         dft4<DIR>(x, 1, 3, 5, 7);
         const float2 i3 = turn_i<DIR>(x[3]), i7 = turn_i<DIR>(x[7]);
-        const float2 o0 = x[1], o1 = root_half<DIR>() * (x[3] + i3), o2 = turn_i<DIR>(x[5]), o3 = root_half<DIR>() * (i7 - x[7]);
+        const float2 o0 = x[1], o1 = root_half<DIR>() * (x[3] + i3);
+        const float2 o2 = turn_i<DIR>(x[5]), o3 = root_half<DIR>() * (i7 - x[7]);
         const float2 e0 = x[0], e1 = x[2], e2 = x[4], e3 = x[6];
         x[0] = e0 + o0;
         x[1] = e1 + o1;

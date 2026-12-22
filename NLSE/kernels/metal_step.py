@@ -605,6 +605,8 @@ class MetalStep:
 
         Profiling only: each pass is its own command buffer, waited on
         (``nlse_metal_profile``), so the whole run is slower than an encoded one.
+        The last ``rest`` entry is an empty encoder's, not a pass's: leave it out
+        of a sum.
 
         Args:
             params (RunParams): The run's program.
