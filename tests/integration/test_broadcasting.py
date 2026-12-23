@@ -1050,12 +1050,13 @@ SHORT_V_CASES = [((), (1,)), ((2, 3), (3, 1)), ((2, 3), (2, 1, 1)), ((3,), (1, 1
 @pytest.mark.parametrize("method", [Method.SPLIT_STEP, Method.RK4])
 @pytest.mark.parametrize("cls,grid", COUPLED, ids=COUPLED_IDS)
 @pytest.mark.parametrize(
-    "batch,lead", SHORT_V_CASES, ids=["1", "3_1_of_2_3", "2_1_1_of_2_3", "1_1_of_3"]
+    "case", SHORT_V_CASES, ids=["1", "3_1_of_2_3", "2_1_1_of_2_3", "1_1_of_3"]
 )
 def test_a_potential_broadcasts_against_a_pair_as_numpy_does(
-    backend_name, method, cls, grid, batch, lead
+    backend_name, method, cls, grid, case
 ):
     """A potential runs as the same one spread over the batch by hand."""
+    batch, lead = case
     probe = make_coupled(cls, backend_name, N2_VALUES[0])
     field = np.broadcast_to(coupled_field(probe, cls), (*batch, 2, *grid)).copy()
     members = math.prod(lead)
@@ -1075,9 +1076,53 @@ def test_a_potential_broadcasts_against_a_pair_as_numpy_does(
 
 
 @pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+@pytest.mark.parametrize("method", [Method.SPLIT_STEP, Method.RK4])
+@pytest.mark.parametrize("cls,grid", COUPLED, ids=COUPLED_IDS)
+def test_a_complex_potential_without_the_component_axis_runs_on_a_pair(
+    backend_name, method, cls, grid
+):
+    """A complex V of shape (1, *grid) runs as the same V of shape grid."""
+    probe = make_coupled(cls, backend_name, N2_VALUES[0])
+    field = coupled_field(probe, cls)
+    ramp = np.linspace(0.0, 1.0, N).reshape(*(1,) * (len(grid) - 1), N)
+    V = (-1e-4 * np.broadcast_to(ramp, grid) * (1 + 0.1j)).astype(np.complex64)
+    short = make_coupled(cls, backend_name, N2_VALUES[0])
+    short.V = V[np.newaxis]
+    full = make_coupled(cls, backend_name, N2_VALUES[0])
+    full.V = V
+    got = propagate(short, field, method)
+    expected = propagate(full, field, method)
+    np.testing.assert_allclose(
+        got, expected, rtol=2e-5, atol=2e-5 * float(np.max(np.abs(expected)))
+    )
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+@pytest.mark.parametrize("cls,grid", COUPLED, ids=COUPLED_IDS)
+def test_a_gridded_n2_without_the_component_axis_runs_on_a_pair(
+    backend_name, cls, grid
+):
+    """An n2 of shape (1, *grid) runs as the same n2 of shape grid."""
+    probe = make_coupled(cls, backend_name, N2_VALUES[0])
+    field = coupled_field(probe, cls)
+    ramp = np.linspace(1.0, 0.25, N).reshape(*(1,) * (len(grid) - 1), N)
+    n2 = (N2_VALUES[0] * np.broadcast_to(ramp, grid)).astype(np.float32)
+    short = make_coupled(cls, backend_name, n2[np.newaxis])
+    full = make_coupled(cls, backend_name, n2)
+    got = propagate(short, field, Method.SPLIT_STEP)
+    expected = propagate(full, field, Method.SPLIT_STEP)
+    np.testing.assert_allclose(
+        got, expected, rtol=2e-5, atol=2e-5 * float(np.max(np.abs(expected)))
+    )
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
 @pytest.mark.parametrize("cls,grid", COUPLED, ids=COUPLED_IDS)
 def test_a_one_axis_short_saturation_reaches_each_pair(backend_name, cls, grid):
-    """Isat of (3, 1, *ones) on a (2, 3) batch is one per column, under RK4."""
+    """Isat of (3, 1, *ones) on a (2, 3) batch is one per column, under RK4.
+
+    A guard: it passed before potentials broadcast against a pair as numpy does.
+    """
     probe = make_coupled(cls, backend_name, N2_VALUES[0])
     field = coupled_field(probe, cls)
     batched = make_coupled(cls, backend_name, N2_VALUES[0])
