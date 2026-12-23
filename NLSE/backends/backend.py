@@ -141,12 +141,10 @@ class LinearStep:
     delta_z: float
     linear: Any  # what multiplier_of takes
     unnorm_ifft: bool
-    # Returns (rows, columns) of it from _propagator_factors, (rows, columns, offsets)
-    # where the field steps by increment, or None where the dispersion has a
-    # cross term or the propagator is not one the solver built. A coupled pair's,
-    # None unless the backend takes_component_factors: such a tuple per component,
-    # or DDGPE's ((values,), None), its exciton's P - 1 flat over the grid, one
-    # value or one per member, and its cavity's not in factors.
+    # (rows, columns[, offsets]) of it (_propagator_factors), offsets by increment; None
+    # with a cross term or a propagator not the solver's. Coupled (None unless
+    # takes_component_factors): one per component, or DDGPE's ((values,), None), the
+    # exciton's P - 1, one value or one per member, flat over the grid; no cavity's.
     build_factors: Callable[[], tuple | None] | None
     # Returns a grid's or a volume's step as an increment an axis (_axis_increments),
     # RK4's operator as a term an axis (_axis_operator), or None: called by the passes
@@ -370,18 +368,16 @@ class Backend(ABC):
     # takes, and factors() returns it as (rows, columns) of one grid, or None.
     has_fused_split_step = False
 
-    # kernels.linear_nonlinear_step(A, propagator, plan, V_scaled, dz, alpha, g,
-    #     Isat, factors=None) -> bool: both steps in fewer passes (cuFFT store
-    # callback on CUPY, blocked passes on CPU). False, A untouched, where it cannot;
-    # propagator is what multiplier_of takes, and factors() returns it as
-    # (rows, columns) or None.
+    # kernels.linear_nonlinear_step(A, propagator, plan, V_scaled, dz, alpha, g, Isat,
+    # factors=None) -> bool: both steps in fewer passes (cuFFT store callback, CPU
+    # blocked passes); False, A untouched, where it cannot. propagator is what
+    # multiplier_of takes; factors() returns it as (rows, columns) or None.
     has_linear_nonlinear_step = False
 
-    # kernels.blocked_linear_step(A, propagator, plan, factors) -> bool: the
-    # linear step alone, plane by plane of a 2D transform, in fewer passes;
-    # False, A untouched, where it cannot. propagator is a StepPropagator, of
-    # which it reads the shape; factors() returns each plane's
-    # (rows, columns), plus offsets where the field steps by increment, or None.
+    # kernels.blocked_linear_step(A, propagator, plan, factors) -> bool: the linear step
+    # alone, plane by plane of a 2D transform, in fewer passes; False, A untouched,
+    # where it cannot. propagator: a StepPropagator, read for its shape; factors(): each
+    # plane's (rows, columns), plus offsets where it steps by increment, or None.
     has_blocked_linear_step = False
 
     # kernels.split_step_rk4_fused(

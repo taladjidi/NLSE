@@ -43,7 +43,7 @@ import cupyx.scipy.fft as _cufft
 from cupyx.scipy.fftpack import get_fft_plan
 
 from ..kernels import cupy_fused_axis as fa
-from ..kernels.cupy_kernels import callback_steps
+from ..kernels.cupy_kernels import CUDAKernels, callback_steps
 from ..kernels.fused_axis import GRID_AXES, PassShape
 
 MS_PER_S = 1e3  # CUDA events time in milliseconds
@@ -535,7 +535,7 @@ class CUPYBackend(Backend):
             timing.wall = time.perf_counter() - start
             end_gpu.record()
             end_gpu.synchronize()
-            timing.device = cp.cuda.get_elapsed_time(start_gpu, end_gpu) * 1e-3
+            timing.device = cp.cuda.get_elapsed_time(start_gpu, end_gpu) / MS_PER_S
 
     def to_numpy(self, array: Any) -> np.ndarray:
         """Transfer from GPU to CPU."""
@@ -630,8 +630,6 @@ class CUPYBackend(Backend):
     def kernels(self) -> Any:
         """Return CUDA C kernels, launched once per batch member where needed."""
         if self._cuda_kernels is None:
-            from ..kernels.cupy_kernels import CUDAKernels
-
             self._cuda_kernels = CUDAKernels()
         return self._cuda_kernels
 

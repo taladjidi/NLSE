@@ -1,9 +1,8 @@
 // Precision-agnostic via {{FP_TYPE}}, {{FP2_TYPE}}, {{FP_SUFFIX}}, {{SINCOS_FUNC}}.
-// A kernel between the VBLOCK markers, written against V_ARG/V_PHASE/V_LOSS, is
-// compiled as <name>, <name>_v and <name>_cv (no, real, complex potential); see
-// expand_v_blocks in kernels/templating.py. nonlinear_step.cuh is prepended.
-// A kernel between the GRID_BLOCK markers is also compiled as grid_<name>, which
-// reads the terms its marker names as grids (expand_grid_blocks, same file).
+// A VBLOCK kernel, written against V_ARG/V_PHASE/V_LOSS, is compiled as <name>,
+// <name>_v and <name>_cv (no, real, complex V); a GRID_BLOCK one also as grid_<name>,
+// which reads the terms its marker names as grids (kernels/templating.py's
+// expand_v_blocks and expand_grid_blocks). nonlinear_step.cuh is prepended.
 
 // FUSED: square_mod + nl_prop
 // {{VBLOCK}}
