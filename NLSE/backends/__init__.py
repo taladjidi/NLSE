@@ -149,14 +149,8 @@ def list_available_backends() -> list[str]:
         list[str]: List of available backend names
 
     """
-    backends = ["CPU"]
-    if _CUPY_AVAILABLE:
-        backends.append("CUPY")
-    if _OPENCL_AVAILABLE:
-        backends.append("CL")
-    if _MLX_AVAILABLE:
-        backends.append("MLX")
-    return backends
+    builders = _backend_builders()
+    return [name for name, (installed, _, _) in builders.items() if installed]
 
 
 # Fastest first, a prior (docs/optimization-log.md): a device beats the host and a
