@@ -9,7 +9,12 @@ from unittest.mock import Mock
 
 import numpy as np
 import pytest
-from helpers import AVAILABLE_BACKENDS, METAL_LAUNCH_ATOL, Ahead
+from helpers import (
+    AVAILABLE_BACKENDS,
+    METAL_LAUNCH_ATOL,
+    METAL_PASSES_ATOL,
+    Ahead,
+)
 from NLSE import (
     GPE,
     NLSE,
@@ -72,6 +77,13 @@ HALVING_STEPS = 16
 # A backend's recording against the CPU's, values compared (phase included),
 # over the CPU's peak: measured 1.5e-6 at most (sample on MLX), so 10 times it.
 CALLBACK_VS_CPU_PEAK_FRACTION = 2e-5
+# Each step a run in launches is checked on: the backend, the Metal setting pinned
+# (coalesced bytes, fused columns; None where no tuner chooses) and the tolerance
+# over the peak. MLX's tuner would take either of its two by chance.
+LAUNCH_STEPS = {name: (name, None, 0) for name in AVAILABLE_BACKENDS if name != "MLX"}
+if "MLX" in AVAILABLE_BACKENDS:
+    LAUNCH_STEPS["MLX-fft"] = ("MLX", (0, 0), METAL_LAUNCH_ATOL)
+    LAUNCH_STEPS["MLX-passes"] = ("MLX", (16, 8), METAL_PASSES_ATOL)
 
 BASE = {
     "alpha": 0.0,
@@ -760,12 +772,21 @@ def _ahead_run(backend_name, callback, callback_args=(), z=L, **kwargs):
     return simu.to_numpy(out)
 
 
-def _launch_atol(backend_name, want):
-    """Return the absolute tolerance of a run in launches against want, a step a call's.
+@pytest.fixture(params=LAUNCH_STEPS.values(), ids=LAUNCH_STEPS)
+def launch_step(request, monkeypatch):
+    """Yield a backend and its launches' tolerance over the peak, its step pinned."""
+    backend_name, setting, share = request.param
+    if setting is None:
+        yield backend_name, share
+        return
+    from NLSE.backends import metal_tuning
 
-    Zero but on libnlse_metal's FFT program: METAL_LAUNCH_ATOL of the peak.
-    """
-    return METAL_LAUNCH_ATOL * np.abs(want).max() if backend_name == "MLX" else 0
+    pinned = metal_tuning.Setting(*setting)
+    for name in ("setting", "rk4_setting"):
+        monkeypatch.setattr(metal_tuning, name, lambda grid, batch=1: pinned)
+    metal_tuning.forget_contexts()
+    yield backend_name, share
+    metal_tuning.forget_contexts()
 
 
 def _whole_run(self, left):
@@ -773,14 +794,12 @@ def _whole_run(self, left):
     return left
 
 
-@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
-def test_a_run_takes_the_fewest_steps_its_callbacks_ask_ahead(
-    backend_name, monkeypatch
-):
+def test_a_run_takes_the_fewest_steps_its_callbacks_ask_ahead(launch_step, monkeypatch):
     """Called after steps 3, 6, 9 and 10, z and i a step a call's, the field bit for bit.
 
-    Bit for bit but on libnlse_metal's FFT program: METAL_LAUNCH_ATOL.
+    Bit for bit but on Metal: METAL_LAUNCH_ATOL and METAL_PASSES_ATOL.
     """
+    backend_name, share = launch_step
     monkeypatch.setattr(progress.Pacer, "next", _whole_run)
     asking = [Ahead(steps) for steps in STEPS_AHEAD]
     out = _ahead_run(backend_name, asking)
@@ -789,21 +808,21 @@ def test_a_run_takes_the_fewest_steps_its_callbacks_ask_ahead(
     assert len(every) == RUN_STEPS
     assert asking[0].seen == [every[i] for i in STEPS_AHEAD_CALLS]
     assert asking[1].seen == asking[0].seen
-    np.testing.assert_allclose(out, want, rtol=0, atol=_launch_atol(backend_name, want))
+    np.testing.assert_allclose(out, want, rtol=0, atol=share * np.abs(want).max())
 
 
 @pytest.mark.filterwarnings("ignore:splitting=Splitting.YOSHIDA")
 @pytest.mark.parametrize("direction", [1, -1], ids=["forward", "backward"])
 @pytest.mark.parametrize("scheme", AHEAD_SCHEMES)
-@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
 def test_paced_runs_of_steps_ahead_are_the_field_a_step_a_call_gives(
-    backend_name, scheme, direction
+    launch_step, scheme, direction
 ):
     """The real pacer sizes the runs a callback lets pass: calls and field a step a call's.
 
     Its first run is FIRST_RUN_STEPS, then the rest (a step takes far less
     than PROGRESS_SECONDS); forward and backward, every scheme.
     """
+    backend_name, share = launch_step
     kwargs = {"delta_z": direction * DELTA_Z, **AHEAD_SCHEMES[scheme]}
     asking, every = Ahead(sys.maxsize), []
     # First, so that the paced run meets its kernels compiled: a cold CUPY
@@ -812,7 +831,7 @@ def test_paced_runs_of_steps_ahead_are_the_field_a_step_a_call_gives(
     out = _ahead_run(backend_name, asking, **kwargs)
     assert len(every) == RUN_STEPS
     assert asking.seen == [every[progress.FIRST_RUN_STEPS - 1], every[-1]]
-    np.testing.assert_allclose(out, want, rtol=0, atol=_launch_atol(backend_name, want))
+    np.testing.assert_allclose(out, want, rtol=0, atol=share * np.abs(want).max())
 
 
 def test_steps_ahead_of_one_waits_for_the_device_as_no_steps_ahead_does(monkeypatch):
@@ -826,11 +845,11 @@ def test_steps_ahead_of_one_waits_for_the_device_as_no_steps_ahead_does(monkeypa
     assert waits.call_count == every_step
 
 
-@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
 def test_a_step_asked_after_a_run_of_steps_ahead_retargets_the_rest(
-    backend_name, monkeypatch
+    launch_step, monkeypatch
 ):
     """A new step after a run of several: the rest in its runs, as a step a call."""
+    backend_name, share = launch_step
     monkeypatch.setattr(progress.Pacer, "next", _whole_run)
     asking, every = HalvingAhead(), Halving()
     out = _ahead_run(backend_name, asking)
@@ -838,7 +857,7 @@ def test_a_step_asked_after_a_run_of_steps_ahead_retargets_the_rest(
     assert len(every.seen) == HALVING_STEPS
     assert every.seen[-1][0] == pytest.approx(L, rel=1e-12)
     assert asking.seen == [every.seen[i] for i in HALVING_CALLS]
-    np.testing.assert_allclose(out, want, rtol=0, atol=_launch_atol(backend_name, want))
+    np.testing.assert_allclose(out, want, rtol=0, atol=share * np.abs(want).max())
 
 
 def test_a_callback_without_steps_ahead_has_every_step_called_back(monkeypatch):
@@ -881,14 +900,14 @@ def _saved_run(backend_name, save_every, z, beside, beside_args):
 
 @pytest.mark.parametrize("z", [L, 2.35 * L], ids=["to_L", "past_L"])
 @pytest.mark.parametrize("save_every", [1, 3, 7, np.uint32(3)])
-@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
 def test_sample_and_norm_take_the_steps_between_saves_in_one_run(
-    backend_name, save_every, z, monkeypatch
+    launch_step, save_every, z, monkeypatch
 ):
     """What a step a call saves, called back at the saved steps and segment ends.
 
     Past L: two segments, the second ending on a cut step.
     """
+    backend_name, share = launch_step
     monkeypatch.setattr(progress.Pacer, "next", _whole_run)
     calls, every = Ahead(sys.maxsize), []
     fields, norms = _saved_run(backend_name, save_every, z, calls, ())
@@ -901,9 +920,7 @@ def test_sample_and_norm_take_the_steps_between_saves_in_one_run(
         called.add(len(every) - 2)  # the last whole step, before the cut one
     assert calls.seen == [every[i] for i in sorted(called)]
     for got, want in ((fields, want_fields), (norms, want_norms)):
-        np.testing.assert_allclose(
-            got, want, rtol=0, atol=_launch_atol(backend_name, want)
-        )
+        np.testing.assert_allclose(got, want, rtol=0, atol=share * np.abs(want).max())
 
 
 class Counting:
