@@ -1,6 +1,6 @@
 # Changelog
 
-## 6.1.0 — 2026-12-23
+## 6.1.0 — 2026-12-24
 
 Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11
 (10 in 6.0.1), `cuda_tuning.json` version 9 (3), `metal_tuning.json` version 7
