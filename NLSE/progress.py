@@ -29,7 +29,7 @@ class Pacer:
         self._seconds = 0.0
 
     def next(self, left: int) -> int:
-        """Return the steps of the next run, at most left: even, but for the last."""
+        """Return the steps of the next run, at most left: even, or all of left."""
         if left < 1:
             raise ValueError(f"no steps left to pace, got {left}")
         elif self._steps == 0:

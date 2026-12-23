@@ -19,9 +19,9 @@ Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11
 
 ### Changed
 
-- **Ctrl-C stops a run after two steps at the least**, not one: `out_field` cuts a
-  run by elapsed time, now after an even number of steps, so that a step in passes
-  of one axis gives the same bits wherever the clock cuts it.
+- **Ctrl-C stops a run without a callback after two steps at the least**, not one:
+  `out_field` cuts a run by elapsed time, now after an even number of steps, so
+  that a cut does not swap the axes of a step in passes of one axis.
 - **The CPU's blocked step frees its increment when a run ends**, as the step of a
   power-of-two grid does: one `complex64` field (128 MiB at 4000²) no longer stays
   held after it.
