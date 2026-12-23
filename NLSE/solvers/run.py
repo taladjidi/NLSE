@@ -200,11 +200,11 @@ class HostStepper:
 
     A run is its steps through the backend's ``loop``, kept from run to run
     until one opens, where they may be (no drive, and a local medium or a
-    backend that loops non-local steps), else a step at a time, a drive's kick after each: a run's
-    opening adds the first step's opening half kick, and a run closed before
-    the segment's end takes back the next step's. A merged Strang segment's
-    steps are Lie bodies, bracketed by the half steps a run's opening and
-    closing take.
+    backend that loops non-local steps), else a step at a time, a drive's kick
+    after each: a run's opening adds the first step's opening half kick, and a
+    run closed before the segment's end takes back the next step's. A merged
+    Strang segment's steps are Lie bodies, bracketed by the half steps a run's
+    opening and closing take.
 
     Args:
         steps (StepFactory): The run's steps, its field and intensity buffer.
