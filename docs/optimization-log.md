@@ -2399,7 +2399,7 @@ wall the order of the axes shows. The turn stays.
 **Problem.** On a grid that is turned for alkalichi, each slab transposed two planes a
 beam in one numpy call each, chi on the way out and the intensity on the way in (inside
 alkalichi, which copies a strided view). Such a call reads a column a row, a cache miss
-a point: at 2048² chi took 116 ms a slab for two beams, a quarter of the run.
+a point: at 2048² chi took 65 ms a slab for two beams, a sixth of the run.
 
 **Change.** The host turns a plane in blocks of 256 points, rows of blocks shared by the
 threads, to the same bits; the intensity reaches alkalichi contiguous. A plane on the
@@ -2417,18 +2417,18 @@ once Python is exiting, and costs a grid of one block 0.1 ms. One plane into
 | no transposition, 1 thread | 0.71 (0.63 to 1.73) | 2.53 (2.51 to 2.55) | 2.43 (2.41 to 4.11) |
 
 **Numbers**, whole runs, `complex64`, medium four times coarser, median of three
-processes a side (range), old and new interleaved. These were timed with an executor's
-threads, before the plain ones replaced it:
+processes a side (range), old and new interleaved, both on uv's Python 3.13.18 (timed
+again on 2026-12-23: the first table had the old side on a slower Python):
 
 | | before | after | |
 |---|---|---|---|
-| two beams, 2048², MLX, Metal solve | 4.07 s (4.07 to 4.16) | 2.81 (2.80 to 2.81) | 1.45x |
-| two beams, 1024², MLX, Metal solve | 0.812 (0.809 to 0.814) | 0.723 (0.722 to 0.724) | 1.12x |
-| one beam, 2048², MLX, Metal solve | 1.50 (1.43 to 1.53) | 1.05 (1.05 to 1.06) | 1.43x |
-| one beam, 2048², CPU, native solve | 2.53 (2.43 to 2.59) | 2.15 (2.04 to 2.16) | 1.18x |
+| two beams, 2048², MLX, Metal solve | 3.54 s (3.32 to 4.12) | 2.73 (2.71 to 2.75) | 1.30x |
+| two beams, 1024², MLX, Metal solve | 0.719 (0.719 to 0.721) | 0.680 (0.677 to 0.682) | 1.06x |
+| one beam, 2048², MLX, Metal solve | 1.28 (1.25 to 1.32) | 1.02 (1.00 to 1.03) | 1.26x |
+| one beam, 2048², CPU, native solve | 2.10 (2.07 to 2.11) | 1.90 (1.88 to 2.05) | 1.11x |
 
-For two beams at 2048², setting chi goes from 1042 to 176 ms over 9 slabs and the solve,
-with alkalichi's copies, from 2356 to 1988. M3 Max.
+For two beams at 2048², setting chi goes from 582 to 163 ms over 9 slabs and the solve,
+with alkalichi's copies, from 2235 to 1947. M3 Max.
 
 ### A grid medium: what it costs, and what a scalar run pays for it (2026-12-09)
 
