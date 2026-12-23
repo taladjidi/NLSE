@@ -33,7 +33,7 @@ class FusedAxisKernels(FusedAxisPasses):
         if not defines["COLUMN_"]:
             # no bound: one of 1 lets nvcc take registers till a block an SM is left
             return self._compiled(name, defines, "")
-        smem = self._shapes[name].local_bytes
+        smem = self._shape_of(name).local_bytes
         per_sm = cp.cuda.Device().attributes["MaxSharedMemoryPerMultiprocessor"]
         if COLUMN_BLOCKS_PER_SM * smem > per_sm:
             return self._compiled(name, defines, ", 1")
@@ -47,12 +47,12 @@ class FusedAxisKernels(FusedAxisPasses):
         """Compile kernel ``name`` under a launch bound, ``MIN_GROUPS_``'s text."""
         source = templating.fused_axis_source("CUDA", {**defines, "MIN_GROUPS_": bound})
         kernel = cp.RawModule(code=source, options=NVRTC_OPTIONS).get_function(name)
-        kernel.max_dynamic_shared_size_bytes = self._shapes[name].local_bytes
+        kernel.max_dynamic_shared_size_bytes = self._shape_of(name).local_bytes
         return kernel
 
     def _launch(self, name: str, kernel: Any, groups: tuple, args: tuple) -> None:
-        """Launch blocks of ``_shapes[name]``; a None argument is a null pointer."""
-        shape = self._shapes[name]
+        """Launch blocks of ``_shape_of(name)``; a None argument is a null pointer."""
+        shape = self._shape_of(name)
         kernel(
             groups,
             (shape.threads,),

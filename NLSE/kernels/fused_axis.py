@@ -489,30 +489,21 @@ class FusedAxisPasses(abc.ABC):
 
     def __init__(self, shape: PassShape, tw: Any) -> None:
         self.shape, self.n, self.tw = shape, shape.n, tw
-        # a line's group holds its own lines, whatever the columns' tile
-        self._shapes = {
-            "col_pass": shape,
-            "polariton_col": shape,
-            "axis_col": shape,
-            "axis_line": shape._replace(tile=Stepped.FIELD.lines),
-            "intensity_col": shape,
-            "intensity_line": shape._replace(tile=Stepped.FIELD.lines),
-            "smooth_col": shape,
-            "smooth_line": shape._replace(tile=Stepped.FIELD.lines),
-            "nonlocal_col": shape,
-            "nonlocal_line": shape._replace(tile=Stepped.FIELD.lines),
-            "pair_intensity_col": shape,
-            "pair_intensity_line": shape._replace(tile=Stepped.FIELD.lines),
-            "pair_nonlocal_col": shape,
-            "pair_nonlocal_line": shape._replace(tile=Stepped.FIELD.lines),
-            "rk4_col": shape,
-            "rk4_line": shape._replace(tile=Stepped.FIELD.lines),
-            "line_pass": shape._replace(tile=Stepped.FIELD.lines),
-            "pair_pass": shape._replace(tile=Stepped.PAIR.lines),
-            "polariton_pass": shape._replace(tile=Stepped.POLARITON.lines),
-        }
         self._built: dict = {}
         self._building = threading.Lock()
+
+    def _shape_of(self, name: str) -> PassShape:
+        """Return the shape of kernel ``name``'s groups."""
+        match name:
+            case "pair_pass":
+                return self.shape._replace(tile=Stepped.PAIR.lines)
+            case "polariton_pass":
+                return self.shape._replace(tile=Stepped.POLARITON.lines)
+            case _ if name == "line_pass" or name.endswith("_line"):
+                # a line's group holds its own lines, whatever the columns' tile
+                return self.shape._replace(tile=Stepped.FIELD.lines)
+            case _:
+                return self.shape
 
     @abc.abstractmethod
     def _build(self, name: str, defines: dict) -> Any:
@@ -520,7 +511,7 @@ class FusedAxisPasses(abc.ABC):
 
     @abc.abstractmethod
     def _launch(self, name: str, kernel: Any, groups: tuple, args: tuple) -> None:
-        """Launch groups of ``_shapes[name]``; a None argument is a null buffer."""
+        """Launch groups of ``_shape_of(name)``; a None argument is a null buffer."""
 
     def _kernel(self, name: str, **defines: int) -> Any:
         """Return a kernel, built now if it was never asked for.
@@ -533,7 +524,7 @@ class FusedAxisPasses(abc.ABC):
         with self._building:
             if key not in self._built:
                 self._built[key] = None  # what a build that raises leaves
-                defined = self._shapes[name].defines(**defines)
+                defined = self._shape_of(name).defines(**defines)
                 self._built[key] = self._build(name, defined)
             kernel = self._built[key]
         if kernel is None:
@@ -701,7 +692,7 @@ class FusedAxisPasses(abc.ABC):
                 np.int32(planes),
                 np.int32(span.across),
                 V,
-                np.int64(1 if V is None else V.size // span.size),
+                self._lines_of(V, span.size),
                 np.float32(dz),
                 *medium_args,
             ),
@@ -848,7 +839,7 @@ class FusedAxisPasses(abc.ABC):
                 np.int32(span.across),
                 np.int32(smoothing.half),
                 V,
-                np.int64(1 if V is None else V.size // span.size),
+                self._lines_of(V, span.size),
                 np.float32(dz),
                 *medium_args,
             ),
@@ -945,10 +936,7 @@ class FusedAxisPasses(abc.ABC):
                 np.int32(1 if after is None else after.size // self.n),
                 np.int32(span.across),
                 *potentials,
-                *(
-                    np.int64(1 if V is None else V.size // span.size)
-                    for V in potentials
-                ),
+                *(self._lines_of(V, span.size) for V in potentials),
                 medium.constants,
                 np.float32(dz),
                 rotation,
@@ -1004,15 +992,15 @@ class FusedAxisPasses(abc.ABC):
                 np.int32(operator.size // self.n),
                 np.int32(span.across),
                 V,
-                np.int64(1 if V is None else V.size // span.size),
+                self._lines_of(V, span.size),
                 np.float32(dz),
                 *medium_args,
             ),
         )
 
-    def _lines_of(self, array: Any) -> np.int64:
-        """Return the lines of a flat map, 1 of none."""
-        return np.int64(1 if array is None else array.size // self.n)
+    def _lines_of(self, array: Any, size: int | None = None) -> np.int64:
+        """Return the lines of ``size`` (``n``) values of a flat map, 1 of none."""
+        return np.int64(1 if array is None else array.size // (size or self.n))
 
     def pair_pass(
         self,

@@ -18,6 +18,7 @@ from helpers import (
     CurvedOnGrid,
     full_terms,
     noted_kernel,
+    relative_l2,
     run_segment,
     set_curved_rk4,
     spy_open_segment,
@@ -110,11 +111,6 @@ def phases(shape):
 def max_error(got, expected):
     """Largest difference over the largest expected amplitude."""
     return np.max(np.abs(got - expected)) / np.max(np.abs(expected))
-
-
-def relative_l2(got, expected):
-    """Relative L2 distance."""
-    return np.linalg.norm(got - expected) / np.linalg.norm(expected)
 
 
 def put(gpu, value):

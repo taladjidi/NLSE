@@ -40,7 +40,7 @@ import os
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 from enum import Enum
 from pathlib import Path
 from typing import NamedTuple, TypeVar
@@ -70,6 +70,7 @@ from ..kernels.mlx_kernels import (
 )
 from ..utils import CACHE_DIR_ENV, get_metal_tuning_cache_path, say
 from . import tuning_cache
+from .tuning_cache import TUNE_STEPS, WARMUP_STEPS
 
 # Bytes of VkFFT's coalescedMemory measured: its own 64 and below, the
 # fastest of each grid among them.
@@ -84,10 +85,6 @@ CACHE_VERSION = "7"
 CACHE_NAME = "Metal tuning"
 LOCK_NAME = "metal_tuning.lock"
 LABEL = "Metal"
-# Steps run before and while timing a candidate, and passes over all of them,
-# every other one in reverse order so a drifting load favours none.
-WARMUP_STEPS = 2
-TUNE_STEPS = 20
 # Steps an RK4 candidate is timed over: an RK4 step holds four transform pairs
 # where Lie's holds one, so half of TUNE_STEPS keeps the race under 10 s at
 # 4096x4096 (M3 Max).
@@ -95,8 +92,9 @@ RK4_TUNE_STEPS = 10
 # Planes a batch is measured on: VkFFT steps several by separate transforms and
 # a lone one by a convolution, so the fused passes gain more on a batch.
 BATCHED_PLANES = 2
-# Beside a process stepping 2048² on the GPU, 2 passes picked a coalescedMemory 12 to
-# 50% slower 8 times of 20 at 1024² and at 2048², 8 passes 0 and 2 times (M3 Max).
+# Passes over all the candidates, every other one reversed so a drifting load favours
+# none. Beside a process stepping 2048² on the GPU, 2 picked a coalescedMemory 12 to
+# 50% slower 8 times of 20 at 1024² and at 2048², 8 did 0 and 2 times (M3 Max).
 TUNE_PASSES = 8
 # Steps a radial product's candidate is timed over: 20 take 1 to 10 ms, near a
 # run's fixed cost, and spread 16 to 80% run to run; 100 spread 1 to 13%
@@ -623,6 +621,15 @@ def _best_times(
     return tuning_cache.best_times(candidates, TUNE_PASSES, time_candidate)
 
 
+@contextlib.contextmanager
+def _reporting_failure(failure: str, *errors: type[Exception]) -> Generator[None]:
+    """Say ``failure`` where one of ``errors`` leaves the block, which it ends."""
+    try:
+        yield
+    except errors as e:
+        say(f"{failure} ({e}).")
+
+
 def _time_candidate(
     grid: tuple, planes: int, candidate: Setting, nonlocal_response: int = 0
 ) -> float:
@@ -643,19 +650,20 @@ def _time_candidate(
     Returns:
         float: Seconds, after ``WARMUP_STEPS``.
     """
-    try:
-        with contextlib.closing(MetalStep(grid, *candidate, batch=planes)) as step:
-            step.rows()[...] = 1
-            step.columns()[...] = 1
-            step.offsets()[...] = 0
-            if nonlocal_response:
-                step.response()[...] = 1
-            field = mx.zeros((planes, *grid), mx.complex64)
-            program = _lie_program(nonlocal_response=nonlocal_response)
-            return _time_native(step, field, {}, TUNE_STEPS // planes, program)
-    except RuntimeError as e:
-        say(f"Metal step on {_name(grid)}: {candidate} fails ({e}).")
-        return math.inf
+    failure = f"Metal step on {_name(grid)}: {candidate} fails"
+    with (
+        _reporting_failure(failure, RuntimeError),
+        contextlib.closing(MetalStep(grid, *candidate, batch=planes)) as step,
+    ):
+        step.rows()[...] = 1
+        step.columns()[...] = 1
+        step.offsets()[...] = 0
+        if nonlocal_response:
+            step.response()[...] = 1
+        field = mx.zeros((planes, *grid), mx.complex64)
+        program = _lie_program(nonlocal_response=nonlocal_response)
+        return _time_native(step, field, {}, TUNE_STEPS // planes, program)
+    return math.inf
 
 
 def _time_rk4(grid: tuple, planes: int, candidate: Setting) -> float:
@@ -679,15 +687,16 @@ def _time_rk4(grid: tuple, planes: int, candidate: Setting) -> float:
         rk4_dz=1.0,
         propagator=PROPAGATOR_AXES if axes else PROPAGATOR_GRID,
     )
-    try:
-        with contextlib.closing(MetalStep(grid, *candidate, batch=planes)) as step:
-            for factor in (step.rows(), step.columns()) if axes else (step.grid(),):
-                factor[...] = 1
-            field = mx.zeros((planes, *grid), mx.complex64)
-            return _time_native(step, field, {}, RK4_TUNE_STEPS // planes, program)
-    except RuntimeError as e:
-        say(f"RK4 on {_name(grid)}: {candidate} fails ({e}).")
-        return math.inf
+    failure = f"RK4 on {_name(grid)}: {candidate} fails"
+    with (
+        _reporting_failure(failure, RuntimeError),
+        contextlib.closing(MetalStep(grid, *candidate, batch=planes)) as step,
+    ):
+        for factor in (step.rows(), step.columns()) if axes else (step.grid(),):
+            factor[...] = 1
+        field = mx.zeros((planes, *grid), mx.complex64)
+        return _time_native(step, field, {}, RK4_TUNE_STEPS // planes, program)
+    return math.inf
 
 
 def _time_product(nodes: int, rows: int, non_local: bool, candidate: Product) -> float:
@@ -790,20 +799,21 @@ def _time_native_product(nodes: int, rows: int, non_local: bool) -> float:
     Returns:
         float: Seconds, after ``WARMUP_STEPS``.
     """
-    try:
-        with contextlib.closing(MetalStep((1, nodes), batch=rows, hankel=True)) as step:
-            step.grid()[...] = 1
-            if non_local:
-                step.response()[...] = 1
-            matrix = mx.zeros((nodes, nodes), mx.float32)
-            scale = mx.ones((nodes,), mx.float32)
-            field = mx.zeros((rows, 1, nodes), mx.complex64)
-            bound = {"hankel": [matrix, scale]}
-            program = _lie_program(PROPAGATOR_GRID, int(non_local))
-            return _time_native(step, field, bound, PRODUCT_STEPS, program)
-    except (RuntimeError, ValueError) as e:
-        say(f"Radial product on {rows}x{nodes}: native fails ({e}).")
-        return math.inf
+    failure = f"Radial product on {rows}x{nodes}: native fails"
+    with (
+        _reporting_failure(failure, RuntimeError, ValueError),
+        contextlib.closing(MetalStep((1, nodes), batch=rows, hankel=True)) as step,
+    ):
+        step.grid()[...] = 1
+        if non_local:
+            step.response()[...] = 1
+        matrix = mx.zeros((nodes, nodes), mx.float32)
+        scale = mx.ones((nodes,), mx.float32)
+        field = mx.zeros((rows, 1, nodes), mx.complex64)
+        bound = {"hankel": [matrix, scale]}
+        program = _lie_program(PROPAGATOR_GRID, int(non_local))
+        return _time_native(step, field, bound, PRODUCT_STEPS, program)
+    return math.inf
 
 
 def _lie_program(

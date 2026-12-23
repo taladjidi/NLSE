@@ -11,7 +11,7 @@ import math
 import warnings
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 
@@ -559,14 +559,9 @@ class NonlocalStepper(OneAxisStepper):
     """
 
     def __init__(self, device: FusedAxisDevice, segment: Segment, args: tuple) -> None:
-        """Open the segment, as ``FusedAxisStepper`` does.
-
-        Raises:
-            ValueError: If the segment has no response in terms per axis.
-        """
-        axes = None if segment.nl_axes is None else segment.nl_axes()
-        if axes is None:
-            raise ValueError("a NonlocalStepper needs the response's axes")
+        """Open the segment, as ``FusedAxisStepper`` does."""
+        # open_segment picks this class where _smooths_by_axis saw the axes
+        axes = cast(tuple, cast(Callable, segment.nl_axes)())
         _line, column, *_, medium = args
         self._joins_merge = _uniform_decay(medium)
         super().__init__(device, segment, args)
@@ -737,14 +732,8 @@ class NonlocalPairStepper(NonlocalStepper):
     """
 
     def __init__(self, device: FusedAxisDevice, segment: Segment, args: tuple) -> None:
-        """Open the segment, as ``NonlocalStepper`` does.
-
-        Raises:
-            ValueError: If the segment is not a coupled one.
-        """
-        pair = segment.coupling
-        if pair is None:
-            raise ValueError("a NonlocalPairStepper steps coupled segments only")
+        """Open the segment, as ``NonlocalStepper`` does."""
+        pair = cast(Coupling, segment.coupling)  # open_segment's pick
         self._half_omega = _half_rabi(segment, pair)
         self._turning = (*VACUUM_PAIR, HALF_OMEGA * pair.omega)
         super().__init__(device, segment, args)
@@ -811,14 +800,8 @@ class PairStepper(FusedAxisStepper):
     """
 
     def __init__(self, device: FusedAxisDevice, segment: Segment, args: tuple) -> None:
-        """Open the segment, as ``FusedAxisStepper`` does.
-
-        Raises:
-            ValueError: If the segment is not a coupled one.
-        """
-        pair = segment.coupling
-        if pair is None:
-            raise ValueError("a PairStepper steps coupled segments only")
+        """Open the segment, as ``FusedAxisStepper`` does."""
+        pair = cast(Coupling, segment.coupling)  # open_segment's pick
         self._axes = segment.transform_axes
         self._potentials = (segment.V_scaled, pair.V_scaled)
         self._half_omega = _half_rabi(segment, pair)
