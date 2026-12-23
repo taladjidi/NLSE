@@ -252,7 +252,7 @@ simu.node_area # each node's area in m^2: sum(node_area * f) integrates f
 simu.Kx        # the nodes' wavenumbers in rad/m
 
 # 3D solver (NLSE_3d): the 2D arrays, every meshgrid of shape (NY, NX, NZ)
-simu.T       # 1D time array, NZ samples over window[2]
+simu.T       # NZ samples over window[2], the end point left out: the axis is periodic
 simu.delta_T # time spacing
 simu.TT      # meshgrid (t)
 simu.Omega   # meshgrid of angular frequencies (t)

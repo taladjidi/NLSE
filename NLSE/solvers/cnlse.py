@@ -381,7 +381,7 @@ class CNLSE(NLSE):
         grids = [
             self._grid_on_device(
                 name,
-                functools.partial(self._component_potentials, A.ndim, real_dtype, part),
+                functools.partial(self._component_potentials, real_dtype, part),
                 real_dtype,
                 A.shape,
             )
@@ -398,7 +398,6 @@ class CNLSE(NLSE):
 
     def _component_potentials(
         self,
-        ndim: int,
         real_dtype: Any,
         part: Callable[[np.ndarray], np.ndarray],
     ) -> Any:
@@ -408,7 +407,6 @@ class CNLSE(NLSE):
         potential weighs 0.
 
         Args:
-            ndim (int): Axes of the field, which the grid is given.
             real_dtype (Any): Float width of a grid stacked on the device.
             part (Callable): ``np.real`` or ``np.imag``, the part weighed.
 
@@ -428,18 +426,13 @@ class CNLSE(NLSE):
             and np.shape(V1) == np.shape(V2)
             and np.shape(V1)[-rank:] == self._grid_shape
         ):
-            return self._stacked_on_device(ndim, real_dtype, (V1, V2), part)
+            return self._stacked_on_device(real_dtype, (V1, V2), part)
         V1, V2 = self._as_host_array(V1), self._as_host_array(V2)
         magnitudes = [np.abs(part(V)) if V is not None else 0.0 for V in (V1, V2)]
-        grid = np.stack(
-            np.broadcast_arrays(*magnitudes), axis=-len(self._last_axes) - 1
-        )
-        # As many axes as the field: no component layout reads it as a batch.
-        return grid.reshape((1,) * (ndim - grid.ndim) + grid.shape)
+        return np.stack(np.broadcast_arrays(*magnitudes), axis=-rank - 1)
 
     def _stacked_on_device(
         self,
-        ndim: int,
         real_dtype: Any,
         pair: tuple,
         part: Callable[[Any], Any],
@@ -447,7 +440,6 @@ class CNLSE(NLSE):
         """Return both components' ``|part(V)|``, stacked, without the host.
 
         Args:
-            ndim (int): Axes of the field, which the grid is given.
             real_dtype (Any): Float width of the grid.
             pair (tuple): The two scaled potentials, on the device, of one
                 shape, ``(*batch, *grid)``.
@@ -458,9 +450,8 @@ class CNLSE(NLSE):
         """
         rank = len(self._last_axes)
         held = np.shape(pair[0])[:-rank]
-        lead = (1,) * (ndim - rank - 1 - len(held))
         grid = self._backend.allocate_real_field(
-            (*lead, *held, COMPONENTS, *self._grid_shape), real_dtype
+            (*held, COMPONENTS, *self._grid_shape), real_dtype
         )
         for component, V in enumerate(pair):
             magnitude = self._backend.cast(abs(part(V)), real_dtype)
@@ -780,7 +771,7 @@ class CNLSE(NLSE):
         return "chi"
 
     def _per_component(self, value: Any) -> Any:
-        """Drop the component axis from a batched parameter.
+        """Drop the component axis from a parameter.
 
         A caller batching a run shapes each parameter to broadcast against the
         field, which for a coupled solver includes the component axis: n2 of
@@ -788,16 +779,21 @@ class CNLSE(NLSE):
         kernels are handed one component at a time, of shape (count, NY, NX),
         so that axis is one too many by the time it reaches them.
 
+        A value of ``rank + 1`` axes, grid rank counted, is read by the length
+        of its first one: 1 is the component axis, ``(1, *grid)``, and is
+        dropped; longer is one value per pair, ``(B, *grid)``, and stays.
+
         Args:
             value (Any): A step constant, possibly batched, possibly None.
 
         Returns:
-            Any: The same value, reduced to component rank if it was above it.
+            Any: The same value, without its component axis if it had one.
         """
         rank = len(self._last_axes)
-        if getattr(value, "ndim", 0) <= rank + 1:
-            return value
+        ndim = getattr(value, "ndim", 0)
         axis = -(rank + 1)
+        if ndim <= rank or (ndim == rank + 1 and value.shape[axis] != 1):
+            return value
         if value.shape[axis] != 1:
             raise ValueError(
                 f"a batched parameter may not vary over the component axis; "
