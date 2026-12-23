@@ -20,10 +20,14 @@ Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11
 ### Changed
 
 - **The default splitting is `Splitting.STRANG`** (breaking), on every solver:
-  `out_field` and `split_step` took `Splitting.LIE` in 6.0.1. A run takes as many
-  transforms as before, and its splitting error falls as the step squared instead
-  of the step, so **results change** where a call names no splitting.
-  `splitting=Splitting.LIE` gives the old ones back
+  `out_field` and `split_step` took `Splitting.LIE` in 6.0.1. The splitting
+  error falls as the step squared instead of the step, so **results change**
+  where a call names no splitting. A run whose half steps merge costs what a Lie
+  run does. **The others are slower**, the real-space terms applied twice a
+  step: a run with a callback, a Rabi coupling or a complex potential, `DDGPE`,
+  and a non-local run whose loss saturates or varies over the grid. Where such a
+  run is non-local it takes 3 transform pairs a step instead of 2.
+  `splitting=Splitting.LIE` gives the old results and cost back
   ([Migration](docs/migration.md#from-601-to-610)).
 - **Ctrl-C stops a run without a callback after two steps at the least**, not one:
   `out_field` cuts a run by elapsed time, now after an even number of steps, so
