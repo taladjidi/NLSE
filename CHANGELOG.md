@@ -261,7 +261,7 @@ Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11
   callback that does not read the field, 20000 steps at 256² peaked 811 MiB
   above the warm-up; the field's evaluation now starts every 16 runs (88 MiB).
 - **`NonlocalChi` no longer takes an unsolved slab for a converged one where
-  the beam is absorbed.** `uv.lock` pins alkalichi `c3269829` (`8e939f0` in
+  the beam is absorbed.** `uv.lock` pins alkalichi `15eac4a` (`8e939f0` in
   6.0.1): on a slab whose drive is tiny
   (down to 1e-19 in a dark march) the float32 residual of its Metal plane
   and CUDA solves underflowed to 0 and was accepted, returning the thermal
@@ -272,6 +272,13 @@ Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11
   timing, two beams at 256², M3 Max, CPU: 887 to 682 ms a marched slab) and a
   host intensity averaged over strided views (alkalichi's timing, turned
   2048² `float64` four times coarser: 61.5 to 5.3 ms on the M3 Max).
+- **The vapour's velocity mesh is smaller near resonance**, in the same pin: 34 to
+  89 classes instead of 42 to 119 between -1.5 and +1.5 GHz at 150 °C, and a
+  marched slab 17 to 36% faster (alkalichi's timing, 256², RTX 3050). chi moves
+  by up to 1e-5 of its saturable part there. The first slab of a one-beam medium
+  solved on its window takes 380 ms instead of 730 (same card) and 142 instead of
+  183 (M3 Max, CPU). A `TrappedTable` pickled with an earlier alkalichi must be
+  rebuilt: its trapping-rate axis changed.
 - **`NonlocalChi` under CUPY no longer raises at the first slab.** It took a
   `TypeError` on a window-sized CuPy intensity in 6.0.0 and 6.0.1: alkalichi
   `5844853` reads a device intensity through `ak_cuda_copy` instead of
