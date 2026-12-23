@@ -2308,6 +2308,10 @@ class NLSE(Propagator, StepSize, ChiRun, RungeKutta4):
         twin._forget_run_state()
         memo[id(self)] = twin
         memo[id(self._backend)] = self._backend
+        for value in vars(twin).values():
+            # A pyopencl array holds its queue, which deepcopy cannot copy.
+            if value is not self._backend and hasattr(value, "queue"):
+                memo[id(value)] = self._backend.copy_field(value)
         twin.__dict__.update(copy.deepcopy(twin.__dict__, memo))
         return twin
 

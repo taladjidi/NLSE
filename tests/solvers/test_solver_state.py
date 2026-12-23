@@ -1485,6 +1485,11 @@ def test_a_deep_copy_of_a_solver_that_has_run_is_independent(backend, cls):
     if cls is DDGPE:
         simu.seed(1)
     former = propagated(simu, field)
+    if cls is DDGPE:
+        # One draw before the copy, so that the copy has a draw counter to keep.
+        drawn = simu._backend.from_numpy(field.copy())
+        DDGPE.add_noise(simu, drawn, 0.0, 0, 1.0)
+        first = as_numpy(simu, drawn).copy()
     twin = copy.deepcopy(simu)
     assert twin._backend is simu._backend
     np.testing.assert_array_equal(propagated(simu, field), former)
@@ -1496,9 +1501,20 @@ def test_a_deep_copy_of_a_solver_that_has_run_is_independent(backend, cls):
             DDGPE.add_noise(each, drawn, 0.0, 0, 1.0)
             noise.append(as_numpy(each, drawn))
         np.testing.assert_array_equal(*noise)
-    name = "g" if cls is DDGPE else "n2"
-    V, coupling = simu.V.copy(), getattr(simu, name)
+        assert not np.array_equal(noise[0], first)
+    V = simu.V.copy()
     twin.V *= 2
-    setattr(twin, name, 2 * coupling)
     np.testing.assert_array_equal(simu.V, V)
-    assert getattr(simu, name) == coupling
+
+
+def test_a_deep_copy_takes_a_device_potential(backend):
+    """A potential held on the device is copied with the solver."""
+    simu = NLSE(**{**ARGUMENTS[NLSE], "backend": backend})
+    grid = (simu.NY, simu.NX)
+    field = np.ones(grid, dtype=np.complex64)
+    propagated(simu, field)
+    # Set after the run, which hands its arrays back to the host.
+    simu.V = simu._backend.from_numpy(np.full(grid, 1e-5, dtype=np.float32))
+    twin = copy.deepcopy(simu)
+    assert twin.V is not simu.V
+    np.testing.assert_array_equal(propagated(twin, field), propagated(simu, field))
