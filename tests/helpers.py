@@ -31,9 +31,9 @@ AVAILABLE_BACKENDS = list_available_backends()
 # a linear step's increment in the next step's nonlinear pass (submit in
 # native/metal/step.cpp), rounded otherwise than in a pass of its own. Measured
 # at most 1.3e-9 (test_slabs_in_one_launch_are_the_field_a_step_a_call_gives's
-# plane, M3 Max), 3e-12 in tests/solvers/test_callbacks.py; 0 on CPU, CL and the
-# radial line's Hankel program. About three times the most.
-METAL_LAUNCH_ATOL = 4e-9
+# plane), 6.1e-9 in tests/solvers/test_callbacks.py (one float32 ulp, Yoshida, M3
+# Max); 0 on CPU, CL and the radial Hankel program. About three times the most.
+METAL_LAUNCH_ATOL = 2e-8
 LINE_STEPS = fa.FusedAxisPasses.line_steps  # before any test notes its launches
 # Of the cavity's dispersion, given to the exciton by the curved DDGPEs, unitless.
 EXCITON_SHARE = 0.5

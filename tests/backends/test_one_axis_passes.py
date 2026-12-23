@@ -490,6 +490,24 @@ def test_a_non_local_run_cut_by_callbacks_keeps_the_field(splitting, backend, ru
     assert relative_l2(*outs) < RUN_RTOL
 
 
+@pytest.mark.filterwarnings("ignore:splitting=Splitting.YOSHIDA on a complex64")
+@pytest.mark.parametrize("nl_length", [0.0, SMOOTHED], ids=["local", "non-local"])
+@pytest.mark.parametrize("splitting", list(Splitting))
+def test_a_run_cut_by_its_pacer_keeps_every_bit(
+    splitting, nl_length, backend, runs, monkeypatch
+):
+    """Runs of the pacer's floor give the bits of one run."""
+    simu, field = case_of("a well", backend, nl_length)
+    whole = stepped(simu, field, splitting=splitting)
+    assert runs == [STEPS]
+    runs.clear()
+    monkeypatch.setattr(progress, "FIRST_RUN_STEPS", progress.STEPS_MULTIPLE)
+    monkeypatch.setattr(simu._backend, "run_seconds", 0.0)
+    cut = stepped(simu, field, splitting=splitting)
+    assert runs == [2, 2, 1]
+    np.testing.assert_array_equal(cut, whole)
+
+
 def widened(simu, A, z, i):
     """A callback that doubles nl_length and halves the potential after step 0."""
     if i == 0:

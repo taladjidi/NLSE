@@ -7,7 +7,7 @@ from NLSE.backends.cpu import CPUBackend
 from NLSE.progress import Pacer
 
 FAKE_STEP_SECONDS = 0.01
-FAKE_CHUNKS = [1, 10, 10, 4]
+FAKE_CHUNKS = [2, 10, 10, 4]
 
 
 def paced(total):
@@ -22,6 +22,18 @@ def paced(total):
 
 def test_runs_hold_about_progress_seconds():
     assert paced(sum(FAKE_CHUNKS)) == FAKE_CHUNKS
+
+
+@pytest.mark.parametrize(
+    ("seconds", "left", "steps"),
+    [(0.028, 100, 6), (10.0, 100, 2), (0.028, 1, 1)],
+    ids=["odd rounded down", "slow step", "one left"],
+)
+def test_a_run_is_even_but_for_the_last(seconds, left, steps):
+    """A run after two recorded steps is even, unless one step is left."""
+    pacer = Pacer()
+    pacer.record(2, seconds)
+    assert pacer.next(left) == steps
 
 
 def test_a_run_timed_at_zero_is_timed_at_the_clock_s_tick(monkeypatch):

@@ -536,20 +536,30 @@ def test_the_cpu_path_is_blocked_when_the_tuner_gives_a_step(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "backend,opened,ny,path",
+    "backend,opened,ny,columns,path",
     [
-        ("CPU", "SpectralStepper", 64, "mixed"),
-        ("CUPY", "FusedAxisStepper", 64, "fused"),
-        ("MLX", "MetalStepper", 64, "convolution"),
-        ("MLX", "MetalStepper", 48, "native"),
-        ("MLX", "HostStepper", 64, "separate"),
-        ("CL", "HostStepper", 64, "separate"),
+        ("CPU", "SpectralStepper", 64, 0, "mixed"),
+        ("CUPY", "FusedAxisStepper", 64, 0, "fused"),
+        ("MLX", "MetalStepper", 64, 0, "convolution"),
+        ("MLX", "MetalStepper", 64, 2, "in place"),
+        ("MLX", "MetalStepper", 48, 0, "native"),
+        ("MLX", "HostStepper", 64, 0, "separate"),
+        ("CL", "HostStepper", 64, 0, "separate"),
     ],
 )
-def test_the_path_is_the_opened_steppers(backend, opened, ny, path):
-    """Catches a native step charged the passes of the one it took the place of."""
+def test_the_path_is_the_opened_steppers(
+    backend, opened, ny, columns, path, monkeypatch
+):
+    """Catches a native step charged the passes of the one it took the place of.
+
+    ``columns`` is the Metal tuner's choice, pinned: timed, it varies from run to run.
+    """
     if opened == "MetalStepper":
         pytest.importorskip("mlx.core")
+        from NLSE.backends import metal_tuning
+
+        tuned = metal_tuning.Setting(8, columns)
+        monkeypatch.setattr(metal_tuning, "setting", lambda grid: tuned)
     simu = types.SimpleNamespace(
         _backend=types.SimpleNamespace(name=backend),
         _stepper=types.SimpleNamespace(last=opened),
