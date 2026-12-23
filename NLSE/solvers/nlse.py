@@ -3,6 +3,7 @@
 """NLSE Main module."""
 
 import contextlib
+import copy
 import inspect
 import math
 import warnings
@@ -2293,6 +2294,20 @@ class NLSE(Propagator, StepSize, ChiRun, RungeKutta4):
         self._drop_rk4_buffers()
         # The step-size probes' scratch fields, by name, shape and dtype.
         self._probe_buffers: dict[tuple, Any] = {}
+
+    def __deepcopy__(self: Solver, memo: dict) -> Solver:
+        """Copy the solver and what it was given, sharing its backend.
+
+        What a run built (plans, propagators, scratch) is left out: the copy's
+        first run builds its own.
+        """
+        twin = copy.copy(self)
+        twin._forget_device_state()
+        twin._forget_run_state()
+        memo[id(self)] = twin
+        memo[id(self._backend)] = self._backend
+        twin.__dict__.update(copy.deepcopy(twin.__dict__, memo))
+        return twin
 
     def _forget_run_state(self) -> None:
         """Clear what a run set up for its own steps.

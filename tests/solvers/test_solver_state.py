@@ -1,6 +1,7 @@
 """Tests for solver state that must stay consistent across out_field calls."""
 
 import _thread
+import copy
 import functools
 import inspect
 import re
@@ -10,6 +11,7 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 from helpers import (
+    ARGUMENTS,
     AVAILABLE_BACKENDS,
     PRECISION_COMPLEX,
     as_numpy,
@@ -1462,3 +1464,41 @@ def test_out_field_defaults_to_quiet(solver):
     """``verbose`` is False on both ``out_field`` definitions."""
     default = inspect.signature(solver.out_field).parameters["verbose"].default
     assert default is False
+
+
+def propagated(simu, field):
+    """Return ``field`` after a short run of ``simu``, on the host."""
+    drive = (lambda *args: None,) if isinstance(simu, DDGPE) else ()  # no pump
+    out = simu.out_field(
+        field.copy(), 1e-3, *drive, delta_z=1e-4, plot=False, verbose=False
+    )
+    return as_numpy(simu, out)
+
+
+@pytest.mark.parametrize("cls", [NLSE, DDGPE], ids=["NLSE", "DDGPE"])
+def test_a_deep_copy_of_a_solver_that_has_run_is_independent(backend, cls):
+    """The copy runs as the original does, and changing it leaves that alone."""
+    simu = cls(**{**ARGUMENTS[cls], "backend": backend})
+    grid = (simu.NY, simu.NX)
+    simu.V = np.full(grid, 1e-5, dtype=np.float32)
+    field = np.ones((2, *grid) if cls is DDGPE else grid, dtype=np.complex64)
+    if cls is DDGPE:
+        simu.seed(1)
+    former = propagated(simu, field)
+    twin = copy.deepcopy(simu)
+    assert twin._backend is simu._backend
+    np.testing.assert_array_equal(propagated(simu, field), former)
+    np.testing.assert_array_equal(propagated(twin, field), former)
+    if cls is DDGPE:
+        noise = []
+        for each in (simu, twin):
+            drawn = each._backend.from_numpy(field.copy())
+            DDGPE.add_noise(each, drawn, 0.0, 0, 1.0)
+            noise.append(as_numpy(each, drawn))
+        np.testing.assert_array_equal(*noise)
+    name = "g" if cls is DDGPE else "n2"
+    V, coupling = simu.V.copy(), getattr(simu, name)
+    twin.V *= 2
+    setattr(twin, name, 2 * coupling)
+    np.testing.assert_array_equal(simu.V, V)
+    assert getattr(simu, name) == coupling
