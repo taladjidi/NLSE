@@ -7,7 +7,7 @@ The coupled solver on a line.
 
 import matplotlib.style
 import numpy as np
-from NLSE import CNLSE_1d, Splitting
+from NLSE import CNLSE_1d
 
 matplotlib.style.use("NLSE.lkb")
 
@@ -50,7 +50,6 @@ def main() -> None:
         L,
         verbose=True,
         plot=True,
-        splitting=Splitting.LIE,
     )
 
 

@@ -7,7 +7,7 @@ Three dimensions, with dispersion
 
 import matplotlib.style
 import numpy as np
-from NLSE import NLSE_3d, Splitting
+from NLSE import NLSE_3d
 from scipy.constants import c
 
 matplotlib.style.use("NLSE.lkb")
@@ -51,7 +51,7 @@ def main():
     simu.V = -1e-4 * np.exp(-(simu.XX**2 + simu.YY**2) / waist2**2).astype(
         PRECISION_COMPLEX
     )
-    simu.out_field(E_0, L, verbose=True, plot=True, splitting=Splitting.LIE)
+    simu.out_field(E_0, L, verbose=True, plot=True)
 
 
 if __name__ == "__main__":

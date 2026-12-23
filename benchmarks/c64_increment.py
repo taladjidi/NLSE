@@ -168,6 +168,7 @@ def measure_error(nlse_module, blocked, backend, n, path):
             verbose=False,
             plot=False,
             normalize=False,
+            splitting=nlse_module.Splitting.LIE,
         )
         out = np.asarray(simu._backend.to_numpy(out), dtype=np.complex128)
         mask = np.abs(exact) ** 2 > GAUSS_MASK * np.max(np.abs(exact) ** 2)

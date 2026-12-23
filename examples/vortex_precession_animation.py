@@ -16,7 +16,7 @@ which is not a movie of the precession.
 
 import matplotlib.style
 import numpy as np
-from NLSE import NLSE, Splitting
+from NLSE import NLSE
 
 matplotlib.style.use("NLSE.lkb")
 
@@ -94,7 +94,6 @@ def main():
         simu.L,
         verbose=True,
         plot=False,
-        splitting=Splitting.LIE,
         callback=callback_samples,
         delta_z=DELTA_Z,
     )

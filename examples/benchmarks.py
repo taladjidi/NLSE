@@ -13,7 +13,7 @@ import matplotlib.pyplot as plt
 import matplotlib.style
 import numpy as np
 from _output import output_path
-from NLSE import NLSE
+from NLSE import NLSE, Splitting
 from NLSE.backends import list_available_backends
 from scipy.constants import c, epsilon_0
 
@@ -102,12 +102,16 @@ for i, size in enumerate(sizes):
             flux = c * epsilon_0 / 2 * np.sum(np.abs(E_0) ** 2)
             E_0 *= np.sqrt(puiss / (flux * simu0.delta_X * simu0.delta_Y))
         # Untimed: the first call compiles the kernels and plans the transforms.
-        E_out = simu0.out_field(E_0, L, verbose=False, delta_z=DELTA_Z)
+        E_out = simu0.out_field(
+            E_0, L, verbose=False, delta_z=DELTA_Z, splitting=Splitting.LIE
+        )
         if backend == "CPU":
             E_cpu = np.asarray(E_out)
         for k in range(N_avg):
             t0 = time.perf_counter()
-            simu0.out_field(E_0, L, verbose=False, delta_z=DELTA_Z)
+            simu0.out_field(
+                E_0, L, verbose=False, delta_z=DELTA_Z, splitting=Splitting.LIE
+            )
             times[i, j, k] = time.perf_counter() - t0
     # numpy split step, solving the same equation as the solver
     propagator = np.exp(

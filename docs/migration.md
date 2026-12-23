@@ -4,6 +4,13 @@ Each section takes a script from one release to the next. The newest comes
 first. A script written for LKB's ddGPE has a page of its own:
 [Migrate from LKB's ddGPE](how-to/migrate_from_ddgpe.ipynb).
 
+## From 6.0.1 to 6.1.0
+
+### The default splitting is Strang
+
+`out_field` and `split_step` take `Splitting.STRANG` where a call names no splitting, on every solver; 6.0.1 took `Splitting.LIE`. The run costs the same transforms and its splitting error falls as the step squared instead of the step, so **results change**, towards the exact ones. `splitting=Splitting.LIE` gives the old ones back
+([Choosing a splitting](numerical_methods.md#choosing-a-splitting)).
+
 ## From 5.0.0 to 6.0.0
 
 The [changelog](changelog.md) lists all that 6.0.0 changes; this section

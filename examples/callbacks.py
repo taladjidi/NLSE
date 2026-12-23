@@ -7,7 +7,7 @@ A callback that records the total power as it goes, and one that moves the step 
 
 import matplotlib.style
 import numpy as np
-from NLSE import NLSE, Splitting, callbacks
+from NLSE import NLSE, callbacks
 
 matplotlib.style.use("NLSE.lkb")
 
@@ -74,7 +74,6 @@ def main():
         L,
         verbose=True,
         plot=True,
-        splitting=Splitting.LIE,
         callback=sample_norm,
         callback_args=(1, zs, norms),
     )
@@ -93,7 +92,6 @@ def main():
         L,
         verbose=True,
         plot=True,
-        splitting=Splitting.LIE,
         callback=callbacks.adapt_delta_z,
         callback_args=(10, dzs),
     )

@@ -306,7 +306,7 @@ def alternating_run(simu, beam):
 
 
 @pytest.mark.filterwarnings("ignore:The .* backend does not support double")
-@pytest.mark.filterwarnings("ignore:splitting=Splitting.LIE on a complex128")
+@pytest.mark.filterwarnings("ignore:splitting=Splitting.STRANG on a complex128")
 def test_an_alternating_run_rebuilds_nothing(backend):
     """A second pass of the alternating run finds every entry the first built.
 

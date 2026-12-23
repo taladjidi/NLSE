@@ -21,7 +21,7 @@ import warnings
 from functools import partial
 
 import numpy as np
-from NLSE import CNLSE, DDGPE, Method
+from NLSE import CNLSE, DDGPE, Method, Splitting
 
 MEMBERS = 4
 N2 = -1.6e-9  # m^2/W, the first member's; the rest scale by MEMBER_FACTORS
@@ -104,6 +104,7 @@ def run_cnlse(simu, field, method, steps):
         verbose=False,
         plot=False,
         method=method,
+        splitting=Splitting.LIE,
     )
 
 
@@ -116,6 +117,7 @@ def run_ddgpe(simu, field, pump, steps):
         steps * DD_DELTA_T,
         None,
         delta_z=DD_DELTA_T,
+        splitting=Splitting.LIE,
         verbose=False,
         callback_args=[(pump, on, pump, off)],
     )

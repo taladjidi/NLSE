@@ -127,8 +127,8 @@ picks how the two are composed:
 
 | `splitting` | error | transform pairs |
 |---|---|---|
-| `Splitting.LIE` (default) | $\mathcal{O}(\delta z)$ | 1 |
-| `Splitting.STRANG` | $\mathcal{O}(\delta z^2)$ | 1 |
+| `Splitting.LIE` | $\mathcal{O}(\delta z)$ | 1 |
+| `Splitting.STRANG` (default) | $\mathcal{O}(\delta z^2)$ | 1 |
 | `Splitting.YOSHIDA` | $\mathcal{O}(\delta z^4)$ | 3 |
 
 With $L$ and $N$ as above, one step of length $\delta z$ applies, from right

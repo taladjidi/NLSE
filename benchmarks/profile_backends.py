@@ -294,6 +294,8 @@ def propagate(nlse_module, simu, field, method, steps):
         "method": method_for(nlse_module, method),
     }
     delta_z = step_for(simu)
+    if hasattr(nlse_module, "Splitting"):  # older revisions step Lie by default
+        kwargs["splitting"] = nlse_module.Splitting.LIE
     if "delta_z" in signature(simu.out_field).parameters:
         kwargs["delta_z"] = delta_z
     else:  # 3.0.0 and earlier carried the step on the solver

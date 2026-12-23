@@ -12,7 +12,7 @@ import time
 from functools import partial
 
 import numpy as np
-from NLSE import DDGPE
+from NLSE import DDGPE, Splitting
 
 # The polariton of examples/ddgpe.py: energies in meV over hbar, so rates in 1/ps.
 H_BAR = 0.654  # meV ps
@@ -70,6 +70,7 @@ def propagate(simu, shape, callback, callback_args):
         STEPS * DELTA_T,
         None,
         delta_z=DELTA_T,
+        splitting=Splitting.LIE,
         verbose=False,
         callback=callback,
         callback_args=[(profile, pulse, profile, pulse), callback_args],

@@ -669,7 +669,7 @@ def declined_cases():
         "a potential of another grid": dataclasses.replace(
             grid, V_scaled=cp.ones((N, N // 2), cp.float32)
         ),
-        # The solver leaves splitting at its default in an RK4 run.
+        # RK4 does not split: its segment's splitting is unread.
         "RK4 on a grid": dataclasses.replace(grid, method=Method.RK4),
         "RK4 on lines": dataclasses.replace(line, method=Method.RK4),
         "a length outside LENGTHS": line_segment(

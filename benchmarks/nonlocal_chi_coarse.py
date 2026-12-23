@@ -53,7 +53,7 @@ def run(args):
     """Time the example's tier two at N^2 on a medium f times coarser."""
     import alkalichi_vapour as ex
     from alkalichi.nonlocal_chi import chi_map
-    from NLSE import NonlocalChi
+    from NLSE import NonlocalChi, Splitting
 
     table = ex.build_pumping_table(ex.TEMPERATURE, ex.DETUNING)
     ex.N = args.n  # the example's solver, at N^2
@@ -65,11 +65,19 @@ def run(args):
     slabs = NonlocalChi(medium, slab_length=ex.SLAB_LENGTH)
     slabs._method = None if args.cpu else slabs._method
     field = beam(simu, args.pair)
-    slabs.out_field(simu, field, ex.LENGTH, verbose=False)  # untimed: builds all
+    run = partial(
+        slabs.out_field,
+        simu,
+        field,
+        ex.LENGTH,
+        splitting=Splitting.LIE,
+        verbose=False,
+    )
+    run()  # untimed: builds all
     spent = []
     slabs._chi_map = partial(timed_chi_map, chi_map, spent)
     start = time.perf_counter()
-    out = simu.to_numpy(slabs.out_field(simu, field, ex.LENGTH, verbose=False))
+    out = simu.to_numpy(run())
     total = time.perf_counter() - start
     count = round(ex.LENGTH / ex.SLAB_LENGTH)
     if args.out:
