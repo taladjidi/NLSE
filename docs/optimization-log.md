@@ -6596,7 +6596,7 @@ The passes take 4 columns a group at 1024² and 2048² (8 columns within 4% for 
 A chi table, a non-local response and a pair keep their interaction in a pass of its own
 (a scalar non-local run no longer does, [below](#non-local-steps-in-passes-of-one-axis-on-metal-2026-12-23)).
 The tuner races linear steps only, so at 512² it may take the passes for a Kerr run that
-gains nothing or a non-local one that loses 7%. A whole `NLSE` Lie step through `out_field` went
+gains nothing. A whole `NLSE` Lie step through `out_field` went
 from 0.168, 0.748 and 4.30 ms to 0.124, 0.400 and 2.13 at 1024², 2048² and 4096² (median of
 5 rounds, before the change of constants below).
 
@@ -6695,23 +6695,51 @@ potential, whole `out_field` runs, M3 Max; each cell the medians of two processe
 rounds, the four processes in the order main, branch, branch, main; OpenCL alternated with
 MLX in each, as the reference:
 
-| grid | step | before | after | MLX / OpenCL before | after |
-|---|---|---|---|---|---|
-| 1024² | Lie | 0.227, 0.229 | 0.244, 0.237 | 1.10, 1.09 | 1.16, 1.16 |
-| 1024² | Strang | 0.344, 0.352 | 0.346, 0.331 | 1.10, 1.10 | 1.08, 1.05 |
-| 2048² | Lie | 1.039, 1.003 | 0.995, 0.930 | 1.15, 0.94 | 1.09, 1.05 |
-| 2048² | Strang | 1.631, 1.820 | 1.423, 1.324 | 1.20, 1.23 | 1.02, 0.96 |
-| 4096² | Lie | 6.17, 6.69 | 4.73, 4.63 | 1.17, 1.12 | 0.94, 0.92 |
-| 4096² | Strang | 10.04, 11.75 | 6.82, 6.78 | 1.22, 1.36 | 0.86, 0.85 |
+| grid | step | before | after | after / before | MLX / OpenCL before | after |
+|---|---|---|---|---|---|---|
+| 256² | Lie | 0.043, 0.041 | 0.039, 0.037 | 0.89 | 1.10, 1.00 | 0.97, 0.91 |
+| 256² | Strang | 0.070, 0.074 | 0.056, 0.059 | 0.80 | 1.08, 1.07 | 0.85, 0.88 |
+| 512² | Lie | 0.078, 0.077 | 0.060, 0.060 | 0.77 | 1.12, 1.09 | 0.86, 0.84 |
+| 512² | Strang | 0.121, 0.120 | 0.089, 0.091 | 0.75 | 1.07, 1.07 | 0.81, 0.82 |
+| 1024² | Lie | 0.230, 0.233 | 0.234, 0.233 | 1.01 | 1.10, 1.11 | 1.13, 1.12 |
+| 1024² | Strang | 0.342, 0.375 | 0.330, 0.331 | 0.92 | 1.08, 1.15 | 1.03, 1.03 |
+| 2048² | Lie | 0.907, 0.980 | 0.924, 0.994 | 1.02 | 1.03, 1.04 | 1.05, 1.07 |
+| 2048² | Strang | 1.403, 1.613 | 1.295, 1.446 | 0.91 | 1.06, 1.15 | 0.97, 1.02 |
+| 4096² | Lie | 5.99, 6.36 | 4.61, 4.86 | 0.77 | 1.20, 1.22 | 0.91, 0.93 |
+| 4096² | Strang | 9.67, 10.81 | 6.76, 7.37 | 0.69 | 1.21, 1.29 | 0.84, 0.86 |
+| 8 of 256² | Lie | 0.110, 0.119 | 0.118, 0.117 | 1.03 | 1.26, 1.34 | 1.35, 1.34 |
+| 8 of 256² | Strang | 0.176, 0.174 | 0.154, 0.153 | 0.88 | 1.26, 1.23 | 1.08, 1.08 |
+| 8 of 512² | Lie | 0.367, 0.376 | 0.335, 0.353 | 0.93 | 1.34, 1.31 | 1.23, 1.24 |
+| 8 of 512² | Strang | 0.568, 0.602 | 0.471, 0.510 | 0.84 | 1.35, 1.38 | 1.13, 1.15 |
+| 8 of 1024² | Lie | 2.08, 2.22 | 1.66, 1.92 | 0.83 | 1.47, 1.39 | 1.19, 1.17 |
+| 8 of 1024² | Strang | 3.40, 3.56 | 2.41, 2.66 | 0.73 | 1.55, 1.46 | 1.10, 0.95 |
 
-The last process ran slower on both backends at 2048² and 4096², so the first `before` of
-a cell is the fairer one: 1.30x (Lie) and 1.47x (Strang) at 4096², 1.15x for Strang at
-2048², 4% for Lie there, inside what two processes differ by. **1024² Lie loses about 5%**
-(0.01 ms): the field fits the cache, so the bytes saved are worth little, and each real
-intensity takes a complex transform where VkFFT's was real. The tuner does not race it.
+A Lie step of one 1024² or 2048² field, or of 8 of 256², takes as long as before: 1 to 3%
+more, less than two processes differ by. There the bytes saved are worth little, and each
+real intensity takes a complex transform where VkFFT's was real.
 
-**Not tried:** two real lines in one complex transform; a column count of its own, which
-gave RK4 25% at 4096². Coupled and RK4 non-local runs keep VkFFT's smoothing.
+**A column count of its own.** The two passes of a local step and these three do not want
+the same columns a group. ms a Lie step by columns, 0 being VkFFT's step, the mean of two
+processes' medians:
+
+| grid | 0 | 1 | 2 | 4 | 8 | 16 |
+|---|---|---|---|---|---|---|
+| 256² | 0.043 | 0.043 | 0.038 | 0.039 | 0.038 | 0.039 |
+| 512² | 0.076 | 0.079 | 0.069 | 0.070 | 0.063 | 0.060 |
+| 1024² | 0.274 | 0.283 | 0.258 | 0.238 | 0.233 | - |
+| 2048² | 1.34 | 1.07 | 0.97 | 0.92 | - | - |
+| 4096² | 9.76 | 4.71 | 4.57 | - | - | - |
+| 8 of 256² | 0.125 | 0.174 | 0.132 | 0.126 | 0.118 | 0.118 |
+| 8 of 512² | 0.445 | 0.453 | 0.445 | 0.404 | 0.381 | 0.327 |
+| 8 of 1024² | 2.819 | 2.037 | 2.003 | 1.818 | 1.639 | - |
+
+So the first scalar non-local run of a grid times them (`metal_tuning.nonlocal_setting`), as
+RK4's does, against VkFFT's step. It times a lossless Lie step, for a Strang run or a lossy
+medium too: on the count Lie picks, Strang took a similar share of VkFFT's time in these runs
+(0.50 against Lie's 0.47 at 4096², 0.87 against 0.85 at 1024²).
+
+**Not tried:** two real lines in one complex transform. Coupled and RK4 non-local runs keep
+VkFFT's smoothing.
 
 ### MLX: two solved half steps are not compiled together (2026-12-22)
 
