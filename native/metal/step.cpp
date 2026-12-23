@@ -2751,6 +2751,13 @@ extern "C" int nlse_metal_profile(nlse_metal_step* s, const nlse_metal_run_param
         Pool pool;
         MTL::Device* device = s->queue->device();
         Profile profile{device->newCommandQueue(), seconds, kinds, capacity, 0};
+        if (profile.queue == nullptr || field == nullptr || fence == nullptr) {
+            s->error = "Metal gave no queue, field buffer or fence to profile with";
+            fence->release();  // metal-cpp takes a message to nullptr, as Objective-C does
+            field->release();
+            profile.queue->release();
+            return 1;
+        }
         MTL::Buffer* field = device->newBuffer(s->field_bytes, MTL::ResourceStorageModeShared);
         MTL::Fence* fence = device->newFence();
         std::memcpy(field->contents(), values, s->field_bytes);
