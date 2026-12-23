@@ -323,6 +323,9 @@ Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11
   `TypeError` on a window-sized CuPy intensity in 6.0.0 and 6.0.1: alkalichi
   `5844853` reads a device intensity through `ak_cuda_copy` instead of
   `np.asarray`, one host copy of the window per slab.
+- **A process's first MLX runs may start in several threads.** Where one thread
+  loaded the kernels and another was the first to use them, Python aborted:
+  `There is no Stream(gpu, 0) in current thread`.
 - **Two threads may run solvers on the OpenCL or the CUPY backend at once.**
   They shared kernel objects and FFT plans whose arguments and buffers one run
   writes and the other reads: a split step could return a wrong field, RK4
