@@ -131,6 +131,27 @@ def _scratch(count: int, shape: tuple, dtype: np.dtype) -> np.ndarray:
     return np.frombuffer(_private_mapping(size), dtype).reshape(count, *shape)
 
 
+def require_factors(factors: tuple, shape: tuple, dtype: np.dtype, prefix: str) -> None:
+    """Raise ValueError unless one (sub-)step's factors are a grid's.
+
+    The passes read by raw address: a mismatch would overrun.
+
+    Args:
+        factors (tuple): Row factor, column factor and, in complex64, offsets.
+        shape (tuple): The grid, (NY, NX).
+        dtype (np.dtype): The field's dtype.
+        prefix (str): The step's name, for the message.
+    """
+    expected = INCREMENT_FACTORS if dtype == np.complex64 else PRODUCT_FACTORS
+    if len(factors) != expected:
+        raise ValueError(
+            f"{prefix}: {dtype} takes {expected} factors, not {len(factors)}"
+        )
+    names = ("row factor", "column factor", "offsets")
+    for factor, count, name in zip(factors, (*shape, shape[1]), names):
+        _require(factor, (count,), dtype, name)
+
+
 def increment_buffer(
     given: np.ndarray | None, shape: tuple, dtype: np.dtype
 ) -> np.ndarray | None:
@@ -343,15 +364,7 @@ class BlockedStep:
         _require(field, self.shape, self.dtype, "field")
         if not field.flags.writeable:
             raise ValueError("blocked step: the field is read-only")
-        expected = INCREMENT_FACTORS if self.lends_increment else PRODUCT_FACTORS
-        if len(factors) != expected:
-            raise ValueError(
-                f"blocked step: {self.dtype} takes {expected} factors, "
-                f"not {len(factors)}"
-            )
-        names = ("row factor", "column factor", "offsets")
-        for factor, shape, name in zip(factors, (*self.shape, self.shape[1]), names):
-            _require(factor, (shape,), self.dtype, name)
+        require_factors(factors, self.shape, self.dtype, "blocked step")
 
     def _arguments(
         self,

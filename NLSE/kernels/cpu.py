@@ -616,7 +616,7 @@ def _nl_prop(
     A_sq: np.ndarray,
     dz: float,
     alpha: float,
-    V: np.ndarray,
+    V: np.ndarray | None,
     g: float,
     Isat: float,
 ) -> np.ndarray:
@@ -629,21 +629,24 @@ def _nl_prop(
             per element of A
         dz (float): Propagation step in m
         alpha (float): Losses
-        V (np.ndarray): Potential, real or complex
+        V (np.ndarray | None): Potential, real or complex, None for none
         g (float): Interactions
         Isat (float): Saturation
 
     Returns:
         np.ndarray: A, stepped.
     """
-    name = "nl_prop"
+    name = "nl_prop_without_V" if V is None else "nl_prop"
     kernel = _native_kernel(_NATIVE_NL_GIVEN, name, A)
     A_sq = _read_only(A_sq, A, name, real=True)
-    V, complex_potential = _potential(V, A, name)
+    V_data, complex_potential = None, 0
+    if V is not None:
+        V, complex_potential = _potential(V, A, name)
+        V_data = V.ctypes.data
     status = kernel(
         A.ctypes.data,
         A_sq.ctypes.data,
-        V.ctypes.data,
+        V_data,
         complex_potential,
         A.size,
         dz,
@@ -678,14 +681,7 @@ def _nl_prop_without_V(
     Returns:
         np.ndarray: A, stepped.
     """
-    name = "nl_prop_without_V"
-    kernel = _native_kernel(_NATIVE_NL_GIVEN, name, A)
-    A_sq = _read_only(A_sq, A, name, real=True)
-    status = kernel(
-        A.ctypes.data, A_sq.ctypes.data, None, 0, A.size, dz, alpha, g, Isat
-    )
-    _check(status, name)
-    return A
+    return _nl_prop(A, A_sq, dz, alpha, None, g, Isat)
 
 
 def _nl_prop_c(
@@ -694,7 +690,7 @@ def _nl_prop_c(
     A_sq_2: np.ndarray,
     dz: float,
     alpha: float,
-    V: np.ndarray,
+    V: np.ndarray | None,
     g11: float,
     g12: float,
     Isat1: float,
@@ -711,7 +707,7 @@ def _nl_prop_c(
             The field modulus squared (2nd component), one value per element of A1
         dz (float): Propagation step in m
         alpha (float): Losses
-        V (np.ndarray): Potential, real or complex
+        V (np.ndarray | None): Potential, real or complex, None for none
         g11 (float): Intra-component interactions
         g12 (float): Inter-component interactions
         Isat1 (float): Saturation parameter of first component
@@ -721,16 +717,19 @@ def _nl_prop_c(
     Returns:
         np.ndarray: A1, stepped.
     """
-    name = "nl_prop_c"
+    name = "nl_prop_without_V_c" if V is None else "nl_prop_c"
     kernel = _native_kernel(_NATIVE_NL_COUPLED, name, A1)
     A_sq_1 = _read_only(A_sq_1, A1, name, real=True)
     A_sq_2 = _read_only(A_sq_2, A1, name, real=True)
-    V, complex_potential = _potential(V, A1, name)
+    V_data, complex_potential = None, 0
+    if V is not None:
+        V, complex_potential = _potential(V, A1, name)
+        V_data = V.ctypes.data
     status = kernel(
         A1.ctypes.data,
         A_sq_1.ctypes.data,
         A_sq_2.ctypes.data,
-        V.ctypes.data,
+        V_data,
         complex_potential,
         A1.size,
         dz,
@@ -776,27 +775,9 @@ def _nl_prop_without_V_c(
     Returns:
         np.ndarray: A1, stepped.
     """
-    name = "nl_prop_without_V_c"
-    kernel = _native_kernel(_NATIVE_NL_COUPLED, name, A1)
-    A_sq_1 = _read_only(A_sq_1, A1, name, real=True)
-    A_sq_2 = _read_only(A_sq_2, A1, name, real=True)
-    status = kernel(
-        A1.ctypes.data,
-        A_sq_1.ctypes.data,
-        A_sq_2.ctypes.data,
-        None,
-        0,
-        A1.size,
-        dz,
-        alpha,
-        g11,
-        g12,
-        Isat1,
-        Isat2,
-        alpha2,
+    return _nl_prop_c(
+        A1, A_sq_1, A_sq_2, dz, alpha, None, g11, g12, Isat1, Isat2, alpha2
     )
-    _check(status, name)
-    return A1
 
 
 def _pointers(arrays: list) -> list:
@@ -1400,7 +1381,7 @@ def _add_slope(
     status = kernel(
         A_prop.ctypes.data,
         A.ctypes.data,
-        *[None if s is None else s.ctypes.data for s in sq],
+        *_pointers(sq),
         V_data,
         complex_potential,
         A_prop.size,
@@ -1779,33 +1760,28 @@ def apply_propagator(A: np.ndarray, propagator: np.ndarray) -> np.ndarray:
     """
     # The kernel checks no shapes: a propagator of another shape or width reads
     # past the end and segfaults inside it, with nothing naming the argument.
-    if A.ndim > propagator.ndim:
-        if A.shape[-propagator.ndim :] != propagator.shape:
+    if A.shape[-propagator.ndim :] != propagator.shape:
+        if A.ndim > propagator.ndim:
             raise ValueError(
                 f"a batch of {A.shape} fields cannot share a {propagator.shape} "
                 f"propagator; the grid axes have to match"
             )
-        if A.dtype != propagator.dtype:
+        else:
             raise ValueError(
-                f"field is {A.dtype} and propagator is {propagator.dtype}; "
-                f"the kernel reads both as the same width"
+                f"field is {A.shape} and propagator is {propagator.shape}; "
+                f"they have to match"
             )
-        _require_contiguous("apply_propagator", (A,))
-        for field in A.reshape(-1, *propagator.shape):
-            _apply_propagator(field, propagator)
-        return A
-    if A.shape != propagator.shape:
-        raise ValueError(
-            f"field is {A.shape} and propagator is {propagator.shape}; "
-            f"they have to match"
-        )
     if A.dtype != propagator.dtype:
         raise ValueError(
             f"field is {A.dtype} and propagator is {propagator.dtype}; "
             f"the kernel reads both as the same width"
         )
     _require_contiguous("apply_propagator", (A,))
-    return _apply_propagator(A, propagator)
+    # The batch count is spelled out: -1 cannot reshape an empty field.
+    members = math.prod(A.shape[: A.ndim - propagator.ndim])
+    for field in A.reshape(members, *propagator.shape):
+        _apply_propagator(field, propagator)
+    return A
 
 
 def increment_grid(
