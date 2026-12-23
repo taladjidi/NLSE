@@ -11,9 +11,9 @@ GALLERY=docs/auto_examples
 cd "$(git rev-parse --show-toplevel)"
 uv run --no-sync python -m sphinx -b html docs docs/_build/html -W --keep-going
 
-# A warning an example printed names its file by absolute path: keep the part
-# inside the repository. Finder's .DS_Store is not a page.
-ROOT=$PWD perl -pi -e 's{\Q$ENV{ROOT}\E/}{}g' "$GALLERY"/*.rst
+# A warning an example printed names its file by absolute path, a tuning message its
+# cache: keep the part inside the repository, or ~. Finder's .DS_Store is not a page.
+ROOT=$PWD perl -pi -e 's{\Q$ENV{ROOT}\E/}{}g; s{\Q$ENV{HOME}\E/}{~/}g' "$GALLERY"/*.rst
 find "$GALLERY" -name .DS_Store -delete
 
 source_commit=$(git rev-parse --short HEAD)
