@@ -12,7 +12,7 @@ import types
 import numpy as np
 import pytest
 from helpers import LINE_SOLVERS, WINDOW, make, note_launches
-from NLSE import NLSE, Method, NLSE_1d, NLSE_3d
+from NLSE import CNLSE, NLSE, Method, NLSE_1d, NLSE_3d
 from NLSE.backends import (
     get_backend,
     list_available_backends,
@@ -46,6 +46,9 @@ BATCH_OF_LINES = StepKind((LINES, N), 1)
 PER_AXIS, NONLOCAL, RK4 = (
     StepKind((N, N), 2, scheme=scheme, per_axis=True) for scheme in Scheme
 )
+NONLOCAL_PAIR = StepKind(
+    (2, N, N), 2, stepped=Stepped.PAIR, scheme=Scheme.NONLOCAL, per_axis=True
+)
 # Three lengths, so that no axis's shape passes for another's.
 VOLUME = StepKind((64, 128, N), 3, per_axis=True)
 SMOOTHED = 60e-6  # m, a non-local response's length
@@ -55,7 +58,9 @@ STEP_KERNELS = (
     "linear_nonlinear_step",
     "linear_step",
     "nl_prop",
+    "nl_prop_c",
     "nl_prop_without_V",
+    "nl_prop_without_V_c",
     "rk4_stage_fused",
     "split_step_fused",
     "square_mod_nl_prop",
@@ -158,6 +163,7 @@ def forbid(*args, **kwargs):
         StepKind((2, N, N), 2, stepped=Stepped.POLARITON),
         PER_AXIS,
         NONLOCAL,
+        NONLOCAL_PAIR,
         RK4,
         VOLUME,
         dataclasses.replace(VOLUME, shape=(2, *VOLUME.shape)),
@@ -173,7 +179,9 @@ def test_a_choice_is_measured_once_and_read_back(kind, potential, device, monkey
         assert not any(shapes)
     else:
         assert all(map(device.fits, shapes[: kind.axes]))
-        assert first.line.tile == kind.stepped.lines
+        # a non-local pair's fields go one after the other, a local one's together
+        together = kind.scheme is Scheme.LOCAL
+        assert first.line.tile == (kind.stepped.lines if together else 1)
         assert not any(shapes[kind.axes :])
     cache = json.loads(device.tuning_path().read_text())
     assert cache["version"] == pass_tuning.CACHE_VERSION
@@ -195,6 +203,7 @@ def test_runs_that_differ_have_entries_of_their_own():
         StepKind((2, N), 2, stepped=Stepped.PAIR),
         StepKind((2, N), 2, stepped=Stepped.POLARITON),
         StepKind((2, N), 2, fused=True),
+        dataclasses.replace(NONLOCAL_PAIR, shape=(2, N)),
         *(StepKind((2, N), 2, scheme=scheme, per_axis=True) for scheme in Scheme),
     ]
     keys = {pass_tuning._cache_key(kind, StandInDevice()) for kind in kinds}
@@ -223,6 +232,7 @@ def as_library(kind, device, *, asked):
     [
         (NLSE_1d, Scheme.LOCAL),
         *((NLSE, scheme) for scheme in Scheme),
+        (CNLSE, Scheme.NONLOCAL),
         (NLSE_3d, Scheme.LOCAL),
     ],
 )
@@ -245,10 +255,11 @@ def test_the_library_step_raced_is_the_solver_s(
         more["window"] = (WINDOW, WINDOW, 1e-12)
     V = np.full(grid, 1e-6, np.float32) if well and not sweep else None
     simu = make(solver, device.backend.name, grid[0], V=V, **more)
-    shape = grid
+    shape = (2, *grid) if solver is CNLSE else grid
     if sweep:
-        shape = (LINES, *grid)
-        simu.n2 = simu.n2 * np.linspace(1, 2, LINES).reshape(-1, *(1 for _ in grid))
+        lead = (LINES, *(1 for _ in shape))
+        shape = (LINES, *shape)
+        simu.n2 = simu.n2 * np.linspace(1, 2, LINES).reshape(lead)
     field = np.ones(shape, np.complex64)
     method = Method.RK4 if scheme is Scheme.RK4 else Method.SPLIT_STEP
     if scheme is Scheme.NONLOCAL:
@@ -264,11 +275,11 @@ def test_the_library_step_raced_is_the_solver_s(
 
 
 @pytest.mark.parametrize("batch", [(), (LINES,)], ids=["one", "a batch"])
-@pytest.mark.parametrize("scheme", Scheme)
-def test_the_one_axis_passes_raced_run_a_field_of_zeros(scheme, batch, device):
+@pytest.mark.parametrize("kind", [PER_AXIS, NONLOCAL, NONLOCAL_PAIR, RK4], ids=str)
+def test_the_one_axis_passes_raced_run_a_field_of_zeros(kind, batch, device):
     """A pass along each axis, and what a run repeats, within their buffers."""
-    shape = (*batch, N, 2 * N)
-    kind = StepKind(shape, 2, potential=True, scheme=scheme, per_axis=True)
+    shape, scheme = (*batch, *kind.shape[:-1], 2 * N), kind.scheme
+    kind = dataclasses.replace(kind, shape=shape, potential=True)
     steady = SteadyStep(device, kind)
     passes = AXIS_PASSES[scheme](steady)
     line = device.built(PassShape(2 * N, 8, pad_shift=0))

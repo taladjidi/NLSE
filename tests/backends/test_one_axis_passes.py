@@ -20,6 +20,7 @@ from helpers import (
     noted_kernel,
 )
 from NLSE import (
+    CNLSE,
     NLSE,
     ChiTable,
     Method,
@@ -38,8 +39,10 @@ from NLSE.kernels import fused_axis as fused_kernels
 from NLSE.kernels.fused_axis import (
     VOLUME_LENGTHS,
     KerrMedium,
+    PairMedium,
     PassShape,
     Smoothing,
+    smoothed_extent,
 )
 from scipy.constants import c, epsilon_0
 from scipy.special import lambertw
@@ -101,6 +104,14 @@ CASES = (
 KERR_CASES = tuple(case for case in CASES if "chi" not in case)
 SMOOTHED = 60e-6  # m, the non-local response's length: 5 points of the grid
 RIPPLE = 0.6  # of the mean, the modulation of the intensity the passes smooth
+PAIR_MODE = (-3, 4)  # a pair's second component's
+PAIR_AMPLITUDE = 0.6 * AMPLITUDE  # V/m, its plane wave's
+# Of n2: a pair's cross indices, unlike each other so that one read as the other shows.
+CROSS, CROSS_BACK = 0.7, 0.3
+RABI = 2e3  # rad/m, a pair's Rabi frequency: 0.2 rad a step
+# A pair's run against the backend's own transforms: FFT_PATH_RTOL of
+# test_fused_axis_pairs, whose local pairs the same kernels step.
+PAIR_RTOL = 5e-6
 STEPPERS = (fused_axis.OneAxisStepper, fused_axis.Rk4Stepper)
 RK4 = {"method": Method.RK4}
 VOLUME = (64, 128, 256)  # points along y, x and t: no two axes alike
@@ -512,6 +523,186 @@ def test_a_callback_s_new_length_reaches_the_passes(
     assert relative_l2(out, expected) < RUN_RTOL
     kept, _ = case_of("a well", backend, SMOOTHED)
     assert relative_l2(out, stepped(kept, field, splitting=splitting)) > 1e-3
+
+
+@pytest.mark.parametrize(("slots", "tile"), SHAPES)
+@pytest.mark.parametrize("n", VOLUME_LENGTHS)
+@pytest.mark.parametrize("column", [False, True], ids=["lines", "columns"])
+def test_a_pair_reads_both_smoothed_intensities(n, slots, tile, column, backend):
+    """Each component turns by both ripples, each damped at its own wavenumber."""
+    xp = get_backend(backend)
+    along = built(xp._fused_axis, PassShape(n, slots, tile, pad_shift=0))
+    across = built(xp._fused_axis, PassShape(N, SLOTS, tile, pad_shift=0))
+    if along is None or across is None:
+        pytest.skip("past this device's limits")
+    ny, nx = (n, N) if column else (N, n)
+    y, x = np.meshgrid(np.arange(ny) / ny, np.arange(nx) / nx, indexing="ij")
+    means = np.array([[1.0, 2.0], [1.5, 0.5]])  # of two pairs' two components
+    intensity, smoothed = np.empty((2, 2, 2, ny, nx))
+    for component, (ky, kx) in enumerate((MODE, PAIR_MODE)):
+        ripple = RIPPLE * np.cos(2 * np.pi * (ky * y + kx * x))
+        damped = ripple / (1 + (ky**2 + kx**2) / 100)
+        for pair, mean in enumerate(means[:, component]):
+            intensity[pair, component] = mean * (1 + ripple)
+            smoothed[pair, component] = mean * (1 + damped)
+    squares = [(np.fft.fftfreq(m, 1 / m) / 10) ** 2 for m in (ny, nx)]
+    columns, lines = (xp.from_numpy(s.astype(np.float32)) for s in squares)
+    half, room = smoothed_extent(intensity.shape, tile, pair=True)
+    S = xp._fused_axis.empty((room,))
+    smoothing = Smoothing(S, half, lines, columns, pair=True)
+    g11, g12, g21, g22 = turns = np.array(
+        [[0.5, 0.4], [0.2, 0.1], [0.3, 0.6], [0.7, 0.8]]
+    )
+    rows = np.zeros((2, 8), np.float32)
+    rows[:, 2:6], rows[:, 6:] = turns.T, np.inf
+    medium = PairMedium(None, None, xp.from_numpy(rows))
+    field = xp.from_numpy(np.sqrt(intensity).astype(np.complex64))
+    along.pair_intensity_pass(field, field, smoothing, column=column)
+    across.smooth_pass(field, smoothing, column=not column)
+    along.pair_nonlocal_pass(field, field, medium, smoothing, column=column, dz=1.0)
+    first, second = smoothed[:, 0], smoothed[:, 1]
+    phases = np.stack(
+        [
+            g11[:, None, None] * first + g12[:, None, None] * second,
+            g21[:, None, None] * first + g22[:, None, None] * second,
+        ],
+        axis=1,
+    )
+    expected = np.sqrt(intensity) * np.exp(1j * phases)
+    assert relative_l2(xp.to_numpy(field), expected) < PASS_RTOL
+
+
+def pair_of(case, backend, nl_length=SMOOTHED):
+    """Return a case's CNLSE, no two constants alike, and its field."""
+    members = MEMBERS[:, None] if case == "a sweep" else 1.0
+    n2 = PHYSICS["n2"]
+    changes = {
+        "no loss": {"alpha": 0.0, "Isat": np.inf},
+        "unlike losses": {"Isat": np.inf},
+        "Rabi": {"omega": RABI},
+        "wide": {"NX": 4 * N},
+        "tall": {"NY": 4 * N, "omega": RABI},
+        "a batch": {"omega": RABI},
+        "a sweep": {
+            "n2": n2 * members,
+            "alpha": PHYSICS["alpha"] * members,
+            "omega": RABI * members,
+        },
+    }.get(case, {})
+    simu = make(CNLSE, backend, N, symmetric=False, n12=CROSS * n2, **changes)
+    simu.n21 = CROSS_BACK * n2
+    simu.delta_z, simu.nl_length = DZ, nl_length
+    if case == "wells":
+        well = np.exp(-(simu.XX**2 + 2 * simu.YY**2) / WAIST**2)
+        simu.V = (-WELL_DEPTH * well).astype(np.float32)
+        simu.V2 = -simu.V / 2
+    r_sq = simu.XX**2 + (simu.YY - WAIST / 2) ** 2
+    beam = np.exp(-r_sq / WAIST**2)
+    field = np.stack([beam * np.exp(1j * TILT * simu.XX), beam**2])
+    if case == "a batch":
+        field = field * np.linspace(1, 2, 6).reshape(2, 3, 1, 1, 1)
+    elif case == "a sweep":
+        field = np.stack([field] * len(MEMBERS))
+    return simu, field
+
+
+PAIR_CASES = (
+    "no loss",
+    "saturable loss",
+    "unlike losses",
+    "Rabi",
+    "wells",
+    "wide",
+    "tall",
+    "a batch",
+    "a sweep",
+)
+
+
+@pytest.mark.filterwarnings("ignore:splitting=Splitting.YOSHIDA on a complex64")
+@pytest.mark.parametrize("splitting", list(Splitting))
+@pytest.mark.parametrize("case", PAIR_CASES)
+def test_a_non_local_pair_gives_the_library_s_field(
+    case, splitting, backend, runs, monkeypatch
+):
+    """Where a join takes two N, the second reads the intensities the first left."""
+    simu, field = pair_of(case, backend)
+    out = stepped(simu, field, splitting=splitting)
+    assert runs == [STEPS], "the passes did not step it"
+    local, _ = pair_of(case, backend, nl_length=0.0)
+    library, _ = pair_of(case, backend)
+    monkeypatch.setattr(type(library._backend), "open_segment", decline)
+    expected = stepped(library, field, splitting=splitting)
+    assert relative_l2(out, expected) < PAIR_RTOL
+    unsmoothed = stepped(local, field, splitting=splitting)
+    assert relative_l2(unsmoothed, expected) > 100 * PAIR_RTOL
+
+
+@pytest.mark.parametrize("splitting", [Splitting.LIE, Splitting.STRANG])
+def test_a_non_local_pair_of_plane_waves_turns_by_its_closed_form(
+    splitting, backend, runs
+):
+    """Each decays by its own alpha, and turns by both intensities, in W/m^2."""
+    simu, _ = pair_of("unlike losses", backend)
+    y, x = np.meshgrid(np.arange(N) / N, np.arange(N) / N, indexing="ij")
+    z = STEPS * DZ
+    waves = []
+    for amplitude, (ky, kx) in zip((AMPLITUDE, PAIR_AMPLITUDE), (MODE, PAIR_MODE)):
+        waves.append(amplitude * np.exp(2j * np.pi * (ky * y + kx * x)))
+    field = np.stack(waves)
+    alphas = (simu.alpha, simu.alpha2)
+    # each intensity integrated over z, which its loss shortens
+    lit = [
+        epsilon_0 * c / 2 * amplitude**2 * -np.expm1(-alpha * z) / alpha
+        for amplitude, alpha in zip((AMPLITUDE, PAIR_AMPLITUDE), alphas)
+    ]
+    kerr = (
+        simu.k * (simu.n2 * lit[0] + simu.n12 * lit[1]),
+        simu.k2 * (simu.n21 * lit[0] + simu.n22 * lit[1]),
+    )
+    k_perp = 2 * np.pi / WINDOW
+    expected = np.stack(
+        [
+            wave
+            * np.exp(-alpha * z / 2)
+            * np.exp(1j * (phase - (k_perp**2) * (ky**2 + kx**2) * z / (2 * k)))
+            for wave, alpha, phase, k, (ky, kx) in zip(
+                waves, alphas, kerr, (simu.k, simu.k2), (MODE, PAIR_MODE)
+            )
+        ]
+    )
+    out = stepped(simu, field, z, splitting=splitting, normalize=False)
+    assert runs == [STEPS], "the passes did not step it"
+    assert relative_l2(out, expected) < PAIR_RTOL
+
+
+@pytest.mark.parametrize("case", ["wells", "Rabi"])
+@pytest.mark.parametrize("splitting", [Splitting.LIE, Splitting.STRANG])
+def test_a_non_local_pair_s_run_cut_by_callbacks_keeps_the_field(
+    splitting, case, backend, runs
+):
+    """Runs of one step, and a last step cut short, give the field of one run."""
+    z = (STEPS + 0.5) * DZ
+    outs = []
+    for options in ({}, {"callback": look}):
+        simu, field = pair_of(case, backend)
+        outs.append(stepped(simu, field, z, splitting=splitting, **options))
+    assert len(runs) > STEPS
+    assert relative_l2(*outs) < PAIR_RTOL
+
+
+def test_a_callback_s_new_length_reaches_a_pair_s_passes(backend, runs, monkeypatch):
+    """A length and a potential set mid-run are the next step's, as the library's."""
+    simu, field = pair_of("wells", backend)
+    out = stepped(simu, field, callback=widened)
+    assert runs == [1] * STEPS
+    library, _ = pair_of("wells", backend)
+    with monkeypatch.context() as patched:
+        patched.setattr(type(library._backend), "open_segment", decline)
+        expected = stepped(library, field, callback=widened)
+    assert relative_l2(out, expected) < PAIR_RTOL
+    kept, _ = pair_of("wells", backend)
+    assert relative_l2(out, stepped(kept, field)) > 1e-3
 
 
 class Gaussian(NLSE):
