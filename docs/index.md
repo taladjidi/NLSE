@@ -1,7 +1,7 @@
 # NLSE
 
 :::{note}
-This site is built from `main`, which is NLSE 6.0.1 or later: the
+This site is built from `main`, which is NLSE 6.1.0 or later: the
 [Changelog](changelog.md) has what changed since. Check the version you have
 with `python -c "import NLSE; print(NLSE.__version__)"`. Upgrading from 4.1.0
 or from 5.0.0 breaks existing scripts (from 5.0.0, a string `splitting` now

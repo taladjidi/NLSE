@@ -53,7 +53,7 @@ SPLITTINGS = tuple(Splitting)  # in the order the pages list them
 
 # The releases the migration guide migrates *from*, which stay quoted in
 # the prose after the current version moves on.
-PREVIOUS_RELEASES = ("6.0.0", "5.0.0", "4.1.0")
+PREVIOUS_RELEASES = ("6.0.1", "6.0.0", "5.0.0", "4.1.0")
 
 # The guide keeps the transition before that one, under "Coming from 3.0.0".
 # Those two numbers are not staleness, unlike a version quoted as if it were
