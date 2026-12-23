@@ -877,7 +877,7 @@ class CUDAKernels:
             propagator (cp.ndarray):
                 Pre-computed propagator array (pre-divided by N_fft when
                 unnorm_ifft is True)
-            plan (_CuFFTPlan or VkFFTApp): Pre-built FFT plan
+            plan (_CuFFTPlan): Pre-built FFT plan
             unnorm_ifft (bool):
                 If True, use unnormalized IFFT (1/N absorbed into propagator).
 
@@ -976,15 +976,14 @@ class CUDAKernels:
         The two go together everywhere a linear step appears -- on its own, in
         an RK4 slope, in either coupled form -- and this is the one place that
         knows the multiply can be had for free. A plan able to apply the
-        propagator as it writes does so, and a plan that cannot leaves the
-        pass where it was, which is what every backend but this one does.
+        propagator as it writes does so; where it cannot, a pass each.
 
         Goes through apply_propagator rather than launching the kernel here,
         so the batched case (a field with an extra axis against a propagator
         shared by the whole batch) is handled in one place.
 
         Args:
-            plan (_CuFFTPlan or VkFFTApp): Pre-built FFT plan.
+            plan (_CuFFTPlan): Pre-built FFT plan.
             A_in (cp.ndarray): Field to transform.
             out (cp.ndarray):
                 Where the transform lands, ``A_in`` itself for an in-place step.
@@ -993,11 +992,10 @@ class CUDAKernels:
         Returns:
             cp.ndarray: ``out``, transformed and propagated.
         """
-        fuse = getattr(plan, "fft_propagate", None)
-        if fuse is not None and fuse(A_in, out, propagator):
-            return out
-        plan.fft(A_in, out)
-        return self.apply_propagator(out, propagator)
+        if not plan.fft_propagate(A_in, out, propagator):
+            plan.fft(A_in, out)
+            self.apply_propagator(out, propagator)
+        return out
 
     def apply_propagator(self, A, propagator):
         """Apply linear propagator (complex multiply A *= propagator).

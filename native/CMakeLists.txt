@@ -1,6 +1,6 @@
-# The native core: one shared library per backend, each a plain C ABI loaded
-# by NLSE/_native.py through ctypes. Built by scikit-build-core into the
-# wheel's NLSE/_lib/, or alone: see docs/contributing.md.
+# The native core: one shared library per backend, each a plain C ABI loaded by NLSE/_native.py through
+# ctypes, except _nlse_mlx, the MLX extension module. Built by scikit-build-core into the wheel's
+# NLSE/_lib/, or alone: see docs/contributing.md.
 cmake_minimum_required(VERSION 3.21)
 project(nlse_native LANGUAGES CXX)
 

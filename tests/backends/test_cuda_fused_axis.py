@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from helpers import run_segment, stub_tuner
+from helpers import relative_l2, run_segment, stub_tuner
 from NLSE import (
     NLSE,
     ChiTable,
@@ -229,11 +229,6 @@ def grid_step(rows, cols, delta_z):
 def max_error(got, expected):
     """Largest difference over the largest expected amplitude."""
     return float(cp.max(cp.abs(got - expected)) / cp.max(cp.abs(expected)))
-
-
-def relative_l2(got, expected):
-    """Relative L2 distance."""
-    return float(cp.linalg.norm(got - expected) / cp.linalg.norm(expected))
 
 
 def built(n, slots, tile=1):

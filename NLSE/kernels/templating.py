@@ -79,8 +79,6 @@ GRID_FORMS = {
     "CUDA": (r"const {{FP_TYPE}}* \1", r"\1[idx]"),
 }
 
-PLACEHOLDER = re.compile(r"\{\{(\w+)\}\}")
-
 # Numpy type of each scalar type a kernel parameter declares, by width: the
 # OpenCL C specification, "Built-in Scalar Data Types" (float 32-bit, double
 # 64-bit, int a 32-bit two's complement integer).
@@ -90,28 +88,6 @@ SCALAR_ARG_DTYPES = {"float": np.float32, "double": np.float64, "int": np.int32}
 # empty in the twin that takes no potential.
 V_ARG_DEFINE = r"^#define V_ARG\(v\)(.*)$"
 V_ARG_USE = re.compile(r"V_ARG\(\w+\)")
-
-# The vocabulary a template may draw on. A backend substitutes every one of
-# these that its dialect uses, so a placeholder outside this set is one nobody
-# will fill in: it reaches the device compiler verbatim, where it is a syntax
-# error with no indication of where it came from.
-PLACEHOLDERS = frozenset(
-    {
-        "FP_TYPE",  # the real type: float or double
-        "FP2_TYPE",  # its two-component form, used for complex values
-        "FACTOR2_TYPE",  # OpenCL increment_grid factors: double2 where the device can
-        "FP_SUFFIX",  # what a literal of that type is suffixed with
-        "SINCOS_FUNC",  # the combined sine/cosine, which CUDA names per width
-        "NONLINEAR_FIELDS",  # NlseNonlinear's scalars, from NONLINEAR_FIELDS
-        "INFO_WORDS",  # the bound on its size, from INFO_WORDS
-        "VBLOCK",  # markers, consumed by expand_v_blocks rather than
-        "END_VBLOCK",  # substituted
-        "INCREMENT_BLOCK",  # markers, consumed by expand_increment_blocks
-        "END_INCREMENT_BLOCK",
-        "GRID_BLOCK",  # markers, consumed by expand_grid_blocks
-        "END_GRID_BLOCK",
-    }
-)
 
 # Rabi coupling a backend passes when a run has none, in rad/m: the coupled
 # kernels then add a zero slope and rotate by a zero angle.
@@ -490,12 +466,10 @@ FLOAT_TYPES = {
     },
 }
 
-# The words intensity_moments.h and pair_peak.h are written in, by dialect: memory
-# spaces as a pointer names them (GLOBAL, LOCAL, PRIVATE) and as a group array is
-# declared (SHARED), a group barrier, and the kernel and ids of a launch of groups by
-# members. Metal has no KERNEL: MLX writes the signature (mlx_kernels). LID is the type
-# of a local id: OpenCL keeps get_local_id's own, because PoCL 6.0 can lose a cast of it
-# across a barrier (docs/optimization-log.md).
+# intensity_moments.h's and pair_peak.h's words: memory spaces (GLOBAL, LOCAL,
+# PRIVATE; SHARED declares a group array), barrier, kernel and ids. Metal has no
+# KERNEL: mlx_kernels writes the signature. LID, a local id's type: OpenCL's stays
+# get_local_id's, as PoCL 6.0 can lose a cast across a barrier (optimization-log.md).
 MOMENTS_DIALECTS = {
     "OpenCL": {
         "KERNEL": "__kernel void",
@@ -712,11 +686,10 @@ def radial_source(dtype, dialect: str) -> str:
         return fill_types(defines + RADIAL_SOURCE.read_text(), dtype, dialect)
 
 
-# fused_axis.h's words beyond CHI_DIALECTS'. UINDEX is INDEX unsigned;
-# CONSTANT_AT a load of what no kernel writes; PASS a kernel's opening, of its
-# group's threads and, on CUDA, MIN_GROUPS_: empty, or a comma and the groups an
-# SM holds at once. OpenCL's last words are CUDA's own that nonlinear_step.cuh is
-# written in.
+# fused_axis.h's words beyond CHI_DIALECTS'. UINDEX: unsigned INDEX; CONSTANT_AT: a
+# load of what no kernel writes; PASS: a kernel's opening, of its group's threads and,
+# on CUDA, MIN_GROUPS_ (empty, or a comma and the groups an SM holds at once).
+# OpenCL's last words are CUDA's own that nonlinear_step.cuh is written in.
 FUSED_AXIS_DIALECTS = {
     "OpenCL": {
         "INLINE": "static inline __attribute__((always_inline))",

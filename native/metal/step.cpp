@@ -123,6 +123,8 @@ constexpr uint32_t AXIS_MIN_POINTS = 32;    // two stages, the first of 2 points
 constexpr uint32_t AXIS_MAX_POINTS = 4096;  // three of 16, a line of 32 KB, every Apple GPU's threadgroup memory
 constexpr uint32_t AXIS_MAX_GROUP_POINTS = 2 * AXIS_MAX_POINTS;  // of a group of columns, its exchange split
 
+constexpr int MEDIUM_TERMS = NLSE_METAL_MAP_KINDS - NLSE_METAL_MAP_ALPHA;
+
 struct Macro {
     const char* name;
     uint32_t value;
@@ -130,6 +132,14 @@ struct Macro {
 // What the shaders read of the constants above, as preprocessor macros.
 constexpr Macro SHADER_MACROS[] = {
     {"NLSE_MAX_APPLICATIONS", MAX_APPLICATIONS},
+    {"FLOATS_PER_COMPLEX", FLOATS_PER_COMPLEX},
+    {"PAIR", PAIR},
+    {"INCREMENT_SLOT", INCREMENT_SLOT},
+    {"REAL_V2_SLOT", REAL_V2_SLOT},
+    {"COMPLEX_V2_SLOT", COMPLEX_V2_SLOT},
+    {"MEDIUM_FIRST_SLOT", MEDIUM_FIRST_SLOT},
+    {"MEDIUM_SLOT", MEDIUM_SLOT},
+    {"MEDIUM_TERMS", MEDIUM_TERMS},
     {"AXIS_POINTS_CONSTANT", AXIS_POINTS_CONSTANT},
     {"AXIS_COLUMNS_CONSTANT", AXIS_COLUMNS_CONSTANT},
     {"LINE_LENGTHS_CONSTANT", LINE_LENGTHS_CONSTANT},
@@ -162,7 +172,6 @@ static thread_local int passes_to_fail = 0;
 struct BufferFailed : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
-constexpr int MEDIUM_TERMS = NLSE_METAL_MAP_KINDS - NLSE_METAL_MAP_ALPHA;
 // The interaction kernels a run steps by, interaction_kernel's index into them.
 constexpr int INTERACTION_KERNELS = 4;
 constexpr const char* INTERACTION_NAMES[INTERACTION_KERNELS] = {"nl_step", "rk4_stage", "coupled_step",
@@ -1084,11 +1093,10 @@ static uint32_t inner_points(const nlse_metal_step* s) { return s->nz > 1 ? s->n
 // One member's lines along the inner axis.
 static uint32_t inner_rows(const nlse_metal_step* s) { return member_points(s) / inner_points(s); }
 
-// The response's layout, inner_rows x response_cols float32, is defined here
-// alone; nlse_metal_response_shape reports it. A line's or a plane's is its half
-// spectrum along the inner axis, inner / 2 + 1 a line. A volume's is its (y, x)
-// spectrum, one value a t line: it is constant along t, which is not smoothed.
-// A radial line's is its whole Hankel spectrum: the transform is real, of N values.
+// The response's layout, inner_rows x response_cols float32, is defined here alone (nlse_metal_response_shape
+// reports it). A line's or a plane's: its half spectrum along the inner axis, inner / 2 + 1 a line. A volume's:
+// its (y, x) spectrum, one value a t line, as it is constant along t, which is not smoothed. A radial line's:
+// its whole Hankel spectrum, the transform being real, of N values.
 static uint32_t response_cols(const nlse_metal_step* s) {
     return s->hankel ? s->nx : s->nz > 1 ? 1 : inner_points(s) / SPECTRUM_HALVES + 1;
 }
@@ -1531,11 +1539,10 @@ static int encode_smoothing(nlse_metal_step* s, MTL::ComputeCommandEncoder* enc,
     return status;
 }
 
-// The pending lengths: one pass, or for a non-local run one smoothing and one
-// pass each, since every application changes the intensity the next reads (a
-// coupled one rotating first: its rotation, the smoothing, its interaction). The
-// first pass adds the owed increment to A. A drive follows an after[] application
-// (take_drive), never a rotating-first one, so the rotation pass never adds it.
+// The pending lengths: one pass, or for a non-local run one smoothing and one pass each, since every application
+// changes the intensity the next reads (a coupled one rotating first: rotation, smoothing, interaction). The
+// first pass adds the owed increment to A. A drive follows an after[] application (take_drive), never a
+// rotating-first one, so the rotation pass never adds it.
 static int encode_nonlinear(nlse_metal_step* s, MTL::ComputeCommandEncoder* enc, const nlse_metal_run_params& p,
                             const Pending& pending) {
     if (p.nonlocal_response == 0) {
@@ -2254,11 +2261,9 @@ static std::string params_refusal(const nlse_metal_step* s, const nlse_metal_run
     }
 }
 
-// The smoothing's buffer and transform, made on the first non-local run and
-// kept: 0, or 1 with s->error set. A line or a plane is an in-place R2C. A
-// volume's response is constant along t, so its transform is a C2C over (y, x)
-// alone, t omitted, of the floats read as nz / 2 complex: two t planes a
-// transform, real in and real out, as the response is real and even.
+// The smoothing's buffer and transform, made on the first non-local run and kept: 0, or 1 with s->error set.
+// A line or a plane is an in-place R2C. A volume's response is constant along t: a C2C over (y, x) alone, of
+// the floats read as nz / 2 complex, two t planes a transform, real in and out as the response is real and even.
 static int ensure_smoothing(nlse_metal_step* s) {
     if (s->smoothing != nullptr || (s->hankel && s->smoothed != nullptr)) {
         return 0;  // made by an earlier run
@@ -2630,7 +2635,8 @@ static int encode_steps(nlse_metal_step* s, MTL::ComputeCommandEncoder*& enc, co
 }
 
 // What p's steps read beyond their propagators, built on their first run: 0, or 1 with s->error set.
-static int ensure_program(nlse_metal_step* s, const nlse_metal_run_params& p) {
+// nlse_metal_prepare (at_prepare) builds it there, not in the caller's encode.
+static int ensure_program(nlse_metal_step* s, const nlse_metal_run_params& p, bool at_prepare) {
     if (smooths_in_passes(s, p)) {
         return ensure_fused(s, p) != 0 ? 1 : ensure_nonlocal_passes(s, p);
     } else if (p.nonlocal_response == 1 && ensure_smoothing(s) != 0) {
@@ -2641,15 +2647,19 @@ static int ensure_program(nlse_metal_step* s, const nlse_metal_run_params& p) {
         return 0;
     } else if (p.method == NLSE_METAL_METHOD_RK4) {
         return ensure_rk4_program(s, p);
-    } else {
-        return fuses(s, p) ? ensure_fused(s, p) : ready_convolution(s, p);
+    } else if (fuses(s, p)) {
+        return ensure_fused(s, p);
+    } else if (!at_prepare) {
+        return ready_convolution(s, p);
+    } else {  // else at encode, where a lazy chain repeats a serial
+        return convolves(s, p) && refills(s, p) ? ensure_convolution(s, p) : 0;
     }
 }
 
 // The run in one serial encoder: one a step, fenced, costs 10 us more a step at 1024x1024 (M3 Max).
 static int run_program(nlse_metal_step* s, const nlse_metal_run_params& p) {
     Pool pool;
-    MTL::ComputeCommandEncoder* enc = ensure_program(s, p) == 0 ? open_pass(s) : nullptr;
+    MTL::ComputeCommandEncoder* enc = ensure_program(s, p, false) == 0 ? open_pass(s) : nullptr;
     if (enc == nullptr) {
         return 1;
     } else {
@@ -2685,20 +2695,8 @@ extern "C" int nlse_metal_prepare(nlse_metal_step* s, const nlse_metal_run_param
             if (!why.empty()) {
                 s->error = why;
                 return 1;
-            } else if (smooths_in_passes(s, *p)) {
-                return ensure_program(s, *p);
-            } else if (p->nonlocal_response == 1 && ensure_smoothing(s) != 0) {
-                return 1;
-            } else if (medium_bound(*p) && ensure_medium(s, *p) != 0) {
-                return 1;  // built here, not in the caller's encode
-            } else if (p->method == NLSE_METAL_METHOD_RK4 && p->n_steps > 0) {
-                return ensure_rk4_program(s, *p);
-            } else if (p->n_steps > 0 && fuses(s, *p)) {
-                return ensure_fused(s, *p);
-            } else if (p->n_steps > 0 && convolves(s, *p) && refills(s, *p)) {
-                return ensure_convolution(s, *p);  // else at encode, where a lazy chain repeats a serial
             } else {
-                return 0;
+                return ensure_program(s, *p, true);
             }
         } catch (...) {
             note_exception(s, caught());
@@ -2753,6 +2751,13 @@ extern "C" int nlse_metal_profile(nlse_metal_step* s, const nlse_metal_run_param
         Profile profile{device->newCommandQueue(), seconds, kinds, capacity, 0};
         MTL::Buffer* field = device->newBuffer(s->field_bytes, MTL::ResourceStorageModeShared);
         MTL::Fence* fence = device->newFence();
+        if (profile.queue == nullptr || field == nullptr || fence == nullptr) {
+            s->error = "Metal gave no queue, field buffer or fence to profile with";
+            fence->release();  // metal-cpp takes a message to nullptr, as Objective-C does
+            field->release();
+            profile.queue->release();
+            return 1;
+        }
         std::memcpy(field->contents(), values, s->field_bytes);
         int status = 1;
         {

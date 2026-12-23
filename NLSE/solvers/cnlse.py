@@ -450,7 +450,7 @@ class CNLSE(NLSE):
         """
         rank = len(self._last_axes)
         held = np.shape(pair[0])[:-rank]
-        grid = self._backend.allocate_real_field(
+        grid = self._backend.allocate_field(
             (*held, COMPONENTS, *self._grid_shape), real_dtype
         )
         for component, V in enumerate(pair):

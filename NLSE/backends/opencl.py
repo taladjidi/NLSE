@@ -141,13 +141,15 @@ class OpenCLFusedAxis(FusedAxisDevice):
         return self.readable(typed).reshape(-1)
 
     def spread(self, array: Any, shape: tuple, axes: int) -> Any:
-        """Return a map broadcast over a field's batch, or None where it cannot be."""
-        if array.shape[-axes:] != shape[-axes:]:
-            return None
+        """Return a map broadcast to a field's shape, or None where it cannot be."""
         try:
-            return self.backend.broadcast_field(array, shape[:-axes], axes)
+            if array.shape[-axes:] == shape[-axes:]:
+                return self.backend.broadcast_field(array, shape[:-axes], axes)
+            # pyopencl has no broadcast: a row or a column, small, goes by the host
+            spread = np.broadcast_to(self.backend.to_numpy(array), shape)
         except ValueError:
             return None
+        return self.upload(np.ascontiguousarray(spread))
 
     def built(self, shape: PassShape) -> OpenCLPasses:
         """Return a shape's passes, made once a backend."""
@@ -243,10 +245,6 @@ class OpenCLBackend(Backend):
 
     def allocate_field(self, shape: tuple, dtype: npt.DTypeLike) -> Any:
         """Allocate array on OpenCL device."""
-        return cla.zeros(self._queue, shape, dtype)
-
-    def allocate_real_field(self, shape: tuple, dtype: npt.DTypeLike) -> Any:
-        """Allocate real array on OpenCL device."""
         return cla.zeros(self._queue, shape, dtype)
 
     def increment_grid(self, lead: tuple, planes: tuple, dtype: np.dtype) -> Any:

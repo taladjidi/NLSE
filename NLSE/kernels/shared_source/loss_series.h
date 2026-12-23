@@ -2,6 +2,11 @@
 // native/cpu/kernels_math.h, the derivation and errors in docs/numerical_methods.md.
 // DEVICE is the caller's word for a device function.
 
+// Largest |u| = |2*alpha*dz| these series are used at: past it the
+// kernels use the frozen step. A propagation stays under a quarter of it
+// (LOSS_PER_STEP_LIMIT in solvers/step_size.py).
+#define NLSE_LOSS_SOLVED_LIMIT 0.1
+
 // Saturation of a field alone, averaged over the step: sat at u = 0, to the bit.
 DEVICE inline {{FP_TYPE}} nlse_loss_saturation(const {{FP_TYPE}} sat, const {{FP_TYPE}} u) {
     const {{FP_TYPE}} w = sat * u;

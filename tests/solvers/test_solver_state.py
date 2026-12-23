@@ -1,6 +1,7 @@
 """Tests for solver state that must stay consistent across out_field calls."""
 
 import _thread
+import copy
 import functools
 import inspect
 import re
@@ -10,6 +11,7 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 from helpers import (
+    ARGUMENTS,
     AVAILABLE_BACKENDS,
     PRECISION_COMPLEX,
     as_numpy,
@@ -1462,3 +1464,57 @@ def test_out_field_defaults_to_quiet(solver):
     """``verbose`` is False on both ``out_field`` definitions."""
     default = inspect.signature(solver.out_field).parameters["verbose"].default
     assert default is False
+
+
+def propagated(simu, field):
+    """Return ``field`` after a short run of ``simu``, on the host."""
+    drive = (lambda *args: None,) if isinstance(simu, DDGPE) else ()  # no pump
+    out = simu.out_field(
+        field.copy(), 1e-3, *drive, delta_z=1e-4, plot=False, verbose=False
+    )
+    return as_numpy(simu, out)
+
+
+@pytest.mark.parametrize("cls", [NLSE, DDGPE], ids=["NLSE", "DDGPE"])
+def test_a_deep_copy_of_a_solver_that_has_run_is_independent(backend, cls):
+    """The copy runs as the original does, and changing it leaves that alone."""
+    simu = cls(**{**ARGUMENTS[cls], "backend": backend})
+    grid = (simu.NY, simu.NX)
+    simu.V = np.full(grid, 1e-5, dtype=np.float32)
+    field = np.ones((2, *grid) if cls is DDGPE else grid, dtype=np.complex64)
+    if cls is DDGPE:
+        simu.seed(1)
+    former = propagated(simu, field)
+    if cls is DDGPE:
+        # One draw before the copy, so that the copy has a draw counter to keep.
+        drawn = simu._backend.from_numpy(field.copy())
+        DDGPE.add_noise(simu, drawn, 0.0, 0, 1.0)
+        first = as_numpy(simu, drawn).copy()
+    twin = copy.deepcopy(simu)
+    assert twin._backend is simu._backend
+    np.testing.assert_array_equal(propagated(simu, field), former)
+    np.testing.assert_array_equal(propagated(twin, field), former)
+    if cls is DDGPE:
+        noise = []
+        for each in (simu, twin):
+            drawn = each._backend.from_numpy(field.copy())
+            DDGPE.add_noise(each, drawn, 0.0, 0, 1.0)
+            noise.append(as_numpy(each, drawn))
+        np.testing.assert_array_equal(*noise)
+        assert not np.array_equal(noise[0], first)
+    V = simu.V.copy()
+    twin.V *= 2
+    np.testing.assert_array_equal(simu.V, V)
+
+
+def test_a_deep_copy_takes_a_device_potential(backend):
+    """A potential held on the device is copied with the solver."""
+    simu = NLSE(**{**ARGUMENTS[NLSE], "backend": backend})
+    grid = (simu.NY, simu.NX)
+    field = np.ones(grid, dtype=np.complex64)
+    propagated(simu, field)
+    # Set after the run, which hands its arrays back to the host.
+    simu.V = simu._backend.from_numpy(np.full(grid, 1e-5, dtype=np.float32))
+    twin = copy.deepcopy(simu)
+    assert twin.V is not simu.V
+    np.testing.assert_array_equal(propagated(twin, field), propagated(simu, field))

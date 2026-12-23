@@ -3,6 +3,7 @@
 """NLSE Main module."""
 
 import contextlib
+import copy
 import inspect
 import math
 import warnings
@@ -746,7 +747,9 @@ class NLSE(Propagator, StepSize, ChiRun, RungeKutta4):
                 per step, against the same energy rates the stability and
                 accuracy limits are built from. Either is capped where it would
                 leave the method's region of convergence, with a warning only for
-                a step given here. A negative step propagates backwards over z.
+                a step given here. Yoshida also holds it to the split-step limit
+                over YOSHIDA_SPAN, without a warning. A negative step propagates
+                backwards over z.
             plot (bool, optional): Plots the results. Defaults to False.
             splitting (Splitting, optional):
                 How the linear and nonlinear parts are composed, *not* the
@@ -1808,7 +1811,7 @@ class NLSE(Propagator, StepSize, ChiRun, RungeKutta4):
             A = field
         if normalize:
             A = self._normalized_field(A)
-        A_sq = self._backend.allocate_real_field(E_in.shape, E_in.real.dtype)
+        A_sq = self._backend.allocate_field(E_in.shape, E_in.real.dtype)
         return A, A_sq
 
     def _field_sums(self, A: Any, members: int) -> np.ndarray:
@@ -2293,6 +2296,24 @@ class NLSE(Propagator, StepSize, ChiRun, RungeKutta4):
         self._drop_rk4_buffers()
         # The step-size probes' scratch fields, by name, shape and dtype.
         self._probe_buffers: dict[tuple, Any] = {}
+
+    def __deepcopy__(self: Solver, memo: dict) -> Solver:
+        """Copy the solver and what it was given, sharing its backend.
+
+        What a run built (plans, propagators, scratch) is left out: the copy's
+        first run builds its own.
+        """
+        twin = copy.copy(self)
+        twin._forget_device_state()
+        twin._forget_run_state()
+        memo[id(self)] = twin
+        memo[id(self._backend)] = self._backend
+        for value in vars(twin).values():
+            # A pyopencl array holds its queue, which deepcopy cannot copy.
+            if value is not self._backend and hasattr(value, "queue"):
+                memo[id(value)] = self._backend.copy_field(value)
+        twin.__dict__.update(copy.deepcopy(twin.__dict__, memo))
+        return twin
 
     def _forget_run_state(self) -> None:
         """Clear what a run set up for its own steps.

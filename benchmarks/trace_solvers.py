@@ -27,11 +27,10 @@ import time
 from functools import partial
 from unittest import mock
 
-import numpy as np
 from NLSE import Method, Splitting, solvers
 from NLSE.backends import list_available_backends
 from NLSE.backends.backend import Backend
-from profile_backends import WAIST, check_step_kept, step_for
+from profile_backends import WAIST, check_step_kept, input_field, step_for
 
 # Enough steps that the once-per-run setup -- planning, the propagator build,
 # the host-to-device transfer -- does not land in the per-step shares. It is
@@ -243,18 +242,6 @@ def build(solver_name, backend, n):
     if simu._backend.name != backend:
         raise RuntimeError(f"asked for {backend}, built on {simu._backend.name}")
     return simu
-
-
-def input_field(simu, solver_name):
-    """Return a Gaussian of the shape this solver expects."""
-    if solver_name.endswith("_1d"):
-        profile = np.exp(-(simu.X**2) / WAIST**2)
-    else:
-        profile = np.exp(-(simu.XX**2 + simu.YY**2) / WAIST**2)
-    field = profile.astype(np.complex64)
-    if solver_name.startswith("CNLSE"):
-        field = np.array([field, 0.5 * field])
-    return field
 
 
 def run(simu, field, method, steps=STEPS):

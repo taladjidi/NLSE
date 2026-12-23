@@ -10,11 +10,6 @@
 // A kernel between the GRID_BLOCK markers is also compiled as grid_<name>, which
 // reads the terms its marker names as grids (expand_grid_blocks, same file).
 
-// Largest |u| = |2*alpha*dz| the series of loss_series.h are used at: past it the
-// kernels use the frozen step. A propagation stays under a quarter of it
-// (LOSS_PER_STEP_LIMIT in solvers/step_size.py).
-#define NLSE_LOSS_SOLVED_LIMIT 0.1
-
 // A launch is (points,), or (points, members) for members that share their grids
 // and numbers; get_global_id(1) is 0 in the former. A coupled member holds a pair.
 #define FIELD_ID ((int)get_global_id(0) + (int)get_global_id(1) * (int)get_global_size(0))
@@ -263,9 +258,7 @@ __kernel void rk4_axpy(
     __global const {{FP2_TYPE}}* k
 ) {
     int idx = FIELD_ID;
-    {{FP2_TYPE}} A_val = A[idx];
-    {{FP2_TYPE}} k_val = k[idx];
-    out[idx] = ({{FP2_TYPE}})(A_val.x + c * k_val.x, A_val.y + c * k_val.y);
+    out[idx] = rk4_axpy_element(A[idx], c, k[idx]);
 }
 
 // RK4 Accumulate: acc += w * k
@@ -275,9 +268,7 @@ __kernel void rk4_accumulate(
     __global const {{FP2_TYPE}}* k
 ) {
     int idx = FIELD_ID;
-    {{FP2_TYPE}} acc_val = acc[idx];
-    {{FP2_TYPE}} k_val = k[idx];
-    acc[idx] = ({{FP2_TYPE}})(acc_val.x + w * k_val.x, acc_val.y + w * k_val.y);
+    acc[idx] = rk4_axpy_element(acc[idx], w, k[idx]);
 }
 
 // RK4 nonlinear RHS kernels (additive, no exp)
@@ -300,11 +291,9 @@ __kernel void rk4_nl_rhs(
     // coeff = -alpha*sat + 1j*(g*A_sq*sat + V)
     {{FP_TYPE}} coeff_r = -(alpha * sat V_LOSS(V, GRID_ID));
     {{FP_TYPE}} coeff_i = g * A_sq[idx] * sat V_PHASE(V, GRID_ID);
-    {{FP2_TYPE}} A_val = A[idx];
-    {{FP_TYPE}} contrib_r = coeff_r * A_val.x - coeff_i * A_val.y;
-    {{FP_TYPE}} contrib_i = coeff_r * A_val.y + coeff_i * A_val.x;
+    {{FP2_TYPE}} slope = rk4_nl_slope(A[idx], coeff_r, coeff_i);
     {{FP2_TYPE}} A_prop_val = A_prop[idx];
-    A_prop[idx] = ({{FP2_TYPE}})(A_prop_val.x + contrib_r, A_prop_val.y + contrib_i);
+    A_prop[idx] = ({{FP2_TYPE}})(A_prop_val.x + slope.x, A_prop_val.y + slope.y);
 }
 // {{END_VBLOCK}}
 // {{END_GRID_BLOCK}}
@@ -351,16 +340,11 @@ __kernel void rk4_nl_rhs_c(
     {{FP_TYPE}} sat = 1.0{{FP_SUFFIX}} / (1.0{{FP_SUFFIX}} + A_sq_1[idx] / Isat1 + A_sq_2[idx] / Isat2);
     // NL coefficient: (1j*interact - alpha*sat + 1j*V) * A_orig
     {{FP_TYPE}} interact_i = (g11 * A_sq_1[idx] + g12 * A_sq_2[idx]) * sat;
-    {{FP2_TYPE}} A_val = A_orig[idx];
     {{FP_TYPE}} coeff_r = -(alpha * sat V_LOSS(V, GRID_ID));
     {{FP_TYPE}} coeff_i = interact_i V_PHASE(V, GRID_ID);
-    {{FP_TYPE}} nl_r = coeff_r * A_val.x - coeff_i * A_val.y;
-    {{FP_TYPE}} nl_i = coeff_r * A_val.y + coeff_i * A_val.x;
+    {{FP2_TYPE}} slope = rk4_nl_slope(A_orig[idx], coeff_r, coeff_i);
     {{FP2_TYPE}} A_prop_val = A_prop[idx];
-    A_prop[idx] = ({{FP2_TYPE}})(
-        A_prop_val.x + nl_r,
-        A_prop_val.y + nl_i
-    );
+    A_prop[idx] = ({{FP2_TYPE}})(A_prop_val.x + slope.x, A_prop_val.y + slope.y);
 }
 // {{END_VBLOCK}}
 // {{END_GRID_BLOCK}}
@@ -589,11 +573,10 @@ __kernel void add_to_component(
         ({{FP2_TYPE}})(s.x * p.x - s.y * p.y, s.x * p.y + s.y * p.x);
 }
 
-// ── Interleaved coupled kernels ─────────────────────────────────────────────
-// These process both components from a (2, N_sq) layout in a single kernel.
-// Each thread at idx processes A[idx] (comp 1) and A[idx + N_sq] (comp 2).
-// The saturation factor 1/(1 + |A1|^2/Isat1 + |A2|^2/Isat2) is computed once,
-// and where nlse_pair_solved, its mean over the step with the intensities'.
+// ── Interleaved coupled kernels: both components of a (2, N_sq) layout at once ──
+// A thread steps A[idx] (comp 1) and A[idx + N_sq] (comp 2). The saturation
+// 1/(1 + |A1|^2/Isat1 + |A2|^2/Isat2) is computed once, and where nlse_pair_solved,
+// its mean over the step with the intensities'.
 
 // Coupled NL propagation on interleaved (2, N_sq) array. placement (a
 // RabiPlacement, templating.py) puts the Rabi rotation in the same pass.

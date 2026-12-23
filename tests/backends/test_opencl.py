@@ -52,7 +52,7 @@ class TestSharedGridBroadcast:
         """Every kernel reading a shared grid must read it at GRID_ID."""
         import re
 
-        from NLSE.kernels.cl import COMPLEX_V_SUFFIX, REAL_V_SUFFIX, _get_kernel_source
+        from NLSE.kernels.cl import _get_kernel_source
 
         source = _get_kernel_source(np.complex64)
         assert "{{" not in source, "unsubstituted placeholder left in the source"
@@ -61,7 +61,7 @@ class TestSharedGridBroadcast:
         names = ["apply_propagator"] + [
             base + suffix
             for base in self.SHARED_GRID_BASES
-            for suffix in (REAL_V_SUFFIX, COMPLEX_V_SUFFIX)
+            for suffix in (templating.REAL_V_SUFFIX, templating.COMPLEX_V_SUFFIX)
         ]
         for name in names:
             assert "GRID_ID" in bodies[name], (

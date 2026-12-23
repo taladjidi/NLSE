@@ -330,7 +330,7 @@ def test_the_scales_kernel_reads_the_variance_by_the_chi_rules(backend, dtype, b
         device.from_numpy(np.ascontiguousarray(np.reshape(below, -1), width)),
         offset,
         step,
-        device.allocate_real_field(A.shape, width),
+        device.allocate_field(A.shape, width),
     )
     variance = dataclasses.replace(
         table, chi=1j * values, chi_zero=1j * np.asarray(values[..., 0] + below)

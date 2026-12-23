@@ -137,8 +137,8 @@ Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11
   alone; runs with gain or a drive keep 1. A run whose step that limit sets
   takes fewer steps, and its result moves by its step error (on vortices after
   40 nonlinear lengths 1e-4 becomes 3.6e-4 under Lie, 7.8e-6 becomes 4.1e-5
-  under Strang); pass `delta_z` to keep the old step. The threshold of 1.3 to
-  1.6 rad that 4.1.0 quotes does not reproduce.
+  under Strang); pass `delta_z` to keep the old step where it was the shorter.
+  The threshold of 1.3 to 1.6 rad that 4.1.0 quotes does not reproduce.
 - **A short `out_field` call costs less around its steps**: one step at 2048²,
   `complex64`, 16.5 to 3.3 ms on MLX, 25.2 to 7.7 on OpenCL, 22 to 8.6 on the
   CPU (M3 Max). The field is normalized on the backend in one pass, so a
@@ -251,10 +251,13 @@ Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11
 - **The time axis of `NLSE_3d` is periodic, as the transform takes it**: its step
   is `window / NZ`, where 6.0.1 put a point on both ends of the window
   (`window / (NZ - 1)`). Times and frequencies were off by one part in `NZ`:
-  **results of `NLSE_3d` change** by about that much.
-- **A potential broadcasts against a coupled pair as numpy does**: `(1, NY, NX)`
+  **results of `NLSE_3d` change** by about that much. `T` and `TT` are `float32`,
+  as `X` and `Y` are: a field built from `TT` alone is now `complex64`, where it
+  was `complex128`.
+- **A potential without the component axis runs on a coupled pair**: `(1, NY, NX)`
   on a single pair, and `(3, 1, NY, NX)` under RK4 on a (2, 3) batch of them,
-  raised a `ValueError`.
+  raised a `ValueError`. So does a gridded `n2`, `alpha` or `Isat` of shape
+  `(1, NY, NX)` on a single pair, which raised on OpenCL.
 - **A transposed device array given as a potential or as a gridded `n2`, `alpha`
   or `Isat` is read in its logical order.** `V.T` on OpenCL was read as `V`,
   without an error, in 6.0.1 too: **results of such runs change**. Host arrays
@@ -325,6 +328,15 @@ Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11
   writes and the other reads: a split step could return a wrong field, RK4
   could crash Python. Every OpenCL launch now holds one lock; CUPY takes one
   run at a time.
+- **`copy.deepcopy` of a solver works on every backend**, after a run too: it
+  raised a `TypeError` or `ValueError` once a CPU run had built its plans. The
+  copy shares the backend and builds its own plans and propagators.
+- **A hand RK4 step after a run takes a field of another shape or dtype**: it
+  raised a `ValueError` on the run's scratch buffers.
+- **A radial step that runs out of memory raises `MemoryError`** on the CPU, not
+  a `RuntimeError` about the thread pool.
+- **A row or a column given as a potential on the device steps in passes on
+  OpenCL**, as on CUPY: it kept the run on VkFFT's step.
 
 ## 6.0.1 — 2026-12-18
 

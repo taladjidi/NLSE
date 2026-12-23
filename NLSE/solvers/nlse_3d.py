@@ -122,7 +122,7 @@ class NLSE_3d(NLSE):
         self.vg = vg
         self.XX, self.YY, self.TT = np.meshgrid(self.X, self.Y, self.T)
         self.Kxx, self.Kyy, self.Omega = np.meshgrid(self.Kx, self.Ky, self.omega)
-        self._last_axes = (-3, -2, -1)  # Axes are x, y, t
+        self._last_axes = (-3, -2, -1)  # Axes are y, x, t
 
         # Override normalization factor for 3D (includes delta_T)
         self._norm_grid_factor = float(self.delta_X * self.delta_Y * self.delta_T)
@@ -174,7 +174,7 @@ class NLSE_3d(NLSE):
         """
         A_plot = self._to_plot_array(A_plot, 3)
         fig, ax = panels(2, 2, (10, 10))
-        fig.suptitle(rf"Field at $z$ = {z:.2e} m")
+        fig.suptitle(self._plot_title(z))
         ext_real = [
             np.min(self.X) * MM_PER_M,
             np.max(self.X) * MM_PER_M,

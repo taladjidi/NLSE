@@ -131,13 +131,11 @@ def run_params(
     Args:
         n_steps (int): Whole steps, ``>= 0``.
         after (tuple of float):
-            Nonlinear lengths after and before each linear sub-step; ``before``
-            is zeros where shorter. 0 is no application.
+            Nonlinear length after each linear sub-step; 0 is no application.
         before (tuple of float):
-            Nonlinear lengths after and before each linear sub-step; ``before``
-            is zeros where shorter. 0 is no application.
-        open_dz (float): Nonlinear lengths before the first step and after the last.
-        close_dz (float): Nonlinear lengths before the first step and after the last.
+            The same before each, zeros where shorter than ``after``.
+        open_dz (float): Nonlinear length before the first step.
+        close_dz (float): Nonlinear length after the last.
         grid_scale (float):
             What a ``PROPAGATOR_GRID`` multiplies by: ``1 / (ny nx nz)``, or 1.
         potential (PotentialKind): The potential kind, from ``NLSE.kernels.chi``.

@@ -1,9 +1,6 @@
-// radial_product (NLSE_radial's Hankel transform) for OpenCL C and CUDA:
-// templating.radial_source defines each dialect's words, RADIAL_GROUP (items
-// of a group) and RADIAL_ROWS (rows a group sums at once).
-// One group per output node n, every row b: RADIAL_FORWARD writes
-// multiplier[n] sum_m T[n, m] scale[m] in[b, m]; RADIAL_BACK sum_m T[n, m] in[b, m]
-// / scale[n], RADIAL_BACK_ADD that plus base[b, n].
+// radial_product (NLSE_radial's Hankel transform; words: templating.radial_source).
+// A group per node n, rows b: RADIAL_FORWARD multiplier[n] sum_m T[n,m] scale[m]
+// in[b,m]; RADIAL_BACK sum_m T[n,m] in[b,m] / scale[n]; _ADD: that plus base[b,n].
 // A row's sum takes the same items and tree whatever rows sit beside it.
 
 DEVICE {{FP2_TYPE}} radial_times({{FP2_TYPE}} a, {{FP2_TYPE}} b) {

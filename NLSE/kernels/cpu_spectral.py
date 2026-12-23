@@ -29,7 +29,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from .cpu import _DOUBLE, _INT, _LIB, _POINTER, _SIZE, _bind, _check, _potential
-from .cpu_blocked import INCREMENT_FACTORS, PRODUCT_FACTORS, _require
+from .cpu_blocked import _require, require_factors
 
 # NLSE_CPU_SPECTRAL_* of native/cpu/include/nlse_cpu_spectral.h.
 MIN_POINTS = 64
@@ -210,7 +210,7 @@ class SpectralStep:
         run = _Run(n_steps=n_steps, substeps=len(program.factors))
         run.opening, run.closing = program.opening, program.closing
         for k, factors in enumerate(program.factors):
-            self._require_factors(factors)
+            require_factors(factors, self.shape, self.dtype, "spectral step")
             run.lengths[k] = program.lengths[k]
             for into, factor in zip((run.rows, run.columns, run.offsets), factors):
                 into[k] = factor.ctypes.data
@@ -258,19 +258,3 @@ class SpectralStep:
             status = entry(self._handle, field.ctypes.data, ctypes.byref(run))
         _check(status, "spectral step")
         return field
-
-    def _require_factors(self, factors: tuple) -> None:
-        """Raise ValueError unless one sub-step's factors are this grid's.
-
-        The passes read by raw address: a mismatch would overrun.
-        """
-        single = self.dtype == np.complex64
-        expected = INCREMENT_FACTORS if single else PRODUCT_FACTORS
-        if len(factors) != expected:
-            raise ValueError(
-                f"spectral step: {self.dtype} takes {expected} factors, "
-                f"not {len(factors)}"
-            )
-        names = ("row factor", "column factor", "offsets")
-        for factor, count, name in zip(factors, (*self.shape, self.shape[1]), names):
-            _require(factor, (count,), self.dtype, name)

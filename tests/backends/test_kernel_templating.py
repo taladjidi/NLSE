@@ -8,6 +8,27 @@ import numpy as np
 import pytest
 from NLSE.kernels import cpu as cpu_kernels, templating
 
+PLACEHOLDER = re.compile(r"\{\{(\w+)\}\}")
+# Every placeholder a backend fills in: any other reaches the device compiler
+# verbatim, a syntax error with no indication of where it came from.
+PLACEHOLDERS = frozenset(
+    {
+        "FP_TYPE",  # the real type: float or double
+        "FP2_TYPE",  # its two-component form, used for complex values
+        "FACTOR2_TYPE",  # OpenCL increment_grid factors: double2 where the device can
+        "FP_SUFFIX",  # what a literal of that type is suffixed with
+        "SINCOS_FUNC",  # the combined sine/cosine, which CUDA names per width
+        "NONLINEAR_FIELDS",  # NlseNonlinear's scalars, from NONLINEAR_FIELDS
+        "INFO_WORDS",  # the bound on its size, from INFO_WORDS
+        "VBLOCK",  # markers, consumed by expand_v_blocks rather than
+        "END_VBLOCK",  # substituted
+        "INCREMENT_BLOCK",  # markers, consumed by expand_increment_blocks
+        "END_INCREMENT_BLOCK",
+        "GRID_BLOCK",  # markers, consumed by expand_grid_blocks
+        "END_GRID_BLOCK",
+    }
+)
+
 # These tests read the tree as text, which pytest-testmon does not follow.
 pytestmark = pytest.mark.untraced
 
@@ -93,9 +114,7 @@ _PY_LOSS = r"^_LOSS_SOLVED_LIMIT = (\S+)$"
 _C_LOSS = r"^#define NLSE_LOSS_SOLVED_LIMIT (\S+)$"
 LOSS_MODEL_COPIES = {
     "NLSE/kernels/mlx_kernels.py": _PY_LOSS,
-    "NLSE/kernels/cuda_source/nonlinear_step.cuh": _C_LOSS,
-    "NLSE/kernels/cl_source/kernels.cl": _C_LOSS,
-    "native/metal/kernels.metal": _C_LOSS,
+    "NLSE/kernels/shared_source/loss_series.h": _C_LOSS,
 }
 
 
@@ -258,8 +277,8 @@ def test_opencl_hands_no_potential_on_as_a_pointer():
 @pytest.mark.parametrize("dialect", list(DIALECTS))
 def test_templates_use_only_known_placeholders(dialect):
     """A placeholder nobody substitutes reaches the device compiler verbatim."""
-    unknown = set(templating.PLACEHOLDER.findall(DIALECTS[dialect][0]))
-    unknown -= templating.PLACEHOLDERS
+    unknown = set(PLACEHOLDER.findall(DIALECTS[dialect][0]))
+    unknown -= PLACEHOLDERS
     assert not unknown, (
         f"{dialect}: the template uses placeholders no backend fills in: "
         f"{sorted(unknown)}"
@@ -562,8 +581,8 @@ def test_only_the_batched_callback_wraps_the_propagator():
 )
 def test_the_callback_source_uses_only_known_placeholders(path):
     """A placeholder nobody fills in reaches nvrtc verbatim."""
-    unknown = set(templating.PLACEHOLDER.findall(path.read_text()))
-    unknown -= templating.PLACEHOLDERS
+    unknown = set(PLACEHOLDER.findall(path.read_text()))
+    unknown -= PLACEHOLDERS
     assert not unknown, (
         f"{path.name} uses placeholders no backend fills in: {sorted(unknown)}"
     )

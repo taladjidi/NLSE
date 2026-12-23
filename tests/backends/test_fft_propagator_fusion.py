@@ -74,6 +74,7 @@ def propagate(
     dtype=np.complex64,
     physics=(),
     separable=False,
+    splitting=Splitting.LIE,
     **kw,
 ):
     """Propagate with the fusion allowed or not, and report what fused.
@@ -87,6 +88,7 @@ def propagate(
         separable (bool):
             Whether the propagator may be read as one factor per axis. Off by
             default, so that the comparisons here stay bitwise.
+        splitting (Splitting): How the split step divides its two halves.
         **kw: Passed on to ``out_field``.
 
     Returns:
@@ -109,6 +111,7 @@ def propagate(
                 delta_z=DELTA_Z,
                 verbose=False,
                 plot=False,
+                splitting=splitting,
                 **kw,
             )
         return np.asarray(out), dict(getattr(simu.plans[0], "_fused", {}))
@@ -296,7 +299,7 @@ def test_one_dimension_still_propagates():
 
 
 # (dz, alpha) for the kernel-level comparison, by u = 2*alpha*dz: lossless,
-# inside NLSE_LOSS_SOLVED_LIMIT (0.1, nonlinear_step.cuh) where the loss is
+# inside NLSE_LOSS_SOLVED_LIMIT (0.1, loss_series.h) where the loss is
 # solved, and past it where it is frozen. All three run on one plan, so the
 # block's rewrite between them is under test too.
 STEP_PARAMETERS = [(1e-4, 0.0), (2e-4, 25.0), (1e-4, 1000.0)]
@@ -766,7 +769,12 @@ def test_a_run_frees_its_own_plans_when_a_callback_swaps_the_backend():
         # No run survives its backend going; its own plans are still freed.
         with pytest.raises(AttributeError, match="'NoneType' object has no attribute"):
             simu.out_field(
-                start, STEPS * DELTA_Z, delta_z=DELTA_Z, verbose=False, callback=_to_cpu
+                start,
+                STEPS * DELTA_Z,
+                delta_z=DELTA_Z,
+                splitting=Splitting.LIE,
+                verbose=False,
+                callback=_to_cpu,
             )
         assert all(plan._increment is None for plan in plans), "the run kept it"
     finally:

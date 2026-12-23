@@ -94,12 +94,12 @@ import's own under `NLSE_FORCE_TUNING=1`. A process that finds
 `cpu_kernels.lock` held runs on the kernels' default task sizes for its whole
 lifetime: it measures at import only, and does not try again.
 
-`cuda_tuning.json` and `cl_tuning.json` are `{"version": "8", "entries": {key:
+`cuda_tuning.json` and `cl_tuning.json` are `{"version": "9", "entries": {key:
 entry}}`, the key `<shape> <axes>D[ V][ pair| polariton][ fused][ non-local|
-RK4][ per axis] <device>`: the field's shape, the transformed axes, ` V` when the
+RK4][ per axis][ twice][ turned] <device>`: the field's shape, the transformed axes, ` V` when the
 run has a potential, what a coupled run is, ` fused` where cuFFT's step takes the
 nonlinear step in a store callback, the scheme unless a local split step,
-` per axis` where passes of one axis each can take the step, and the device: `<name> driver <version> CUDA <runtime> cuFFT <version> CuPy
+` per axis` where passes of one axis each can take the step, ` twice` where a step applies the real-space terms twice, ` turned` where a Rabi rotation follows them, and the device: `<name> driver <version> CUDA <runtime> cuFFT <version> CuPy
 <version>`, or `<platform> <name> driver <version> VkFFT <version> pyvkfft
 <version>` for OpenCL. An entry is `{"step": "passes" | "axes" | "library", "line":
 shape | null, "column": shape | null, "middle": shape | null, "timestamp": ISO
@@ -111,7 +111,7 @@ local memory at once, 1 in turn; the pad shift is s for one float of padding
 every 2^s, 0 for none. `column` is null for a batch of lines too, `middle` for all
 but a volume. A shape past the device's limits, a file of another version or an entry older than 30 days is
 measured again. A process that finds `cuda_tuning.lock` or `cl_tuning.lock` held
-waits up to 60 s, once, then reads the file again.
+waits up to 200 s, once, then reads the file again.
 
 `metal_tuning.json` is `{"version": "7", "entries": {key: entry}}`, the key
 `<device> <grid> x<planes> VkFFT <version> libnlse_metal ABI <version>`: the GPU's

@@ -477,10 +477,6 @@ class CPUBackend(Backend):
         """Allocate a field array."""
         return np.zeros(shape, dtype=dtype)
 
-    def allocate_real_field(self, shape: tuple, dtype: npt.DTypeLike) -> np.ndarray:
-        """Allocate a real field array."""
-        return np.zeros(shape, dtype=dtype)
-
     def scaled_field(self, array: np.ndarray, factors: np.ndarray) -> np.ndarray:
         """Return ``factors * array``, multiplied as real numbers in one pass."""
         scaled = np.empty(array.shape, array.dtype)

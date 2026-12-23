@@ -105,7 +105,7 @@ def sample(
         A (np.ndarray): The current field.
         z (float): The current propagation distance.
         i (int): Step number.
-        save_every (int): Number of propagation steps between each step.
+        save_every (int): Steps between two samples.
         E_samples (np.ndarray): Array to store the samples.
     """
     if i % save_every == 0:
@@ -132,7 +132,7 @@ def norm(
         A (np.ndarray): The current field.
         z (float): The current propagation distance.
         i (int): Step number.
-        save_every (int): Number of propagation steps between each step.
+        save_every (int): Steps between two samples.
         norms (np.ndarray): Array to store the norms.
     """
     if i % save_every == 0:
@@ -228,7 +228,7 @@ def _trial_propagation(simu: NLSE, A: np.ndarray, step: float, count: int):
     """
     dtype = simu._field_dtype(A)
     trial = simu._backend.copy_field(A)
-    scratch = simu._backend.allocate_real_field(trial.shape, simu._real_dtype(dtype))
+    scratch = simu._backend.allocate_field(trial.shape, simu._real_dtype(dtype))
     method = Method.SPLIT_STEP
     steps = StepFactory(simu, method, Splitting.STRANG, [trial], scratch, simu.V)
     with simu._trial_state_kept(), simu._stepping_by(step, dtype, method):
@@ -1652,5 +1652,5 @@ class LossNoise:
         width = np.finfo(simu._field_dtype(A)).dtype
         key = (tuple(A.shape), width)
         if self._scales is None or self._scales[0] != key:
-            self._scales = (key, simu._backend.allocate_real_field(A.shape, width))
+            self._scales = (key, simu._backend.allocate_field(A.shape, width))
         return self._scales[1]

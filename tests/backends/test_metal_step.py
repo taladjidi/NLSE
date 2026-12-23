@@ -96,6 +96,9 @@ KY, KX = 3, 5
 BATCH = 3
 # Nodes of the tables the chi refusal tests bind.
 CHI_POINTS = 4
+# Side of the offset view tests' grids: MLX shares a view's buffer only when the
+# buffer is at most 16 KiB larger than the view, so larger grids are copied.
+VIEW_SIDE = 16
 # Grids with a prime factor above 13, which VkFFT transforms by Bluestein's
 # (17, 39 = 3 x 13 aside) or Rader's algorithm, whose set-up released
 # autoreleased objects twice before vkfft_metal_autorelease.patch: 34x34 and
@@ -716,6 +719,39 @@ def test_a_member_not_finite_is_refused(step):
     with pytest.raises(RuntimeError, match="member's parameter is not finite"):
         native_run(step, bound, run_params(CHUNKED_STEPS, after=(1.0,)))
     np.testing.assert_array_equal(np.array(bound)[0], field)
+
+
+def test_a_field_view_past_its_buffers_start_keeps_its_values():
+    """A run of no step returns a view of the second of two fields as it is."""
+    fields = random_fields((2, VIEW_SIDE, VIEW_SIDE))
+    view = mlx_field(fields, fields.shape)[1:2]
+    step = MetalStep((VIEW_SIDE, VIEW_SIDE), batch=1)
+    try:
+        step.members()
+        out = native_run(step, view, run_params(0, after=(0.0,)))
+        np.testing.assert_array_equal(np.array(out)[0], fields[1])
+    finally:
+        step.close()
+
+
+def test_a_map_view_past_its_buffers_start_is_refused():
+    """A potential map viewed past its buffer's start is refused, the field untouched."""
+    shape = (VIEW_SIDE, VIEW_SIDE)
+    field = random_fields((1, *shape))
+    bound = mlx_field(field, field.shape)
+    maps = mx.zeros((2, *shape), dtype=mx.float32)
+    mx.eval(maps)
+    view = maps[1:2].reshape(*shape)
+    step = MetalStep(shape, batch=1)
+    try:
+        step.members()
+        params = run_params(0, after=(0.0,), potential=PotentialKind.REAL)
+        match = "a map starts 1024 bytes into its buffer"
+        with pytest.raises(RuntimeError, match=match):
+            native_run(step, bound, params, maps=[(MAP_POTENTIAL, view)])
+        np.testing.assert_array_equal(np.array(bound), field)
+    finally:
+        step.close()
 
 
 @pytest.mark.parametrize("accessor", ["rows", "columns", "offsets", "grid"])

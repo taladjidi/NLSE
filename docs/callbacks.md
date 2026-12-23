@@ -143,7 +143,8 @@ E_out = simu.out_field(
 
 Records $\sum |A|^2$ every `save_every` steps: the sum over the whole array,
 batch members and components included, in the field's unit squared, without
-the cell area.
+the cell area. On `NLSE_radial` each node is weighted by its area over the
+mean one.
 
 ```python
 from NLSE import norm
