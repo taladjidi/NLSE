@@ -11,11 +11,10 @@ from .fused_axis import FusedAxisPasses, PassShape, turns
 NVRTC_OPTIONS = ("-std=c++17",)
 # col_pass blocks an SM is asked to hold at once, where their shared memory fits
 COLUMN_BLOCKS_PER_SM = 2
-# Those that keep three lines of a thread's points at once: at 2 blocks rk4_col's
-# threads get 128 registers and spill some 500 bytes, pair_nonlocal_col's 64 and 400 on
-# 4 columns of 1024, a step 22% longer (RTX 3050).
-WIDE_COLUMNS = ("rk4_col", "pair_nonlocal_col")
-WIDE_COLUMN_BLOCKS_PER_SM = 1
+# Bytes a thread may spill at that many blocks before it is built for one, which leaves
+# it twice the registers: a Lie step that spills 48 is 10% slower at one block, a
+# pair's smooth_col that spills 120 is 7% faster (RTX 3050, 2048 x 2048).
+SPILL_BYTES = 64
 _KERNELS: dict = {}
 
 
@@ -30,20 +29,25 @@ class FusedAxisKernels(FusedAxisPasses):
         super().__init__(shape, cp.asarray(turns(shape.n)))
 
     def _build(self, name: str, defines: dict) -> Any:
-        """Compile kernel ``name``."""
+        """Compile kernel ``name``, a column pass for the blocks an SM that suit it."""
+        if not defines["COLUMN_"]:
+            # no bound: one of 1 lets nvcc take registers till a block an SM is left
+            return self._compiled(name, defines, "")
         smem = self._shapes[name].local_bytes
         per_sm = cp.cuda.Device().attributes["MaxSharedMemoryPerMultiprocessor"]
-        if name in WIDE_COLUMNS:
-            bound = f", {WIDE_COLUMN_BLOCKS_PER_SM}"
-        elif defines["COLUMN_"]:
-            fit = COLUMN_BLOCKS_PER_SM * smem <= per_sm
-            bound = f", {COLUMN_BLOCKS_PER_SM if fit else 1}"
-        else:
-            # no bound: one of 1 lets nvcc take registers till a block an SM is left
-            bound = ""
+        if COLUMN_BLOCKS_PER_SM * smem > per_sm:
+            return self._compiled(name, defines, ", 1")
+        kernel = self._compiled(name, defines, f", {COLUMN_BLOCKS_PER_SM}")
+        if kernel.local_size_bytes <= SPILL_BYTES:
+            return kernel
+        alone = self._compiled(name, defines, ", 1")
+        return min(kernel, alone, key=lambda built: built.local_size_bytes)
+
+    def _compiled(self, name: str, defines: dict, bound: str) -> Any:
+        """Compile kernel ``name`` under a launch bound, ``MIN_GROUPS_``'s text."""
         source = templating.fused_axis_source("CUDA", {**defines, "MIN_GROUPS_": bound})
         kernel = cp.RawModule(code=source, options=NVRTC_OPTIONS).get_function(name)
-        kernel.max_dynamic_shared_size_bytes = smem
+        kernel.max_dynamic_shared_size_bytes = self._shapes[name].local_bytes
         return kernel
 
     def _launch(self, name: str, kernel: Any, groups: tuple, args: tuple) -> None:

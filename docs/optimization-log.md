@@ -7714,7 +7714,9 @@ At 1024² the old tuner took 8 columns in one run and 2 in another; 2 columns do
 under either bound (1.511 ms at two blocks, one timing), so its loss there was 14 % or 29 %.
 
 The other kernels keep their bound: Lie at 2048² spills 32 to 48 bytes and loses 10 % at
-one block (0.758 against 0.685 ms), a pair at 1024² and 2048² changes by 1 % or less. Whole
+one block (0.758 against 0.685 ms), a pair at 1024² and 2048² changes by 1 % or less. (Since
+2026-12-23 no list names the kernels: one that spills more than 64 bytes is built for one
+block too, and the build that spills less is kept.) Whole
 runs, each tree on its own tuning, 3 alternated rounds, medians: RK4 1024² 1.492 → 1.291 ms,
 2048² 8.483 → 6.458 ms; 4096² 39.0 against 39.8 ms, inside its spread (30 to 47 ms), so
 unresolved. Lie at 1024² and 2048² and a pair at 1024² change by less than 1 %. The lazy increment grid, with a step resized after every step

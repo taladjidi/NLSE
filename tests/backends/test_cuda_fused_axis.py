@@ -4,6 +4,7 @@ import dataclasses
 import functools
 import math
 import warnings
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -1112,6 +1113,29 @@ def test_rk4_s_columns_spill_no_register(n, tile, stage):
         **medium_defines(medium),
     )
     assert kernel.local_size_bytes == 0
+
+
+def spilling(passes, name, defines, bound, *, spilled):
+    """Return a kernel's stand-in, its bytes spilled read from the launch bound."""
+    return SimpleNamespace(bound=bound, local_size_bytes=spilled[bound])
+
+
+@pytest.mark.parametrize(
+    "spilled, bound",
+    [
+        ({", 2": 0}, ", 2"),
+        ({", 2": cupy_fused_axis.SPILL_BYTES}, ", 2"),  # little: not built again
+        ({", 2": 120, ", 1": 0}, ", 1"),
+        ({", 2": 136, ", 1": 144}, ", 2"),  # one block an SM spills no less
+    ],
+)
+def test_a_column_pass_that_spills_is_built_for_one_block(spilled, bound, monkeypatch):
+    """Where that spills less; little spilled keeps two blocks an SM."""
+    passes = cupy_fused_axis.FusedAxisKernels
+    compiled = functools.partialmethod(spilling, spilled=spilled)
+    monkeypatch.setattr(passes, "_compiled", compiled)
+    kernel = BUILD(passes(PassShape(N, 8, 2)), "smooth_col", {"COLUMN_": 1})
+    assert kernel.bound == bound
 
 
 def test_a_shape_cufft_steps_faster_is_handed_back(monkeypatch):
