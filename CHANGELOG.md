@@ -73,7 +73,15 @@ Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11
   OpenCL** where that is 5% faster than cuFFT or VkFFT, timed at the first such
   run of a grid and kept: `complex64`, 256 to 4096 points a side, powers of two,
   a real potential or none, with or without a Rabi coupling. `DDGPE` keeps the
-  library's step.
+  library's step. A Lie step at 1024², 2048² and 4096²: 2.86 to 0.72 ms, 11.5 to
+  3.65 and 55.7 to 20.5 on CUPY, 5.13 to 0.69, 21.6 to 3.50 and 105 to 21.0 on
+  OpenCL (RTX 3050) ([Coupled pairs in the fused-axis
+  passes](docs/optimization-log.md#coupled-pairs-in-the-fused-axis-passes-2026-12-22)).
+- **A long run on CUPY without a callback keeps one CUDA graph** where each cut for
+  Ctrl-C captured another, or none. RK4 of 256 lines with their own `n2` takes 3.3
+  ms a step instead of 10.3 in 6.0.1, of 128 `CNLSE_1d` pairs 2.45 instead of 3.27
+  (400 steps, `complex64`, RTX 3050) ([A paced run keeps its CUDA
+  graph](docs/optimization-log.md#a-paced-run-keeps-its-cuda-graph-2026-12-23)).
 - **CUPY and OpenCL choose their steps with one tuner**: CUPY now races the
   fused-axis passes against cuFFT's step on grids and coupled pairs too.
 - **An RK4 step on CUPY spills fewer registers**: a column kernel that spills more
