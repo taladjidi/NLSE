@@ -1,7 +1,8 @@
 // A plane's linear step in two passes, in place: columns A += IFFTy((R - 1) FFTy A), then lines, whose add takes
 // the pending lengths too (RK4 and non-local steps: rk4_pass, nonlocal_pass). Appended to kernels.metal by CMake.
-// Stockham, two stages, E points a thread exchanging through threadgroup memory: E = 16, or 8 for a group whose
-// columns fill that memory twice (AXIS_SPLIT), exchanging in two parts. AXIS_ macros: step.cpp's SHADER_MACROS.
+// Stockham, a first radix of 2 to E then stages of E, E points a thread exchanging through threadgroup memory:
+// E = 16, or 8 for a group whose columns fill that memory twice (AXIS_SPLIT), exchanging in two parts. AXIS_ macros:
+// step.cpp's SHADER_MACROS.
 #define FFT_FORWARD -1
 #define FFT_INVERSE 1
 #define UNROLL _Pragma("clang loop unroll(full)")

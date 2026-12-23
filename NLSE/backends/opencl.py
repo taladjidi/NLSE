@@ -141,7 +141,7 @@ class OpenCLFusedAxis(FusedAxisDevice):
         return self.readable(typed).reshape(-1)
 
     def spread(self, array: Any, shape: tuple, axes: int) -> Any:
-        """Return a map broadcast over a field's batch, or None where it cannot be."""
+        """Return a map broadcast to a field's shape, or None where it cannot be."""
         try:
             if array.shape[-axes:] == shape[-axes:]:
                 return self.backend.broadcast_field(array, shape[:-axes], axes)

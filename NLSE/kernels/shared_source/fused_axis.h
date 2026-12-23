@@ -254,9 +254,9 @@ INLINE void pair_join(const struct Pair *pair, float2 *a1, float2 *a2, const flo
 }
 
 // Pair line l, 2 T_ threads a group, a half each component; `rows` lines a member of the
-// first component precede the second's; P and W too. PART_ 0 takes `steps` sub-steps:
-// joins (dz, dz2) a join_row, rotations `members` a join_row, or null; opens takes the
-// first join first.
+// first component precede the second's; P and W hold a component's N_ values after the
+// other's. PART_ 0 takes `steps` sub-steps: joins (dz, dz2) a join_row, rotations
+// `members` a join_row, or null; opens takes the first join first.
 PASS(2 * T_) pair_pass(
     GLOBAL const float2 *src, GLOBAL float2 *dst, GLOBAL const float2 *RESTRICT tw,
     GLOBAL const float2 *RESTRICT P, GLOBAL const float2 *RESTRICT part, GLOBAL const float2 *RESTRICT W,

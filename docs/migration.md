@@ -40,7 +40,9 @@ part in `NZ`. A field saved from 6.0.1 is on the old axis: build it again from
   `DDGPE` run at a detuning of 5.11 and a coupling of 7.75 /ps goes from 0.176
   to 0.070 ps, so it takes 2.5 times the steps.
 
-Pass `delta_z` to `out_field` to keep the step of 6.0.1.
+Where the new default is longer, pass `delta_z` to `out_field` to keep the step
+of 6.0.1. Where the new limit is shorter, a longer `delta_z` is lowered to it,
+with a warning.
 
 ### Four more results change
 

@@ -31,7 +31,8 @@ FORCE_TUNING_ON = "1"
 # Points a warning at the tuner that called warn_unwritable.
 WARN_STACKLEVEL = 2
 
-# Steps a CUDA, OpenCL or Metal tuner runs before timing a candidate, and times it over.
+# Launches a CUDA or OpenCL tuner makes before timing a candidate (steps on Metal), and
+# the steps it is timed over.
 WARMUP_STEPS = 2
 TUNE_STEPS = 20
 

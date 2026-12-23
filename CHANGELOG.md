@@ -137,8 +137,8 @@ Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11
   alone; runs with gain or a drive keep 1. A run whose step that limit sets
   takes fewer steps, and its result moves by its step error (on vortices after
   40 nonlinear lengths 1e-4 becomes 3.6e-4 under Lie, 7.8e-6 becomes 4.1e-5
-  under Strang); pass `delta_z` to keep the old step. The threshold of 1.3 to
-  1.6 rad that 4.1.0 quotes does not reproduce.
+  under Strang); pass `delta_z` to keep the old step where it was the shorter.
+  The threshold of 1.3 to 1.6 rad that 4.1.0 quotes does not reproduce.
 - **A short `out_field` call costs less around its steps**: one step at 2048²,
   `complex64`, 16.5 to 3.3 ms on MLX, 25.2 to 7.7 on OpenCL, 22 to 8.6 on the
   CPU (M3 Max). The field is normalized on the backend in one pass, so a
