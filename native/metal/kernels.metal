@@ -15,19 +15,12 @@ using namespace metal;
 // is frozen. A propagation stays under a quarter of it (LOSS_PER_STEP_LIMIT in
 // solvers/step_size.py).
 #define NLSE_LOSS_SOLVED_LIMIT 0.1
-// NLSE_MAX_APPLICATIONS, applications per pass, comes from step.cpp's compile.
-#define FLOATS_PER_COMPLEX 2u  // a complex64 is two float32
-// The increment, IFFT(M FFT(A)), a field's size: a split step's first pass after its
+// NLSE_MAX_APPLICATIONS (applications per pass), the buffer slots, FLOATS_PER_COMPLEX, PAIR (a coupled
+// field's members, 2q and 2q + 1) and MEDIUM_TERMS come from step.cpp's compile (SHADER_MACROS).
+// At INCREMENT_SLOT the increment, IFFT(M FFT(A)), a field's size: a split step's first pass after its
 // linear step adds it to A where its params' add is 1; an RK4 stage reads L(a_in) in it.
-#define INCREMENT_SLOT 11
-// A coupled pair's second potential grids, step.cpp's REAL_V2_SLOT and COMPLEX_V2_SLOT.
-#define REAL_V2_SLOT 12
-#define COMPLEX_V2_SLOT 13
-// A grid medium's maps, step.cpp's MEDIUM_FIRST_SLOT on, and its MediumParams: alpha, g and
+// A grid medium's maps, from MEDIUM_FIRST_SLOT, with its MediumParams at MEDIUM_SLOT: alpha, g and
 // inv_isat of a member or of a pair's first component, its second's, then g12 and g21.
-#define MEDIUM_FIRST_SLOT 14
-#define MEDIUM_SLOT 22
-#define MEDIUM_TERMS 8u
 #define MEDIUM_SECOND 3u  // a pair's second component's first term
 #define MEDIUM_G12 6u
 #define MEDIUM_G21 7u
@@ -83,8 +76,6 @@ struct Rk4Params {
 // passes, the smoothing between, as its interaction reads the rotated field.
 #define NLSE_COUPLED_INTERACT 1u
 #define NLSE_COUPLED_ROTATE 2u
-// A coupled pair's members, 2q and 2q + 1: its two components.
-#define PAIR 2u
 // Drive terms a coupled pass adds: NLSE_METAL_DRIVE_TERMS in nlse_metal.h.
 #define DRIVE_TERMS 2u
 
@@ -298,10 +289,9 @@ inline float2 kerr_slope(float2 a, float intensity, float v_re, float v_im, pack
     return cmul(float2(-medium.x * sat - v_im, medium.y * intensity * sat + v_re), a);
 }
 
-// One RK4 stage, increment holding lin = L(a_in): k = lin + (i g I sat - alpha sat + i V) a_in,
-// I = |a_in|^2 or its smoothing, sat = 1 / (1 + I inv_isat). Stages 1-3 add k
-// (1, 2, 2 times) to sum and write the next argument A + (h/2, h/2, h) k to
-// stage_in and field; stage 4 writes A + h/6 (sum + k) to state and field.
+// One RK4 stage, increment holding lin = L(a_in): k = lin + (i g I sat - alpha sat + i V) a_in, I = |a_in|^2 or
+// its smoothing, sat = 1 / (1 + I inv_isat). Stages 1-3 add k (1, 2, 2 times) to sum and write the next argument
+// A + (h/2, h/2, h) k to stage_in and field; stage 4 writes A + h/6 (sum + k) to state and field.
 // gid.y is the member, as in nl_step.
 kernel void rk4_stage(device float2* field [[buffer(0)]],
                       device const float* real_v [[buffer(1), function_constant(REAL_V)]],
@@ -623,13 +613,10 @@ kernel void increment_add(device float2* field [[buffer(0)]],
     }
 }
 
-// The Hankel transform of a radial grid, out = T in with T the dense symmetric N x N matrix
-// (NLSE/solvers/nlse_radial.py hankel_matrix), as a GEMM on simdgroup_float8x8: a group computes
-// TM output nodes by TJ real columns, the columns the rows' floats (a complex row two: re, im).
-// The columns' tile is staged in threadgroup memory from registers loaded a tile ahead; T's is
-// staged too, or read straight from device memory (DIRECT_T, where T fits the cache). SK
-// simdgroups each sum a contiguous range of K's tiles and reduce through the staging memory.
-// The classes' timings and why each is shaped as it is: docs/optimization-log.md, NLSE_radial.
+// The radial grid's Hankel transform, out = T in, T dense symmetric N x N (nlse_radial.py hankel_matrix): a GEMM
+// on simdgroup_float8x8, TM output nodes by TJ real columns a group (a complex row is two: re, im), SK simdgroups
+// each summing a range of K's tiles. The columns' tile is staged in threadgroup memory, loaded a tile ahead; T's
+// too, or read from device memory (DIRECT_T, T fitting the cache). Timings: docs/optimization-log.md, NLSE_radial.
 constant bool HANKEL_REAL [[function_constant(3)]];     // rows of floats (a smoothing's), else complex64
 constant bool HANKEL_FORWARD [[function_constant(4)]];  // s on the load, the multiplier on the output; else 1 / s
 constant bool HANKEL_ALIGNED [[function_constant(5)]];  // nodes % the class's align (step.cpp): vector loads, no node guards

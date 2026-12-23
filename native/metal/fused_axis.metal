@@ -1,14 +1,7 @@
-// The linear step of a plane in two passes, each real space to real space in place: columns
-// A += IFFTy((R - 1) FFTy A), then lines A += IFFTx((C - 1) FFTx A), whose last add takes the
-// pending nonlinear lengths too. (1 + (R - 1)) (1 + (C - 1)) = R C, the whole propagator.
-// RK4 and the non-local steps run in passes of the same transforms (rk4_pass, nonlocal_pass).
-// CMakeLists.txt inlines this file at the end of kernels.metal.
-//
-// A thread holds E points, slot m of thread j point j + m AXIS_POINTS / E: both transforms are
-// Stockham's, a first radix of 2 to E then E again to the axis' points, exchanging points through
-// threadgroup memory between two stages; the multiply needs no exchange. E is 16, or 8 for a group
-// whose columns fill that memory twice (AXIS_SPLIT), which exchanges the two parts in turn.
-// The other AXIS_ macros come from step.cpp's compile (SHADER_MACROS).
+// A plane's linear step in two passes, in place: columns A += IFFTy((R - 1) FFTy A), then lines, whose add takes
+// the pending lengths too (RK4 and non-local steps: rk4_pass, nonlocal_pass). Appended to kernels.metal by CMake.
+// Stockham, two stages, E points a thread exchanging through threadgroup memory: E = 16, or 8 for a group whose
+// columns fill that memory twice (AXIS_SPLIT), exchanging in two parts. AXIS_ macros: step.cpp's SHADER_MACROS.
 #define FFT_FORWARD -1
 #define FFT_INVERSE 1
 #define UNROLL _Pragma("clang loop unroll(full)")
@@ -525,11 +518,10 @@ kernel void rk4_line(device float2* field [[buffer(0)]],
     rk4_pass<AXIS_RADIX>(f, medium, at, nl.dz[0], table, columns, shared);
 }
 
-// The non-local step in passes of one axis, the scheme of kernels/shared_source/fused_axis.h's smooth_pass and
-// nonlocal_pass. The lengths between two linear sub-steps take one axis: intensity_pass ends the sub-step
-// before them there and writes S, |A|^2 transformed along it; smooth_pass takes S along the other axis, the
-// response between its two transforms; nonlocal_pass turns the field by S back in real space, then begins the
-// sub-step after them. The next lengths take the other axis: a sub-step's two increments commute.
+// The non-local step in one-axis passes (fused_axis.h's smooth_pass and nonlocal_pass): intensity_pass ends a
+// linear sub-step along one axis and writes S, |A|^2 transformed along it; smooth_pass takes S along the other,
+// the response between its two transforms; nonlocal_pass turns the field by S, then begins the next sub-step.
+// The next lengths take the other axis: a sub-step's two increments commute.
 
 struct NonlocalParams {
     uint ny;
