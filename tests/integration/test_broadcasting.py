@@ -1042,6 +1042,63 @@ def test_a_coupled_batch_reads_one_potential_per_pair(
         )
 
 
+# (batch, leading axes of V): V lacks the component axis, or batch axes.
+SHORT_V_CASES = [((), (1,)), ((2, 3), (3, 1)), ((2, 3), (2, 1, 1)), ((3,), (1, 1))]
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+@pytest.mark.parametrize("method", [Method.SPLIT_STEP, Method.RK4])
+@pytest.mark.parametrize("cls,grid", COUPLED, ids=COUPLED_IDS)
+@pytest.mark.parametrize(
+    "batch,lead", SHORT_V_CASES, ids=["1", "3_1_of_2_3", "2_1_1_of_2_3", "1_1_of_3"]
+)
+def test_a_potential_broadcasts_against_a_pair_as_numpy_does(
+    backend_name, method, cls, grid, batch, lead
+):
+    """A potential runs as the same one spread over the batch by hand."""
+    probe = make_coupled(cls, backend_name, N2_VALUES[0])
+    field = np.broadcast_to(coupled_field(probe, cls), (*batch, 2, *grid)).copy()
+    members = math.prod(lead)
+    scales = np.linspace(1.0, 0.25, members).reshape(*lead, *(1,) * len(grid))
+    ramp = np.linspace(0.0, 1.0, N).reshape(*(1,) * (len(grid) - 1), N)
+    V = (-1e-4 * scales * np.broadcast_to(ramp, grid)).astype(np.float32)
+    spread = np.broadcast_to(V, (*batch, 1, *grid)).copy() if batch else V.reshape(grid)
+    short = make_coupled(cls, backend_name, N2_VALUES[0])
+    short.V = V
+    by_hand = make_coupled(cls, backend_name, N2_VALUES[0])
+    by_hand.V = spread
+    got = propagate(short, field, method)
+    expected = propagate(by_hand, field, method)
+    np.testing.assert_allclose(
+        got, expected, rtol=2e-5, atol=2e-5 * float(np.max(np.abs(expected)))
+    )
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+@pytest.mark.parametrize("cls,grid", COUPLED, ids=COUPLED_IDS)
+def test_a_one_axis_short_saturation_reaches_each_pair(backend_name, cls, grid):
+    """Isat of (3, 1, *ones) on a (2, 3) batch is one per column, under RK4."""
+    probe = make_coupled(cls, backend_name, N2_VALUES[0])
+    field = coupled_field(probe, cls)
+    batched = make_coupled(cls, backend_name, N2_VALUES[0])
+    batched.Isat = ISAT_VALUES.reshape((3, 1, *(1,) * len(grid)))
+    got = propagate(
+        batched, np.broadcast_to(field, (2, 3, 2, *grid)).copy(), Method.RK4
+    )
+    for column, isat in enumerate(ISAT_VALUES):
+        alone = make_coupled(cls, backend_name, N2_VALUES[0])
+        alone.Isat = float(isat)
+        expected = propagate(alone, field, Method.RK4)
+        for row in range(2):
+            np.testing.assert_allclose(
+                got[row, column],
+                expected,
+                rtol=2e-5,
+                atol=2e-5 * float(np.max(np.abs(expected))),
+                err_msg=f"{backend_name}/{cls.__name__}: pair ({row}, {column})",
+            )
+
+
 def test_a_batched_wavelength_is_refused():
     """One wavelength per run: the propagator is built once, from one k."""
     wavelengths = np.array([780e-9, 795e-9]).reshape(2, 1, 1)

@@ -319,7 +319,7 @@ class StepSize:
         """
         A = self._broadcast_to_run_batch(self._on_backend(A))
         Isat = self._as_host_array(self._constant("_Isat_conv"))
-        Isat = self._component_layout(Isat, A.shape)
+        Isat = self._component_layout(Isat)
         real_dtype = self._real_dtype(self._field_dtype(A))
         first, second = (
             self._grid_on_device(name, build, real_dtype, A.shape)
@@ -346,13 +346,13 @@ class StepSize:
         """Return ``|Re V|``, scaled, where V is, or None without a potential."""
         if self._V_scaled is None:
             return None
-        return abs(self._V_scaled.real)
+        return self._component_layout(abs(self._V_scaled.real))
 
     def _potential_absorption(self) -> Any:
         """Return ``|Im V|``, scaled, where V is, or None where V is real."""
         if self._V_scaled is None or not np.iscomplexobj(self._V_scaled):
             return None
-        return abs(self._V_scaled.imag)
+        return self._component_layout(abs(self._V_scaled.imag))
 
     def _probe_buffer(self, name: str, shape: tuple, dtype: Any) -> Any:
         """Return a scratch field the probes write into, one per name and shape.
@@ -432,34 +432,30 @@ class StepSize:
             grid = self._backend.cast(values, real_dtype)
             if np.shape(grid) == tuple(shape):
                 return grid
-            laid_out = self._component_layout(grid, shape)
-            return self._backend.broadcast_field(laid_out, tuple(shape)[:-rank], rank)
+            return self._backend.broadcast_field(grid, tuple(shape)[:-rank], rank)
         values = np.asarray(self._as_host_array(values))
-        laid_out = self._component_layout(values.astype(real_dtype), shape)
-        grid = np.ascontiguousarray(np.broadcast_to(laid_out, shape))
+        grid = np.ascontiguousarray(np.broadcast_to(values.astype(real_dtype), shape))
         return (
             self._backend.from_numpy(grid) if self._backend.is_device_backend else grid
         )
 
-    def _component_layout(self, values: Any, shape: tuple) -> Any:
+    def _component_layout(self, values: Any) -> Any:
         """Return a per-simulation quantity with the component axis a field has.
 
-        A batched coupled run holds one potential or saturation per pair, of
-        shape (B, *grid), where the field is (B, 2, *grid). ``_per_component``
-        has dropped that axis for the kernels; the reductions take the whole
-        field, so it goes back, just before the grid axes. A quantity without
-        batch axes, or a run without components, is returned as it is.
+        ``_per_component`` has dropped that axis for the kernels, leaving
+        ``(*batch, *grid)``; the reductions take the whole field, so it goes
+        back, just before the grid axes.
 
         Args:
-            values (Any): The quantity, on the host or the device.
-            shape (tuple): Shape of the field it will multiply.
+            values (Any): A quantity ``_per_component`` has reduced, on the host
+                or the device.
 
         Returns:
-            Any: The quantity, with the component axis where the field has it.
+            Any: The quantity, as it is without batch axes or components.
         """
         axes = self._component_axes
         rank = len(self._last_axes)
-        if axes == 0 or np.ndim(values) != len(shape) - axes:
+        if axes == 0 or np.ndim(values) <= rank:
             return values
         lead, grid = np.shape(values)[:-rank], np.shape(values)[-rank:]
         return values.reshape((*lead, *(1,) * axes, *grid))

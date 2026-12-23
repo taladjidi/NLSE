@@ -9,7 +9,9 @@ signs are in [Conventions](../conventions.md#signs-and-units).
 Pass it to the constructor, or assign `simu.V` before calling `out_field`. For
 the 2D solvers it has shape `(NY, NX)`, or a shape that broadcasts to it: a
 scalar, or `(B, 1, 1)` for one value per member of a batch of `B`. `None` is
-free propagation.
+free propagation. The coupled solvers take `(NY, NX)` or `(1, NY, NX)` for one
+potential and `(B, 1, NY, NX)` for one per pair of a batch of `B`, broadcast
+against a batch of several axes as numpy does.
 
 ```python
 import numpy as np
