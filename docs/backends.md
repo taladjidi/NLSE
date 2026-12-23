@@ -224,6 +224,7 @@ cuFFT, a 2D step sweeps the field four times.
 | One field on a grid | 2 | |
 | One field on a grid, axes in turn | 1, and one more a launch | a propagator that is a product of one factor per axis (`NLSE`, `GPE`) |
 | One field on a grid, non-local | 3 | as above, for the response too; Kerr medium |
+| A `CNLSE` pair on a grid, non-local | 3 | as above, the constants shared by the batch or one per pair |
 | One field on a grid, RK4 | 4 a step | as above; Kerr medium, local |
 | One field on a volume (`NLSE_3d`) | 2, and one more a launch | a propagator that is a product of one factor per axis; local medium |
 | A `CNLSE` or `CNLSE_1d` pair | as one field, 1 or 2 | Kerr medium, constants shared by the batch or one per pair |
@@ -233,8 +234,9 @@ All of them take a batch, a potential that is absent or real, and every
 splitting. One field's `alpha`, `n2` and `Isat` are shared, one per member, or
 maps over the grid; its medium may be a chi(I) table. Everything else steps
 through cuFFT or VkFFT: `complex128`, other lengths, a complex potential, a
-reservoir, a pair with a constant on the grid, RK4 or a non-local response on a
-line, on a volume, on a pair or in a chi(I) medium.
+reservoir, a pair with a constant on the grid, RK4 on a pair, a non-local
+response on a `DDGPE` pair, and either on a line, on a volume or in a chi(I)
+medium.
 
 With the axes in turn, a step shares its passes with its neighbours: the linear
 steps along the two axes commute, so a pass closes one step and opens the next,
