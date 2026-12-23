@@ -11,10 +11,6 @@ using namespace metal;
 #define DEVICE
 #include "loss_series.h"
 
-// Largest |u| = |2*alpha*dz| the loss series is used at; past it the step
-// is frozen. A propagation stays under a quarter of it (LOSS_PER_STEP_LIMIT in
-// solvers/step_size.py).
-#define NLSE_LOSS_SOLVED_LIMIT 0.1
 // NLSE_MAX_APPLICATIONS, applications per pass, comes from step.cpp's compile.
 #define FLOATS_PER_COMPLEX 2u  // a complex64 is two float32
 // The increment, IFFT(M FFT(A)), a field's size: a split step's first pass after its

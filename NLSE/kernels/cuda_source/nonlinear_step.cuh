@@ -3,11 +3,6 @@
 // and the store callback that replaces them on CUPY run one expression, in one
 // order, and fold the step into the inverse transform without changing it.
 
-// Largest |u| = |2*alpha*dz| the series of loss_series.h are used at: past it the
-// kernels use the frozen step. A propagation stays under a quarter of it
-// (LOSS_PER_STEP_LIMIT in solvers/step_size.py).
-#define NLSE_LOSS_SOLVED_LIMIT 0.1
-
 // Whether a coupled step is solved: a loss at least, and none past the limit.
 // Without loss the frozen step is exact, and unchanged to the bit.
 __device__ inline bool nlse_pair_solved(const {{FP_TYPE}} u1, const {{FP_TYPE}} u2) {

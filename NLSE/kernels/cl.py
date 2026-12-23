@@ -32,10 +32,8 @@ from .batching import (
 )
 from .chi import check_chi_arguments, check_noise_arguments, chi_potential
 from .templating import (
-    COMPLEX_V_SUFFIX,
     INCREMENT_PREFIX,
     NO_RABI_COUPLING,
-    REAL_V_SUFFIX,
     RabiPlacement,
 )
 
@@ -564,11 +562,7 @@ class OpenCLKernels:
         Returns:
             LockedKernel: The no-V, real-V or complex-V twin.
         """
-        if V is None:
-            return kernels[base]
-        if V.dtype.kind == "c":
-            return kernels[base + COMPLEX_V_SUFFIX]
-        return kernels[base + REAL_V_SUFFIX]
+        return kernels[base + templating.v_suffix(V)]
 
     @staticmethod
     def _offset(offset, global_size):
