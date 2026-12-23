@@ -5,7 +5,7 @@ import functools
 import numpy as np
 import pytest
 from helpers import AVAILABLE_BACKENDS, make
-from NLSE import CNLSE, NLSE, CNLSE_1d, Method, NLSE_3d, Splitting
+from NLSE import CNLSE, NLSE, CNLSE_1d, Method, NLSE_1d, NLSE_3d, Splitting
 from scipy.constants import c
 
 N = 64
@@ -49,6 +49,7 @@ N2_BATCH_STEPS = 10
 # Relative. Merged and unmerged batches are 1e-6 to 2e-6 apart in complex64
 # (CPU, CL and MLX, measured 2026-11-28), at up to 0.16 rad per step.
 N2_BATCH_TOLERANCE = 1e-3
+NL_LENGTH = 5 * WINDOW / N  # m, five grid steps
 # A potential with an imaginary part (m^-1), which the merge cannot telescope.
 COMPLEX_POTENTIAL = (np.ones((N, N)) * 1e-3 + 1j * np.ones((N, N)) * 1e-4).astype(
     np.complex64
@@ -212,7 +213,11 @@ def test_a_batch_over_n2_merges_its_half_steps(backend_name):
     "reason,overrides",
     [
         ("a complex potential", {"V": COMPLEX_POTENTIAL}),
-        ("non-locality", {"nl_length": 5 * WINDOW / N}),
+        ("a non-local saturable loss", {"nl_length": NL_LENGTH, "alpha": 20}),
+        (
+            "a non-local loss on the grid",
+            {"nl_length": NL_LENGTH, "Isat": np.inf, "alpha": COMPLEX_POTENTIAL.real},
+        ),
     ],
 )
 def test_the_merge_declines_where_it_is_not_exact(reason, overrides):
@@ -344,8 +349,9 @@ def run_coupled(backend_name, cls, callback, **overrides):
         {"alpha": 0},
         {"alpha": COUPLED_ALPHA},
         {"alpha": COUPLED_ALPHA, "V": COUPLED_POTENTIAL},
+        {"alpha": COUPLED_ALPHA, "Isat": np.inf, "nl_length": NL_LENGTH},
     ],
-    ids=["lossless", "lossy", "lossy with V"],
+    ids=["lossless", "lossy", "lossy with V", "lossy, non-local"],
 )
 def test_a_coupled_strang_run_merges_its_halves(backend_name, cls, overrides):
     """Merged halves keep the cross coupling and both losses, the run its answer."""
@@ -359,6 +365,38 @@ def test_a_coupled_strang_run_merges_its_halves(backend_name, cls, overrides):
     difference = np.max(np.abs(merged - stepped)) / np.max(np.abs(stepped))
     assert difference < COUPLED_TOLERANCE, (
         f"{backend_name}: a merged coupled Strang run differs by {difference:.3e} "
+        f"from the same run stepped under a callback"
+    )
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+@pytest.mark.parametrize("cls", [NLSE, NLSE_1d])
+@pytest.mark.parametrize(
+    "overrides",
+    [{"alpha": 0}, {"alpha": COUPLED_ALPHA, "Isat": np.inf}],
+    ids=["saturable", "lossy"],
+)
+def test_a_non_local_strang_run_merges_its_halves(backend_name, cls, overrides):
+    """A loss that scales the whole intensity leaves the run its answer merged."""
+    field = beam() if cls is NLSE else beam()[N // 2].copy()
+    runs = []
+    for callback in (None, no_callback):
+        solver = build(backend_name, cls=cls, nl_length=NL_LENGTH, **overrides)
+        out = solver.out_field(
+            field.copy(),
+            L,
+            delta_z=L / COUPLED_STEPS,
+            verbose=False,
+            plot=False,
+            splitting=Splitting.STRANG,
+            callback=callback,
+        )
+        assert solver._merges_strang_halves(Splitting.STRANG)
+        runs.append(np.asarray(solver._backend.to_numpy(out)))
+    merged, stepped = runs
+    difference = np.max(np.abs(merged - stepped)) / np.max(np.abs(stepped))
+    assert difference < COUPLED_TOLERANCE, (
+        f"{backend_name}: a merged non-local Strang run differs by {difference:.3e} "
         f"from the same run stepped under a callback"
     )
 
@@ -432,6 +470,15 @@ def test_a_coupled_merge_declines_where_it_is_not_exact(omega, V2, merges):
     """A Rabi rotation stands between two halves; a complex V2 is applied frozen."""
     solver = build("CPU", cls=CNLSE, omega=omega)
     solver.V2 = None if V2 is None else COMPLEX_POTENTIAL
+    solver._precompute_step_constants(solver.V, np.complex64)
+    assert solver._merges_strang_halves(Splitting.STRANG) is merges
+
+
+@pytest.mark.parametrize("I_sat2,merges", [(np.inf, True), (1e6, False)])
+def test_a_coupled_non_local_merge_reads_the_second_loss(I_sat2, merges):
+    """One component's saturable loss reshapes the intensity both smooth."""
+    solver = build("CPU", cls=CNLSE, nl_length=NL_LENGTH, Isat=np.inf)
+    solver.alpha2, solver.I_sat2 = 20, I_sat2
     solver._precompute_step_constants(solver.V, np.complex64)
     assert solver._merges_strang_halves(Splitting.STRANG) is merges
 

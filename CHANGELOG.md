@@ -36,6 +36,13 @@ Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11
   potential merges its touching half steps**, as the scalar solvers do: same
   results to round-off, 22 and 24 % less a step on the CPU at 1024² and 2048²
   (M3 Max, `complex64`).
+- **A non-local Strang run without a callback takes the time of a Lie run**: its
+  touching half steps merge where its loss, if any, neither saturates nor varies
+  over the grid. At 2048², `complex64`, one field goes from 1.39 to 0.89 ms a step
+  on MLX and 19.7 to 11.0 on the CPU, two fields from 3.9 to 2.2 on MLX, 24.1 to
+  13.6 on OpenCL, 41.9 to 23.6 on the CPU (M3 Max) and 19.5 to 11.6 on CUPY (RTX
+  3050). One field on OpenCL or CUPY already did, but for an `n2` map ([the
+  log](docs/optimization-log.md#a-non-local-strang-run-merges-its-half-steps-2026-12-23)).
 - **A lossy step takes less time and is nearer the exact one.** Its decay comes
   from a series, not an iteration, on every backend: at 1024², `complex64`,
   0.710 to 0.639 ms an `NLSE` step on the CPU and 0.113 to 0.105 on OpenCL (M3

@@ -86,6 +86,8 @@ class CNLSE(NLSE):
     # Both intra- and inter-component couplings switch off past the medium.
     _medium_attrs = (*NLSE._medium_attrs, "n12", "n21", "n22", "alpha2", "I_sat2")
     _MEDIUM_SLOTS = (*NLSE._MEDIUM_SLOTS, "alpha2", "n12", "n21", "n22", "I_sat2")
+    _LOSS_SLOTS = (*NLSE._LOSS_SLOTS, "alpha2")
+    _SATURATION_SLOTS = (*NLSE._SATURATION_SLOTS, "I_sat2")
     # The second component's own slot for each first-component one: a grid per
     # component is one grid in each.
     _COMPONENT_TWINS: ClassVar[dict] = {
