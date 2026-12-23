@@ -36,6 +36,11 @@ MEMBER_N2 = (-1e-9, -2e-9, -3e-9, -4e-9)
 LINE_POINTS = 256
 PACED_STEPS = 12
 PACED_DZ = 5e-5  # m, well within RK4's limit on this window
+PACED_ALPHA = 20  # 1/m, the losses
+PACED_POWER = 1.0  # W/m, a line's
+PACED_WINDOW = 1e-2  # m
+PACED_LENGTH = 1e-3  # m, the medium's
+PACED_WAIST = 0.3  # of the half window, the input Gaussian's
 # A backend's run_seconds, in s: every run 2 steps, and one run for all.
 SHORT_RUNS = 0.0
 LONG_RUNS = 1e9
@@ -153,17 +158,19 @@ def counted_capture(captured, calls, stream, step_fn):
 def paced_field():
     """Return the field of an RK4 run of lines with their own n2 on a HostStepper."""
     simu = NLSE_1d(
-        alpha=20,
-        power=1.0,
-        window=1e-2,
+        alpha=PACED_ALPHA,
+        power=PACED_POWER,
+        window=PACED_WINDOW,
         n2=np.array(MEMBER_N2)[:, None],
         V=None,
-        L=1e-3,
+        L=PACED_LENGTH,
         NX=LINE_POINTS,
         backend="CUPY",
     )
     x = np.linspace(-1, 1, LINE_POINTS)
-    E = np.tile(np.exp(-((x / 0.3) ** 2)), (len(MEMBER_N2), 1)).astype(np.complex64)
+    E = np.tile(np.exp(-((x / PACED_WAIST) ** 2)), (len(MEMBER_N2), 1)).astype(
+        np.complex64
+    )
     out = simu.out_field(E, PACED_STEPS * PACED_DZ, delta_z=PACED_DZ, method=Method.RK4)
     return out.get() if isinstance(out, cp.ndarray) else out
 

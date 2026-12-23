@@ -190,7 +190,7 @@ def timed_method(recorder, key, real):
 def tracing(simu, nvtx=False):
     """Route a solver's kernels, transforms and steps through a recorder.
 
-    The steps run from Python (the base `open_segment` and `execute_loop`): a
+    The steps run from Python (the base `open_segment` and `loop`): a
     native segment or a replayed CUDA graph shows a wrapper nothing of its steps.
     The untraced total is timed apart, the backend's own way.
     """
@@ -210,7 +210,7 @@ def tracing(simu, nvtx=False):
         mock.patch.object(cls, "fft", timed_fft),
         mock.patch.object(cls, "ifft", timed_ifft),
         mock.patch.object(cls, "open_segment", Backend.open_segment),
-        mock.patch.object(cls, "execute_loop", Backend.execute_loop),
+        mock.patch.object(cls, "loop", Backend.loop),
         mock.patch.object(solver_cls, "_split_step", timed_step),
         mock.patch.object(solver_cls, "split_step_RK4", timed_rk4),
     ):
@@ -360,7 +360,7 @@ def without_cuda_graph(backend):
     itemises only the captured launches, so a 1440-step run reported 90
     apply_propagator launches and a kernel table that described the warmup.
     """
-    with mock.patch.object(type(backend), "execute_loop", Backend.execute_loop):
+    with mock.patch.object(type(backend), "loop", Backend.loop):
         yield
 
 

@@ -61,7 +61,7 @@ CLOSED_RTOL = 1e-5
 # well, 2.3e-6 Yoshida.
 MAIN_RTOL = 5e-6
 # Steps of the segment the stepper tests cut into runs: >= 3, so execute_loop
-# captures a graph (CUPYBackend.execute_loop).
+# captures a graph (cupy_backend.GraphLoop).
 CALLBACK_RUNS = 7
 INNER_BATCH = (2, 3)  # (outer, inner) members: the map varies over the outer
 # Relative L2 of CALLBACK_RUNS opened-and-closed 1-step runs against one run,

@@ -23,7 +23,7 @@ pytestmark = pytest.mark.skipif(
 
 N = 64
 HALVES = 2  # a "shape" refusal keeps the first half of each row
-# Enough steps that execute_loop captures a CUDA graph and replays it, so the
+# Enough steps that a GraphLoop captures a CUDA graph and replays it, so the
 # callback is exercised inside a graph and not only outside one.
 STEPS = 5
 DELTA_Z = 1e-4
@@ -630,7 +630,7 @@ def test_two_solvers_stepping_in_turn_share_the_plan():
 class StoppingGraph:
     """A captured graph that raises at its STOP_AT_LAUNCH-th replay.
 
-    Its earlier replays are queued on execute_loop's side stream, so the stop
+    Its earlier replays are queued on the GraphLoop's side stream, so the stop
     leaves launches in flight, as a Ctrl-C there does. It notes first whether a
     plan held an increment, which is what the run's end must free.
     """
@@ -649,7 +649,7 @@ class StoppingGraph:
 
 
 def stopping_capture(stream, step_fn, real, plans, graphs):
-    """Capture as execute_loop does, into a StoppingGraph kept in graphs."""
+    """Capture as a GraphLoop does, into a StoppingGraph kept in graphs."""
     graph = StoppingGraph(real(stream, step_fn), plans)
     graphs.append(graph)
     return graph
