@@ -65,7 +65,7 @@ SATURATIONS = np.array([1e3, 1e1, 1e5])
 SCALES_POINTS_PER_DECADE = 16
 SCALES_RTOL = {np.complex64: 1e-5, np.complex128: 1e-13}
 
-pytestmark = pytest.mark.filterwarnings("ignore:splitting=Splitting.LIE")
+pytestmark = pytest.mark.filterwarnings("ignore:splitting=Splitting.STRANG")
 
 
 def constant_table(absorption_length, emission_length=0.0, wavelength=WAVELENGTH):

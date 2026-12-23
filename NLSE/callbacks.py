@@ -57,7 +57,8 @@ JAX_METHOD = "jax"
 # chi_maps reads there and answers on the host.
 DEVICE_CHI_BACKEND = "CUPY"
 # The advice out_field gives on a complex128 Strang run (NLSE._warn_about_splitting),
-# a regex: NonlocalChi's first predictor runs Strang, which the user did not choose.
+# a regex: NonlocalChi's first predictor runs Strang whatever the run takes, so the
+# advice is not about the user's run.
 STRANG_ADVICE = r"splitting=Splitting\.STRANG on a complex128 field"
 # out_field's defaults, read from it: NonlocalChi settles the run's step before it.
 OUT_FIELD_DEFAULTS = {

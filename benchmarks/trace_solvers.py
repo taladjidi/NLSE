@@ -28,7 +28,7 @@ from functools import partial
 from unittest import mock
 
 import numpy as np
-from NLSE import Method, solvers
+from NLSE import Method, Splitting, solvers
 from NLSE.backends import list_available_backends
 from NLSE.backends.backend import Backend
 from profile_backends import WAIST, check_step_kept, step_for
@@ -272,6 +272,7 @@ def run(simu, field, method, steps=STEPS):
         plot=False,
         delta_z=delta_z,
         method=method,
+        splitting=Splitting.LIE,
     )
     simu._backend.synchronize(out)
     elapsed = time.perf_counter() - start

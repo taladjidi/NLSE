@@ -748,7 +748,7 @@ class DDGPE(CNLSE):
         propagator: np.ndarray,
         plans: list,
         delta_z: float,
-        splitting: Splitting = Splitting.LIE,
+        splitting: Splitting = Splitting.STRANG,
     ) -> np.ndarray:
         """Take one step as `NLSE.split_step` does, where no reservoir is on.
 
@@ -759,7 +759,7 @@ class DDGPE(CNLSE):
             propagator (np.ndarray): Propagators of the two fields.
             plans (list): FFT plans.
             delta_z (float): Step to take, matching the propagator.
-            splitting (Splitting, optional): Defaults to ``Splitting.LIE``.
+            splitting (Splitting, optional): Defaults to ``Splitting.STRANG``.
 
         Returns:
             np.ndarray: The propagated field.
@@ -1071,7 +1071,7 @@ class DDGPE(CNLSE):
         laser_excitation: Callable | None,
         delta_z: float | None = None,
         plot: bool = False,
-        splitting: Splitting = Splitting.LIE,
+        splitting: Splitting = Splitting.STRANG,
         verbose: bool = False,
         callback: list[Callable] | Callable | None = None,
         callback_args: list[tuple] | tuple | None = None,
@@ -1094,7 +1094,7 @@ class DDGPE(CNLSE):
             plot (bool, optional): Whether to plot the results. Defaults to False.
             splitting (Splitting, optional):
                 Splitting scheme, as in `NLSE.out_field`. Defaults to
-                ``Splitting.LIE``.
+                ``Splitting.STRANG``.
             verbose (bool, optional): Whether to print the time the run took.
                 Defaults to False.
             callback (list[callable] or callable, optional): A list of functions

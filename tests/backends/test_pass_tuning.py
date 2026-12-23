@@ -326,7 +326,15 @@ def test_the_library_step_raced_is_the_solver_s(
     method = Method.RK4 if scheme is Scheme.RK4 else Method.SPLIT_STEP
     if scheme is Scheme.NONLOCAL:
         simu.nl_length = SMOOTHED
-    simu.out_field(field, STEP, STEP, verbose=False, plot=False, method=method)
+    simu.out_field(
+        field,
+        STEP,
+        STEP,
+        verbose=False,
+        plot=False,
+        method=method,
+        splitting=Splitting.LIE,
+    )
     run, kind = set(calls), asked[0]
     calls.clear()
     steady = SteadyStep(device, kind)

@@ -8,7 +8,7 @@ Propagation in one dimension
 
 import matplotlib.style
 import numpy as np
-from NLSE import NLSE_1d, Splitting
+from NLSE import NLSE_1d
 
 matplotlib.style.use("NLSE.lkb")
 
@@ -36,7 +36,7 @@ def main() -> None:
         backend="CUPY",
     )
     E_0 = np.exp(-(simu.X**2) / waist**2).astype(PRECISION_COMPLEX)
-    simu.out_field(E_0, L, verbose=True, plot=True, splitting=Splitting.LIE)
+    simu.out_field(E_0, L, verbose=True, plot=True)
 
 
 if __name__ == "__main__":

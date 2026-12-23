@@ -132,6 +132,7 @@ def hook_cost(n, dtype, batch):
         E,
         (HOOK_STEP + 2) * step_of(n),
         delta_z=step_of(n),
+        splitting=Splitting.LIE,
         verbose=False,
         plot=False,
         callback=time_hook,

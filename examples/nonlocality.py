@@ -7,7 +7,7 @@ A non-local interaction
 
 import matplotlib.style
 import numpy as np
-from NLSE import NLSE, Splitting
+from NLSE import NLSE
 
 matplotlib.style.use("NLSE.lkb")
 
@@ -43,7 +43,6 @@ def main():
         L,
         verbose=True,
         plot=True,
-        splitting=Splitting.LIE,
     )
 
 
