@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from helpers import stub_tuner
+from helpers import relative_l2, stub_tuner
 from NLSE import NLSE, ChiTable, Method, NLSE_1d, Splitting
 from NLSE.backends import get_backend, list_available_backends
 
@@ -67,11 +67,6 @@ def random_field(shape):
     """Return a complex64 host field of unit-variance entries."""
     values = RNG.standard_normal((2, *shape))
     return (values[0] + 1j * values[1]).astype(np.complex64)
-
-
-def relative_l2(got, expected):
-    """Relative L2 distance."""
-    return np.linalg.norm(got - expected) / np.linalg.norm(expected)
 
 
 def passes_of(shape):

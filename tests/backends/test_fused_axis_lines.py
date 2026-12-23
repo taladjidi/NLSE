@@ -5,7 +5,7 @@ One launch a step's field to the bit, a pair's closed form, and the launch's len
 
 import numpy as np
 import pytest
-from helpers import note_launches
+from helpers import note_launches, relative_l2
 from NLSE import NLSE_1d, Splitting, progress
 from NLSE.backends.backend import Backend
 from NLSE.kernels import fused_axis as fa
@@ -28,7 +28,6 @@ from .test_fused_axis_pairs import (
     pair_solver,
     phases,
     pytest_generate_tests as pytest_generate_tests,
-    relative_l2,
     run,
 )
 
