@@ -1006,11 +1006,8 @@ def _flat_profile(profile: Any, shape: tuple, device: FusedAxisDevice) -> Any:
     extent = profile_extent(own.shape, batch, grid)
     own = own.reshape(own.shape[-len(extent) :])
     if held:
-        spread = device.spread(own, extent, fa.GRID_AXES)
-        if spread is not None:
-            return device.flat(spread, np.complex64)
-        # OpenCL spreads whole grids alone: a row or a column, small, by the host
-        own = device.backend.to_numpy(own)
+        # it broadcasts to extent (profile_extent), so spread takes it
+        return device.flat(device.spread(own, extent, fa.GRID_AXES), np.complex64)
     spread = np.broadcast_to(own, extent)
     return device.upload(np.ascontiguousarray(spread, np.complex64).reshape(-1))
 

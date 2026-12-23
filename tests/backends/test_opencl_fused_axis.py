@@ -464,3 +464,20 @@ def test_a_failure_s_warning_points_at_the_solver(
     with pytest.warns(UserWarning, match="fused-axis passes failed") as record:
         run(simu, field)
     assert Path(record[0].filename) == Path(caller)
+
+
+@pytest.mark.parametrize("shape", [(1, N), (N, 1)], ids=["a row", "a column"])
+def test_a_partial_potential_steps_as_the_full_grid_one(shape, served):
+    """A device V of one row or column is spread over the grid, and steps in passes."""
+    V = RNG.uniform(0, 1 / (STEPS * DZ), shape).astype(np.float32)
+    field = random_field((N, N))
+    outs = []
+    for given in (V, np.ascontiguousarray(np.broadcast_to(V, (N, N)))):
+        opened_on = CL.from_numpy(field)
+        stepper = CL.open_segment(
+            grid_segment(opened_on, V_scaled=CL.from_numpy(given))
+        )
+        assert stepper is not None, "the passes did not step it"
+        out = stepper.advance(opened_on, STEPS, opening=True, closing=True)
+        outs.append(out.get())
+    assert np.array_equal(*outs)
