@@ -124,6 +124,11 @@ Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11
 - **`import NLSE` takes 0.20 s instead of 0.46** (M3 Max): pyplot loads at the
   first plot, most of SciPy at its first use. A script that relied on it to
   import `matplotlib.pyplot` or `matplotlib.style` has to import them itself.
+- **A non-local split step on MLX takes less time on a large grid**: at 4096²,
+  `complex64`, a saturable medium, Lie goes from 6.2 to 4.7 ms a step and Strang from
+  10.0 to 6.8; at 2048² Strang from 1.63 to 1.42. A Lie step at 1024² takes about 5%
+  more, 0.24 ms (M3 Max; [the
+  log](docs/optimization-log.md#non-local-steps-in-passes-of-one-axis-on-metal-2026-12-23)).
 - **OpenCL steps in fused-axis passes on a GPU**, as CUPY does: a complex64
   Lie, Strang or Yoshida step of a line or a grid of 256 to 4096 points per
   axis runs in passes that transform and step at once instead of VkFFT's separate

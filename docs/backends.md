@@ -337,8 +337,12 @@ run, a pair's or a non-local one's among them, keeps the full operator.
 A plane of powers of two from 32 to 4096 a side, on the separable propagator,
 runs each linear sub-step as two passes in place, the columns then the lines,
 each a transform, its product, the inverse and the add. The second takes the
-Kerr interaction too (its saturation, loss and potential); a `chi` table, a
-non-local response and a pair of components keep it in a pass of its own. The
+Kerr interaction too (its saturation, loss and potential); a `chi` table and a
+pair of components keep it in a pass of its own. A scalar non-local run takes
+three passes a length of the interaction: the first ends a linear sub-step and
+transforms the intensity along the same axis, the second smooths it along the
+other axis, the third inverts it, applies the interaction and begins the next
+sub-step. Consecutive sub-steps swap the two axes, so none is transformed twice. The
 tuner times them against VkFFT's step without interaction, once per grid for a
 lone plane and once for a batch, and takes them where they are 5% faster
 (`metal_tuning.NATIVE_MARGIN`).

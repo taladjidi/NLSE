@@ -6560,7 +6560,8 @@ to 5 (4096²):
 
 The passes take 4 columns a group at 1024² and 2048² (8 columns within 4% for one field at
 1024²) and 2 at 4096².
-A chi table, a non-local response and a pair keep their interaction in a pass of its own.
+A chi table, a non-local response and a pair keep their interaction in a pass of its own
+(a scalar non-local run no longer does, [below](#non-local-steps-in-passes-of-one-axis-on-metal-2026-12-23)).
 The tuner races linear steps only, so at 512² it may take the passes for a Kerr run that
 gains nothing or a non-local one that loses 7%. A whole `NLSE` Lie step through `out_field` went
 from 0.168, 0.748 and 4.30 ms to 0.124, 0.400 and 2.13 at 1024², 2048² and 4096² (median of
@@ -6644,6 +6645,40 @@ full operator both: with VkFFT's `coalescedMemory` set alike the two trees take 
 same time (8 B: 0.92 and 0.93 ms; 32 B: 0.90 and 0.90, medians of 4 processes). The
 split step's race, which sets it, is within 7% between 8 and 32 B at 1024², and RK4
 orders the sizes as Lie does at 2048² and 4096²: no race of its own.
+
+### Non-local steps in passes of one axis on Metal (2026-12-23)
+
+**A scalar non-local split run smooths its intensity inside the fused passes: deployed.**
+Its step was the two passes of the linear sub-step, then a real transform pair by VkFFT for
+the smoothing and a pass for the interaction, 106 bytes a point. Now `intensity_pass` ends a
+linear sub-step and writes the half spectrum of |A|² along the same axis, `smooth_pass`
+takes it along the other one with the response between its two transforms, and
+`nonlocal_pass` inverts it, applies the interaction and begins the next sub-step: 48 bytes.
+The next interaction takes the other axis, so each of a sub-step's two transforms shares its
+pass with an interaction. Two lengths that meet (Strang's halves) are one where the medium allows it, else one smoothing apart.
+
+ms a step, `complex64`, lossy saturable medium (its Strang halves stay apart), no
+potential, whole `out_field` runs, M3 Max; each cell the medians of two processes of 5
+rounds, the four processes in the order main, branch, branch, main; OpenCL alternated with
+MLX in each, as the reference:
+
+| grid | step | before | after | MLX / OpenCL before | after |
+|---|---|---|---|---|---|
+| 1024² | Lie | 0.227, 0.229 | 0.244, 0.237 | 1.10, 1.09 | 1.16, 1.16 |
+| 1024² | Strang | 0.344, 0.352 | 0.346, 0.331 | 1.10, 1.10 | 1.08, 1.05 |
+| 2048² | Lie | 1.039, 1.003 | 0.995, 0.930 | 1.15, 0.94 | 1.09, 1.05 |
+| 2048² | Strang | 1.631, 1.820 | 1.423, 1.324 | 1.20, 1.23 | 1.02, 0.96 |
+| 4096² | Lie | 6.17, 6.69 | 4.73, 4.63 | 1.17, 1.12 | 0.94, 0.92 |
+| 4096² | Strang | 10.04, 11.75 | 6.82, 6.78 | 1.22, 1.36 | 0.86, 0.85 |
+
+The last process ran slower on both backends at 2048² and 4096², so the first `before` of
+a cell is the fairer one: 1.30x (Lie) and 1.47x (Strang) at 4096², 1.15x for Strang at
+2048², 4% for Lie there, inside what two processes differ by. **1024² Lie loses about 5%**
+(0.01 ms): the field fits the cache, so the bytes saved are worth little, and each real
+intensity takes a complex transform where VkFFT's was real. The tuner does not race it.
+
+**Not tried:** two real lines in one complex transform; a column count of its own, which
+gave RK4 25% at 4096². Coupled and RK4 non-local runs keep VkFFT's smoothing.
 
 ### MLX: two solved half steps are not compiled together (2026-12-22)
 
