@@ -7646,7 +7646,12 @@ non-local pair, CUPY's local pair at 1024² took 16 points a thread and 0.638 ms
 alone 8 points and 0.606. Each shape raced had a table of its own, and on the RTX 3050 the
 address of that table alone moves the 8-point line pass from 282 to 324 µs; the 16-point one
 stays at 307 to 312. The shapes of a length now read one table (`SteadyStep.factors`), as they
-do in a run. Tuned 12 times since, 6 of them after a non-local pair, it took 8 points each time.
+do in a run. Tuned 12 times since, 6 of them after a non-local pair, it took 8 points each
+time.
+
+*Left:* the address of that one table still weighs. In the sweep against 6.0.1 the same pair
+took 16 points again, 0.586 ms a step against 0.566 with 8. A run's own table lands elsewhere,
+so only a race over several tables would settle it, for 3.5 % between two shapes near a tie.
 
 **A column kernel is built for the bound that spills less — deployed (2026-12-23).** For two
 blocks an SM a thread gets half the registers of one. A CUDA column kernel that spills over
@@ -7669,8 +7674,8 @@ changes / after, one process, 5 interleaved rounds, medians, ms a step, `complex
 
 A non-local CUPY field with a potential gains 8 % at 1024² and 1 % at 2048², OpenCL's RK4 2 %
 at 2048². A 256³ volume on CUPY loses 2 %: its race takes 8 points by 4 columns for 16 by 8.
-The other steps change by 1 % or less at 1024² and 2048², a local CUPY pair at 1024² since
-its shapes share a table (above). At 4096² a round spreads by up to 10 % on OpenCL, more for
+The other steps change by 1 % or less at 1024² and 2048², but for a local CUPY pair at 1024²,
+whose two best shapes win in turn (above). At 4096² a round spreads by up to 10 % on OpenCL, more for
 one field with a potential, and only the CUPY pair resolves. The first run of a grid takes up
 to 14 s longer, once.
 
