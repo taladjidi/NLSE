@@ -116,7 +116,7 @@ class NLSE_1d(LineGrid):
         # To the host first: np.abs on a CL array raises.
         A_plot = self._to_plot_array(A_plot, 2)
         fig, ax = panels(1, 2, (10, 5))
-        fig.suptitle(rf"Field at $z$ = {z:.2e} m")
+        fig.suptitle(self._plot_title(z))
         for line in np.atleast_2d(A_plot):
             ax[0].plot(self.X * MM_PER_M, self._plot_density_scale * np.abs(line) ** 2)
             ax[1].plot(self.X * MM_PER_M, np.unwrap(np.angle(line)))

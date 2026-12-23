@@ -152,7 +152,7 @@ class SteadyStep:
 
     def real_zeros(self, shape: tuple) -> Any:
         """Return a float32 array of zeros."""
-        return self.device.backend.allocate_real_field(shape, np.float32)
+        return self.device.backend.allocate_field(shape, np.float32)
 
     def factors(self, points: int) -> Any:
         """Return an axis's factors, zeros: one table a length, kept.

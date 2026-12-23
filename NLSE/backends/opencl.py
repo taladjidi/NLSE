@@ -245,10 +245,6 @@ class OpenCLBackend(Backend):
         """Allocate array on OpenCL device."""
         return cla.zeros(self._queue, shape, dtype)
 
-    def allocate_real_field(self, shape: tuple, dtype: npt.DTypeLike) -> Any:
-        """Allocate real array on OpenCL device."""
-        return cla.zeros(self._queue, shape, dtype)
-
     def increment_grid(self, lead: tuple, planes: tuple, dtype: np.dtype) -> Any:
         """Return ``P - 1``, in double precision where the device has it."""
         rows, columns, _ = planes[0]

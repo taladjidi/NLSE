@@ -103,13 +103,8 @@ class MLXBackend(Backend):
         return "MLX"
 
     def allocate_field(self, shape: tuple, dtype: npt.DTypeLike) -> Any:
-        """Allocate complex array on MLX device."""
+        """Allocate array on MLX device."""
         mx_dtype = _mlx_dtype(dtype, mx.complex64)
-        return mx.zeros(shape, dtype=mx_dtype)
-
-    def allocate_real_field(self, shape: tuple, dtype: npt.DTypeLike) -> Any:
-        """Allocate real array on MLX device."""
-        mx_dtype = _mlx_dtype(dtype, mx.float32)
         return mx.zeros(shape, dtype=mx_dtype)
 
     def broadcast_field(self, array: Any, batch: tuple, grid_rank: int) -> Any:

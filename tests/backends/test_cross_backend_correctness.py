@@ -74,8 +74,8 @@ PROPAGATOR_RTOL = 1e-5
 # Whether each backend runs complex128. CL's depends on its device
 # (NLSE/backends/opencl.py:356-362), so it is not listed.
 FP64_SUPPORT = {"CPU": True, "CUPY": True, "MLX": False}
-# What each allocation gives, and an array of each dtype the backends carry.
-ALLOCATIONS = {"allocate_field": np.complex64, "allocate_real_field": np.float32}
+# What an allocation is asked for, and an array of each dtype the backends carry.
+ALLOCATIONS = {"complex64": np.complex64, "float32": np.float32}
 TRANSFERRED = {
     "complex64": random_field((S, S)),
     "float32": np.ascontiguousarray(random_field((S, S)).real),
@@ -436,9 +436,9 @@ def test_double_precision_support_is_declared(backend_name):
 
 @pytest.mark.parametrize("allocation", sorted(ALLOCATIONS))
 def test_an_allocation_is_zeros_of_its_shape_and_dtype(backend, allocation):
-    """allocate_field and allocate_real_field give zeros, on the device."""
+    """allocate_field gives zeros, complex or real, on the device."""
     device = get_backend(backend)
-    got = device.to_numpy(getattr(device, allocation)((S, S), ALLOCATIONS[allocation]))
+    got = device.to_numpy(device.allocate_field((S, S), ALLOCATIONS[allocation]))
     assert got.shape == (S, S)
     assert got.dtype == ALLOCATIONS[allocation]
     assert not got.any()

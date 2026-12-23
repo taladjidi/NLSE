@@ -507,10 +507,6 @@ class CUPYBackend(Backend):
         """Allocate array on GPU."""
         return cp.zeros(shape, dtype=dtype)
 
-    def allocate_real_field(self, shape: tuple, dtype: npt.DTypeLike) -> Any:
-        """Allocate real array on GPU."""
-        return cp.zeros(shape, dtype=dtype)
-
     def broadcast_field(self, array: Any, batch: tuple, grid_rank: int) -> Any:
         """Return CuPy's broadcast of the field to ``(*batch, *grid)``, copied."""
         grid = array.shape[array.ndim - grid_rank :]

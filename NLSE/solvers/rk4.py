@@ -85,7 +85,8 @@ class RungeKutta4:
                 plans[0],
             )
 
-        if not self._rk4_buffers_ready():
+        if not self._rk4_buffers_ready(A):
+            self._drop_rk4_buffers()
             self._allocate_rk4_buffers(A)
         k = self._rk4_k
         A_tmp = self._rk4_A_tmp
@@ -230,7 +231,8 @@ class RungeKutta4:
         Returns:
             np.ndarray: The propagated field.
         """
-        if not self._rk4_buffers_ready():
+        if not self._rk4_buffers_ready(A):
+            self._drop_rk4_buffers()
             self._allocate_rk4_buffers(A)
         A_tmp = self._rk4_A_tmp
         h = delta_z
@@ -260,7 +262,7 @@ class RungeKutta4:
         self._rk4_A_tmp = self._backend.allocate_field(A.shape, dtype)
         self._rk4_acc = self._backend.allocate_field(A.shape, dtype)
         if self._needs_rk4_intensity():
-            self._rk4_A_sq = self._backend.allocate_real_field(
+            self._rk4_A_sq = self._backend.allocate_field(
                 A.shape, self._real_dtype(dtype)
             )
 
@@ -288,17 +290,23 @@ class RungeKutta4:
             or (self._medium is not None and not self._fuses_rk4_stage())
         )
 
-    def _rk4_buffers_ready(self) -> bool:
-        """Whether the RK4 scratch buffers this run needs are allocated.
+    def _rk4_buffers_ready(self, A: np.ndarray) -> bool:
+        """Whether the RK4 scratch buffers this step needs are allocated.
 
         ``nl_length`` can be set after a local run, which left no intensity
         buffer, so the stage buffers alone do not answer it.
 
+        Args:
+            A (np.ndarray): The field to step, whose shape and dtype they take.
+
         Returns:
             bool: True if a step can use them as they are.
         """
-        return hasattr(self, "_rk4_k") and (
-            hasattr(self, "_rk4_A_sq") or not self._needs_rk4_intensity()
+        return (
+            hasattr(self, "_rk4_k")
+            and self._rk4_k.shape == A.shape
+            and self._field_dtype(self._rk4_k) == self._field_dtype(A)
+            and (hasattr(self, "_rk4_A_sq") or not self._needs_rk4_intensity())
         )
 
     def _RK4_rhs(
