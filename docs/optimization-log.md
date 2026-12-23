@@ -2401,20 +2401,24 @@ beam in one numpy call each, chi on the way out and the intensity on the way in 
 alkalichi, which copies a strided view). Such a call reads a column a row, a cache miss
 a point: at 2048² chi took 116 ms a slab for two beams, a quarter of the run.
 
-**Change.** The host turns a plane in blocks of 256 points, a row of blocks a thread, to
-the same bits; the intensity reaches alkalichi contiguous. A plane on the device is
-turned there, as before. One 2048² plane, median of 15 (range):
+**Change.** The host turns a plane in blocks of 256 points, rows of blocks shared by the
+threads, to the same bits; the intensity reaches alkalichi contiguous. A plane on the
+device is turned there, as before. The threads are plain ones: an executor takes no work
+once Python is exiting, and costs a grid of one block 0.1 ms. One plane into
+`complex64`, median of 15 (range), ms, by `benchmarks/chi_turn.py`:
 
-| | `complex64` | `complex128` into `complex64` |
-|---|---|---|
-| one numpy call | 13.7 ms (11.6 to 18.7) | 22.2 (16.3 to 55.8) |
-| blocks of 256, one thread | 7.52 (6.39 to 7.91) | 9.55 (8.95 to 11.45) |
-| 4 threads | 2.73 (2.35 to 3.57) | 3.71 (3.05 to 4.37) |
-| 8 threads | 2.05 (1.75 to 2.41) | 2.83 (2.44 to 3.52) |
-| no turn, one thread | 0.72 (0.64 to 0.83) | 2.54 (2.48 to 2.58) |
+| | 2048², `complex64` | 2048², `complex128` | 4096², `complex64` |
+|---|---|---|---|
+| one numpy call | 12.4 (11.6 to 16.9) | 28.9 (15.3 to 69.8) | 82.2 (65.2 to 131.5) |
+| blocks of 256, 1 thread | 6.37 (6.17 to 6.99) | 11.8 (9.2 to 14.2) | 31.2 (30.2 to 34.1) |
+| 4 threads | 3.21 (3.14 to 3.97) | 3.80 (3.64 to 5.89) | 12.9 (11.6 to 13.7) |
+| 8 threads | 2.30 (1.78 to 3.25) | 2.86 (2.44 to 3.53) | 7.21 (6.62 to 7.65) |
+| 16 threads, the default | 2.27 (1.87 to 2.72) | 2.85 (2.42 to 4.42) | 7.38 (6.38 to 7.61) |
+| no transposition, 1 thread | 0.71 (0.63 to 1.73) | 2.53 (2.51 to 2.55) | 2.43 (2.41 to 4.11) |
 
 **Numbers**, whole runs, `complex64`, medium four times coarser, median of three
-processes a side (range), old and new interleaved:
+processes a side (range), old and new interleaved. These were timed with an executor's
+threads, before the plain ones replaced it:
 
 | | before | after | |
 |---|---|---|---|
