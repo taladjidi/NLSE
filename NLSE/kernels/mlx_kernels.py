@@ -28,8 +28,9 @@ from .templating import rabi_slope as rabi_slope
 
 # nlse_rotate and its parts, the Metal kernels' helpers (native/metal's too).
 ROTATION_HEADER = Path(__file__).parent / "mlx_source" / "rotation.metal"
-# Threads per threadgroup of the rotation kernel: the lossy kernel's width.
-ROTATION_THREADGROUP = (256, 1, 1)
+# Threads a group of the rotation, lossy, pair-lossy and noise kernels (the noise's
+# take a pair of elements each): a multiple of Apple GPUs' 32-thread SIMD group.
+LOSSY_THREADGROUP = (256, 1, 1)
 # Distinct scalars kept converted, in entries. A run at one step size converts at
 # most 10 (measured: CNLSE, RK4, Rabi coupling); the bound stops an adaptive step,
 # a new value every step, from growing it for the life of the process.
@@ -146,7 +147,7 @@ def _rotated(A, phase):
     return _rotate_kernel()(
         inputs=[mx.broadcast_to(A, shape), mx.broadcast_to(phase, shape)],
         grid=(math.prod(shape), 1, 1),
-        threadgroup=ROTATION_THREADGROUP,
+        threadgroup=LOSSY_THREADGROUP,
         output_shapes=[shape],
         output_dtypes=[A.dtype],
     )[0]
@@ -304,8 +305,6 @@ _LOSSY_BODY = """
     out[i].imag = fma(r.y, d, r.y);
 """
 
-_LOSSY_KERNELS: dict[bool, object] = {}
-
 
 def _lossy_header():
     """Return the lossy kernels' header: rotation.metal, then loss_series.h."""
@@ -315,6 +314,7 @@ def _lossy_header():
     )
 
 
+@functools.cache
 def _lossy_kernel(has_V):
     """Return the Metal kernel for the solved step, with or without ``V``.
 
@@ -324,15 +324,13 @@ def _lossy_kernel(has_V):
     Returns:
         object: The compiled ``mx.fast.metal_kernel``.
     """
-    if has_V not in _LOSSY_KERNELS:
-        _LOSSY_KERNELS[has_V] = mx.fast.metal_kernel(
-            name=f"nlse_lossy_{'V' if has_V else 'noV'}",
-            input_names=["A", "dz", "alpha", "g", "Isat"] + (["V"] if has_V else []),
-            output_names=["out"],
-            source=_LOSSY_BODY % (" + V[i]" if has_V else ""),
-            header=_lossy_header(),
-        )
-    return _LOSSY_KERNELS[has_V]
+    return mx.fast.metal_kernel(
+        name=f"nlse_lossy_{'V' if has_V else 'noV'}",
+        input_names=["A", "dz", "alpha", "g", "Isat"] + (["V"] if has_V else []),
+        output_names=["out"],
+        source=_LOSSY_BODY % (" + V[i]" if has_V else ""),
+        header=_lossy_header(),
+    )
 
 
 def _apply_lossy(A, dz, alpha, g, Isat, V=None):
@@ -356,7 +354,7 @@ def _apply_lossy(A, dz, alpha, g, Isat, V=None):
     return _lossy_kernel(V is not None)(
         inputs=inputs,
         grid=(A.size, 1, 1),
-        threadgroup=(256, 1, 1),
+        threadgroup=LOSSY_THREADGROUP,
         output_shapes=[A.shape],
         output_dtypes=[A.dtype],
     )[0]
@@ -423,7 +421,7 @@ def _apply_pair_lossy(A, dz, medium, potentials, axes):
     return _pair_lossy_kernel(bool(potentials))(
         inputs=[A, dz, *medium, *potentials],
         grid=(points, A.size // (2 * points), 1),
-        threadgroup=(256, 1, 1),
+        threadgroup=LOSSY_THREADGROUP,
         output_shapes=[A.shape],
         output_dtypes=[A.dtype],
     )[0]
@@ -432,9 +430,6 @@ def _apply_pair_lossy(A, dz, medium, potentials, axes):
 # The generator of native/cpu/noise.cpp: its functions, then one thread per
 # pair of elements, Philox's four words making two normals.
 NOISE_HEADER = Path(__file__).parent / "mlx_source" / "noise.metal"
-# Threads per threadgroup of the noise kernel, one pair of elements each: the
-# lossy kernel's width above, a multiple of Apple GPUs' 32-thread SIMD group.
-NOISE_THREADGROUP = (256, 1, 1)
 # The noise's scales last uploaded, by shape and dtype (batching.held_scales).
 _NOISE_SCALES = {}
 _NOISE_BODY = """
@@ -520,7 +515,7 @@ def add_noise(
     out = _noise_kernel()(
         inputs=[A, device, params],
         grid=(noise_pairs(A.size), 1, 1),
-        threadgroup=NOISE_THREADGROUP,
+        threadgroup=LOSSY_THREADGROUP,
         output_shapes=[A.shape],
         output_dtypes=[A.dtype],
     )[0]
@@ -1471,25 +1466,26 @@ def _propagate(A, propagator, axes):
     return A + mx.fft.ifftn(spectrum, axes=axes)
 
 
+def _apply_nl(mode, A, dz, alpha, g, Isat, V=None):
+    """Return the real-space step of ``A`` by ``mode``'s graph or kernel."""
+    match mode:
+        case LossMode.SOLVED:
+            return _apply_lossy(A, dz, alpha, g, Isat, V)
+        case LossMode.LOSSLESS if V is None:
+            return _square_mod_nl_prop_lossless_pure(A, dz, g, Isat)
+        case LossMode.LOSSLESS:
+            return _square_mod_nl_prop_v_lossless_pure(A, V, dz, g, Isat)
+        case LossMode.GENERAL if V is None:
+            return _square_mod_nl_prop_pure(A, dz, alpha, g, Isat)
+        case LossMode.GENERAL:
+            return _square_mod_nl_prop_v_pure(A, V, dz, alpha, g, Isat)
+
+
 def _make_split_step(splitting, has_V, axes, mode=LossMode.GENERAL):
     # Chosen when the graph is compiled, as alpha and dz are host values: a
     # lossless run never traces the series (mx.where evaluates both arms), and
     # a solved one goes to the Metal kernel.
-    match mode:
-        case LossMode.SOLVED:
-
-            def apply_nl(A, dz, alpha, g, Isat, V=None):
-                return _apply_lossy(A, dz, alpha, g, Isat, V)
-        case LossMode.LOSSLESS:
-
-            def apply_nl(A, dz, alpha, g, Isat, V=None):
-                A_sq = (A * mx.conj(A)).real
-                return _nl_step_lossless(A, A_sq, dz, g, Isat, V)
-        case LossMode.GENERAL:
-
-            def apply_nl(A, dz, alpha, g, Isat, V=None):
-                A_sq = (A * mx.conj(A)).real
-                return _nl_step(A, A_sq, dz, alpha, g, Isat, V)
+    apply_nl = functools.partial(_apply_nl, mode)
 
     if splitting is Splitting.LIE and not has_V:
 
