@@ -260,18 +260,6 @@ class DDGPE(CNLSE):
     g12 = Parameter("n12", "Inter-component interaction in rad µm^2/ps.")
     T = Parameter("L", "Total propagation time in ps.")
 
-    # gamma, gamma2, g and g12 are not listed: views onto alpha, alpha2, n2, n12,
-    # which the inherited tuples already carry, and transferring the same
-    # storage twice would convert it twice.
-    _gpu_param_attrs = (
-        *CNLSE._gpu_param_attrs,
-        "omega",
-        "k_z",
-        "omega_exc",
-        "omega_cav",
-        "detuning",
-        "omega_pump",
-    )
     # g2 has storage of its own, so it is not covered by the inherited entries.
     # _step_constants passes n2 and n12, not g and g12 (NLSE sign convention).
     # The reservoir's rates are 0 past the medium too: its sub-step is then 1.
@@ -422,11 +410,25 @@ class DDGPE(CNLSE):
         self.omega_exc = omega_exc
         self.omega_cav = omega_cav
         self.detuning = detuning
-        omega_lp = (omega_exc + omega_cav) / 2 - 0.5 * np.sqrt(
-            (omega_exc - omega_cav) ** 2 + (omega) ** 2
-        )
-        self.omega_pump = omega_lp + detuning
         self.seed()
+
+    @property
+    def detuning(self) -> Any:
+        """Detuning of the pump from the lower polariton in rad/ps.
+
+        Assigned, it sets ``omega_pump`` from ``omega_exc``, ``omega_cav`` and
+        ``omega`` as they are then; a later change of those leaves the pump's
+        frequency where it is.
+        """
+        return self._detuning
+
+    @detuning.setter
+    def detuning(self, value: Any) -> None:
+        self._detuning = value
+        omega_lp = (self.omega_exc + self.omega_cav) / 2 - 0.5 * np.sqrt(
+            (self.omega_exc - self.omega_cav) ** 2 + self.omega**2
+        )
+        self.omega_pump = omega_lp + value
 
     def seed(self, seed: int | None = None) -> None:
         """Seed the noise add_noise draws, and restart its sequence.

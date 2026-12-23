@@ -115,6 +115,13 @@ MEMBER_GAMMAS = np.array([0.1, 0.2, 0.4]).reshape(BATCH_FIELDS, 1, 1, 1)
 # frequency (the lower polariton's). Worst member measured 5.4e-6 relative L2
 # (MLX) and 2.6e-6 (CL) against its own CPU run on an M3 Max, within BATCH_RTOL.
 MEMBER_OMEGAS = BATCH_OMEGA * np.array([0.5, 1.0, 2.0])
+# A detuning per member, rad/ps (0.17 and 0.3 meV over h_bar), run long enough
+# that a float32 pump frequency (about 2264 rad/ps) shows as a phase. Each member
+# against its own solo run, within BATCH_RTOL.
+MEMBER_DETUNINGS = np.array([0.17, 0.3]) / h_bar
+DETUNING_GRID = 32  # points a side, set for a short test
+DETUNING_T = 20.0  # ps, set so that the phase error passes BATCH_RTOL
+DETUNING_DZ = 0.05  # ps, set for this test
 # A drive added in MLX's native step against the callback path, relative L2.
 # Measured 2.4e-6 on an M3 Max (float32 round-off); 10 times that, as BATCH_RTOL.
 # In half kicks, 1.2e-6 at most (M3 Max, Lie and Strang, one field or two).
@@ -714,6 +721,74 @@ def test_a_detuning_per_member_steps_each_member_with_its_own(backend) -> None:
     for out, member in zip(np.asarray(as_numpy(simu, got)), expected, strict=True):
         error = np.linalg.norm(out - member) / np.linalg.norm(member)
         assert error <= UNIFORM_RTOL, f"a member is {error:.2e} off its own detuning"
+
+
+def run_detuned(backend: str, value: Any, field: np.ndarray) -> np.ndarray:
+    """Run an undriven, linear field at a detuning; return it on the host.
+
+    Args:
+        backend (str): Backend to run on.
+        value (Any): Detuning in rad/ps, a number or one per member.
+        field (np.ndarray): The field to start from.
+
+    Returns:
+        np.ndarray: The field after DETUNING_T.
+    """
+    simu = make_solver(backend, n=DETUNING_GRID, g=0, T=DETUNING_T, detuning=value)
+    zero_r = np.zeros((DETUNING_GRID, DETUNING_GRID), dtype=PRECISION_COMPLEX)
+    zero_t = np.zeros(round(DETUNING_T / DETUNING_DZ), dtype=PRECISION_COMPLEX)
+    got = simu.out_field(
+        field,
+        DETUNING_T,
+        None,
+        delta_z=DETUNING_DZ,
+        verbose=False,
+        callback_args=[(zero_r, zero_t, zero_r, zero_t)],
+    )
+    return np.asarray(as_numpy(simu, got))
+
+
+def test_a_batched_detuning_keeps_each_member_s_phase(backend) -> None:
+    """A member of a batch of detunings ends as its own solo run does.
+
+    Args:
+        backend (str): Backend to run on.
+    """
+    rng = np.random.default_rng(0)
+    shape = (2, DETUNING_GRID, DETUNING_GRID)
+    field = (rng.standard_normal(shape) + 1j * rng.standard_normal(shape)).astype(
+        PRECISION_COMPLEX
+    )
+    batch = np.stack([field] * MEMBER_DETUNINGS.size)
+    got = run_detuned(backend, MEMBER_DETUNINGS.reshape(-1, 1, 1, 1), batch)
+    for out, value in zip(got, MEMBER_DETUNINGS, strict=True):
+        solo = run_detuned(backend, value, field)
+        error = np.linalg.norm(out - solo) / np.linalg.norm(solo)
+        assert error <= BATCH_RTOL, f"a member is {error:.2e} off its solo run"
+
+
+def test_an_assigned_detuning_is_the_run_s() -> None:
+    """A detuning assigned to a built solver runs as one it was built with."""
+    first, second = MEMBER_DETUNINGS
+    assigned = make_solver(n=DETUNING_GRID, detuning=first)
+    assigned.detuning = second
+    built = make_solver(n=DETUNING_GRID, detuning=second)
+    assert assigned.omega_pump == built.omega_pump
+    field = np.ones((2, DETUNING_GRID, DETUNING_GRID), dtype=PRECISION_COMPLEX)
+    zero_r = np.zeros((DETUNING_GRID, DETUNING_GRID), dtype=PRECISION_COMPLEX)
+    zero_t = np.zeros(round(T / DETUNING_DZ), dtype=PRECISION_COMPLEX)
+    out = [
+        simu.out_field(
+            field,
+            T,
+            None,
+            delta_z=DETUNING_DZ,
+            verbose=False,
+            callback_args=[(zero_r, zero_t, zero_r, zero_t)],
+        )
+        for simu in (assigned, built)
+    ]
+    np.testing.assert_array_equal(*out)
 
 
 def run_uniform(backend: str, omega: Any, field: np.ndarray) -> np.ndarray:
