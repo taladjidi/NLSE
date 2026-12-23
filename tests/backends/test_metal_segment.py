@@ -188,6 +188,8 @@ RADIAL_SPREAD = {Method.SPLIT_STEP: 1.6, Method.RK4: 2.2}
 NON_SMOOTH_N = 170
 # What a tuned grid may run with: a candidate, not the default.
 TUNED = (16, 2)
+# The pacer's own, saved before the runs fixture pins it to whole segments.
+PACED = progress.Pacer.next
 # Gaussian diffraction, as test_closed_forms.py runs it: w(zR) = sqrt(2) w0,
 # in a medium longer than zR, 0.16 m, so in one segment.
 DIFFRACTION_N, DIFFRACTION_WINDOW, DIFFRACTION_WAIST = 256, 4e-3, 200e-6
@@ -623,6 +625,20 @@ def test_a_run_asks_for_its_own_tuner_alone(
     assert [name for name in asked if asked[name]] == ([tuner] if tuner else [])
     if tuner is not None:
         assert len(asked[tuner]) == 1
+
+
+@pytest.mark.parametrize("splitting", [Splitting.LIE, Splitting.STRANG])
+def test_a_non_local_run_cut_by_its_pacer_keeps_every_bit(splitting, runs, monkeypatch):
+    """Native non-local runs of the pacer's floor give the bits of one run."""
+    tuned = metal_tuning.Setting(*TUNED)
+    monkeypatch.setattr(metal_tuning, "setting", lambda grid, batch: tuned)
+    whole = propagate("MLX", splitting, well, np.complex64, nl_length=NL_LENGTH)
+    runs.clear()
+    monkeypatch.setattr(progress.Pacer, "next", PACED)
+    monkeypatch.setattr(mlx_backend.MLXBackend, "run_seconds", 0.0)
+    cut = propagate("MLX", splitting, well, np.complex64, nl_length=NL_LENGTH)
+    assert len(runs) == STEPS // 2
+    np.testing.assert_array_equal(cut, whole)
 
 
 @pytest.mark.parametrize("method", list(METHODS))
