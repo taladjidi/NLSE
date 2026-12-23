@@ -41,7 +41,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 import numpy as np
-from coupled_batch import DD_GAMMA, beam, ddgpe
+from coupled_batch import DD_DELTA_T, DD_GAMMA, beam, ddgpe
 from profile_backends import (
     build,
     check_step_kept,
@@ -94,10 +94,6 @@ LEAST_GROWTH = 2
 MOST_GROWTH = 100
 SPAN_MARGIN = 1.2
 CALIBRATION_TRIES = 6
-# DDGPE's step (ps), under its cap at every grid: the solver lowers 1e-3 ps to
-# 1.58e-4 / 6.83e-5 / 3.17e-5 ps at 1024² / 2048² / 4096² (coupled_batch's
-# DDGPE, measured at 8d57727; 2e-5 kept at 4096² at 7e96335 too).
-DDGPE_DELTA_T = 2e-5
 DDGPE_FIELDS = 2  # exciton and cavity, as coupled_batch.runs stacks them
 # The medium's length (m; ps for DDGPE) every solver is given: 0 is no end
 # (``0 < self.L < z`` in _medium_ends, nlse.py:3671 at 8d57727, :3139 at
@@ -223,7 +219,7 @@ def make_solver(nlse_module, backend, config):
         simu = ddgpe(backend, config.points, DD_GAMMA)
         simu.L = NO_MEDIUM_END
         field = np.stack([profile] * DDGPE_FIELDS)
-        return Prepared(simu, field, DDGPE_DELTA_T, profile)
+        return Prepared(simu, field, DD_DELTA_T, profile)
     simu = build(nlse_module, config.solver, backend, config.points)
     simu.L = NO_MEDIUM_END
     return Prepared(simu, input_field(simu, config.solver), step_for(simu))

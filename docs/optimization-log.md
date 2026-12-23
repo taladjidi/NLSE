@@ -5626,6 +5626,10 @@ kinds.
 | 1024 | dd-pump | 43.843 | 14.218 | 10.942 | 10.693 |
 | 1024 | dd-nonlocal | 67.529 | 21.525 | 60.760 | 17.200 |
 
+The `dd` rows are not ms per solver step: the benchmark asked for 1e-3 ps, which the
+solver lowered to its limit (1.58e-4 ps at 1024², 6.3 steps for one), in both trees
+alike. It asks for 2e-5 ps since 2026-12-23.
+
 The same command with `--memory`, one run a tree (MiB; contexts 0.0: the run was MLX's, with no context)
 
 | n | case | contexts before | contexts after | peak before | peak after |
