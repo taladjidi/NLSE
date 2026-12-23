@@ -794,6 +794,8 @@ def _whole_run(self, left):
     return left
 
 
+# A refused pinned context would fall back to MLX's own step and pass.
+@pytest.mark.filterwarnings("error:libnlse_metal")
 def test_a_run_takes_the_fewest_steps_its_callbacks_ask_ahead(launch_step, monkeypatch):
     """Called after steps 3, 6, 9 and 10, z and i a step a call's, the field bit for bit.
 
@@ -811,6 +813,7 @@ def test_a_run_takes_the_fewest_steps_its_callbacks_ask_ahead(launch_step, monke
     np.testing.assert_allclose(out, want, rtol=0, atol=share * np.abs(want).max())
 
 
+@pytest.mark.filterwarnings("error:libnlse_metal")
 @pytest.mark.filterwarnings("ignore:splitting=Splitting.YOSHIDA")
 @pytest.mark.parametrize("direction", [1, -1], ids=["forward", "backward"])
 @pytest.mark.parametrize("scheme", AHEAD_SCHEMES)
@@ -845,6 +848,7 @@ def test_steps_ahead_of_one_waits_for_the_device_as_no_steps_ahead_does(monkeypa
     assert waits.call_count == every_step
 
 
+@pytest.mark.filterwarnings("error:libnlse_metal")
 def test_a_step_asked_after_a_run_of_steps_ahead_retargets_the_rest(
     launch_step, monkeypatch
 ):
@@ -898,6 +902,7 @@ def _saved_run(backend_name, save_every, z, beside, beside_args):
     return fields, norms
 
 
+@pytest.mark.filterwarnings("error:libnlse_metal")
 @pytest.mark.parametrize("z", [L, 2.35 * L], ids=["to_L", "past_L"])
 @pytest.mark.parametrize("save_every", [1, 3, 7, np.uint32(3)])
 def test_sample_and_norm_take_the_steps_between_saves_in_one_run(
