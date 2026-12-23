@@ -196,7 +196,7 @@ time, measures again, or turns the tuning off.
 
 ### CUPY
 
-CuPy runs hand-written CUDA kernels (`kernels/cuda_source/kernels.cu`) and cuFFT, applies the propagator and, where it can, the nonlinear step from cuFFT store callbacks, and replays a step from a CUDA graph.
+CuPy runs hand-written CUDA kernels (`kernels/cuda_source/kernels.cu`) and cuFFT, applies the propagator and, where it can, the nonlinear step from cuFFT store callbacks, and replays a step from a CUDA graph. A process keeps its compiled kernels and cuFFT plans for the first GPU it runs on: choose another with `CUDA_VISIBLE_DEVICES`.
 
 :::{figure} img/performance/cufft-store-callbacks.svg
 :alt: Above, a step as four separate passes, forward FFT, propagator multiply, inverse FFT and nonlinear step, moving 32, 24, 32 and 24 B a point to and from memory, the propagator a grid. Below, the same step as two transforms, 32 and 40 B: the forward transform's store multiplies by two factor vectors held in cache, the inverse transform's store applies the nonlinear step.
@@ -283,7 +283,7 @@ The fastest two passes, and the fastest passes of one axis each, are then raced
 against the step the run would take on cuFFT, and the winner is kept in
 `cuda_tuning.json` and for the rest of the process. Where cuFFT's step fails or
 finds no memory beside the passes, they serve for the rest of the process and
-nothing is cached. A process that finds another one measuring waits up to 60 s
+nothing is cached. A process that finds another one measuring waits up to 200 s
 for it and takes what it cached; past that, it steps on cuFFT and does not wait
 again. The first run on a new length also waits while NVRTC compiles the passes
 ([how long](performance.md#one-time-costs)), once per CuPy kernel cache. A pass
