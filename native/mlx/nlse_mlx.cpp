@@ -211,7 +211,7 @@ static void full_barrier(MTL::CommandBuffer* cb, Order& o) {
 static void* bound(const mx::array& input, const char* what) {
     if (input.offset() != 0) {
         throw std::runtime_error(std::string(what) + " starts " + std::to_string(input.offset()) +
-                                 " values into its buffer");
+                                 " bytes into its buffer");
     } else {
         return const_cast<void*>(input.buffer().ptr());
     }
@@ -286,13 +286,12 @@ class NativeRun : public mx::Primitive {
         if (!donate || chi) {
             MTL::BlitCommandEncoder* blit = cb->blitCommandEncoder();
             if (!donate) {
-                blit->copyFromBuffer(static_cast<const MTL::Buffer*>(in.buffer().ptr()), in.offset() * in.itemsize(),
+                blit->copyFromBuffer(static_cast<const MTL::Buffer*>(in.buffer().ptr()), in.offset(),
                                      static_cast<MTL::Buffer*>(out.buffer().ptr()), 0, out.nbytes());
             }
             if (chi) {  // the peak the run raises starts at the one it was given
                 const mx::array& peak = inputs.back();
-                blit->copyFromBuffer(static_cast<const MTL::Buffer*>(peak.buffer().ptr()),
-                                     peak.offset() * peak.itemsize(),
+                blit->copyFromBuffer(static_cast<const MTL::Buffer*>(peak.buffer().ptr()), peak.offset(),
                                      static_cast<MTL::Buffer*>(outputs[1].buffer().ptr()), 0, outputs[1].nbytes());
             }
             blit->updateFence(o.fence);
