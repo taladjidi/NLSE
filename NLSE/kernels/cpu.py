@@ -1705,10 +1705,9 @@ def _pick_field(value, b, field_shape):
 def _require_contiguous(name, arrays):
     """Refuse an array these kernels would write to and then discard.
 
-    Every kernel here starts by flattening its arguments, and ``ravel``
-    views a contiguous array but *copies* a strided one: the loop writes
-    into the copy and the work is gone, with no error. A batched coupled
-    component, (B, NX) out of (B, 2, NX), is that shape.
+    The library writes by raw address as if the array were C-contiguous, so
+    a strided view would have the wrong elements written, with no error. A
+    batched coupled component, (B, NX) out of (B, 2, NX), is that shape.
 
     Only the arrays written through are checked. The read-only ones may
     be strided freely.
@@ -1721,11 +1720,10 @@ def _require_contiguous(name, arrays):
         if isinstance(array, np.ndarray) and not array.flags.c_contiguous:
             raise ValueError(
                 f"{name} would write to a non-contiguous array (argument "
-                f"{i}, shape {array.shape}, strides {array.strides}) and the "
-                f"write would be silently dropped: these kernels flatten with "
-                f"ravel, which copies rather than views when the input is "
-                f"strided. Pass np.ascontiguousarray(...) and write the "
-                f"result back."
+                f"{i}, shape {array.shape}, strides {array.strides}): the "
+                f"library writes by raw address as if it were C-contiguous, so "
+                f"the wrong elements would be written. Pass "
+                f"np.ascontiguousarray(...) and write the result back."
             )
 
 
