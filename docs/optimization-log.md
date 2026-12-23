@@ -1060,7 +1060,8 @@ What this leaves, in order:
 1. The column pass at 4096²: 56 % of the step at 42 % of its floor. At
    2048²'s 63 % the step would take 4.42 ms, 19 % less. Open under CUDA, every
    launch shape tried.
-2. A coupled Strang step that merges its half steps: 13 % of that step. Open.
+2. A coupled Strang step that merges its half steps: 13 % of that step. Done since,
+   without a Rabi coupling or a complex potential.
 3. RK4: two thirds cuFFT, which nothing here reaches.
 
 ## Doing less work
@@ -1804,6 +1805,38 @@ nonlinear lengths: Lie 1.0e-4 → 3.6e-4 and Strang 7.8e-6 → 4.1e-5 on vortice
 interaction phase) is unchanged. `DDGPE` counts `omega` under 1 rad: 0.176 → 0.070
 ps at a detuning of 5.11 and a coupling of 7.75 /ps. Yoshida's threshold is not
 lower than Lie's (3.2, 2.6, 2.1), so dividing by its span is on the safe side.
+
+### A non-local Strang run merges its half steps (2026-12-23)
+
+**Problem.** A Strang run with a non-local response took both half steps in every step,
+each with a smoothing of the intensity of its own: 1.6 to 1.8 times a Lie step.
+
+**Change.** Without a callback, the touching half steps of consecutive steps are one step,
+as in a local run. That is exact where the loss scales the whole intensity by one number,
+the smoothed one with it: no loss, or one that neither saturates nor varies over the grid
+(`NLSE._decays_uniformly`). Any other lossy non-local run keeps its half steps apart.
+
+**Numbers.** ms a Strang step, half steps apart → merged, `complex64`, uniform loss, no
+saturation, no potential, no callback:
+
+| run | grid | MLX | OpenCL | CPU | CUPY |
+|---|---|---|---|---|---|
+| one field | 1024² | 0.360 → 0.234, 1.54x | 0.208 → 0.206, 1.01x | 4.02 → 2.28, 1.76x | 0.379 → 0.380, 1.00x |
+| one field | 2048² | 1.39 → 0.886, 1.57x | 0.876 → 0.876, 1.00x | 19.7 → 11.0, 1.79x | 1.78 → 1.80, 0.99x |
+| one field | 4096² | 9.68 → 5.91, 1.64x | 5.05 → 5.04, 1.00x | 92.0 → 51.0, 1.80x | 9.25 → 9.26, 1.00x |
+| two fields | 1024² | 0.681 → 0.415, 1.64x | 5.51 → 3.07, 1.80x | 10.7 → 5.92, 1.81x | 4.84 → 2.86, 1.69x |
+| two fields | 2048² | 3.91 → 2.22, 1.76x | 24.1 → 13.6, 1.77x | 41.9 → 23.6, 1.78x | 19.5 → 11.6, 1.69x |
+| two fields | 4096² | 21.1 → 11.9, 1.77x | 107 → 60.8, 1.76x | 187 → 103, 1.82x | 90.7 → 56.0, 1.62x |
+| one field, `n2` on the grid | 1024² | not timed | not timed | not timed | 0.748 → 0.458, 1.64x |
+| one field, `n2` on the grid | 2048² | not timed | not timed | not timed | 3.32 → 2.19, 1.52x |
+| one field, `n2` on the grid | 4096² | not timed | not timed | not timed | 19.3 → 10.6, 1.82x |
+
+Merged, Strang takes the time of Lie on every backend, within 5 % (13 % on the `n2` row at
+4096², whose merged runs spread from 9.2 to 14.4 ms). One field on OpenCL and CUPY gains
+nothing: their passes of one axis joined the half steps already, but not for two fields,
+nor for a medium with `n2` on the grid. MLX, OpenCL and the CPU on an M3 Max, mean of two
+processes a side, each the median of 5; CUPY on an RTX 3050, median of 5, both sides in one
+process.
 
 ### DDGPE noise on the device
 
