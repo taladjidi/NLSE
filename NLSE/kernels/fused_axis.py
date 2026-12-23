@@ -226,7 +226,7 @@ class GridKerrMedium(NamedTuple):
 
 
 class PairMedium(NamedTuple):
-    """A coupled pair's Kerr medium as pair_pass and polariton_pass take it.
+    """A coupled pair's Kerr medium as its passes take it.
 
     Attributes:
         V (array or None): The first component's potential, as the others'.
@@ -349,32 +349,39 @@ class Smoothing(NamedTuple):
 
     ``1 / (1 + lines[kx] + columns[ky])``. Between two passes the intensity is its
     transform along one axis, half of it as it is real: ``(grids, ny, half)`` along
-    the lines, ``(grids, ny // 2 + 1, nx)`` down the columns.
+    the lines, ``(grids, ny // 2 + 1, nx)`` down the columns. A coupled pair's two are
+    the parts of one complex transform, whole: ``(pairs, ny, nx)`` along either.
 
     Attributes:
         S (array): complex64, room for the larger of the two.
         half (int): Points from one line of the first to the next: nx // 2 + 1, and
-            what fills the last group of columns, never read.
+            what fills the last group of columns, never read; nx of a pair's.
         lines (array): ``(nl_length kx)^2``, nx float32 on the device.
         columns (array): ``(nl_length ky)^2``, ny.
+        pair (bool): Whether it is a coupled pair's.
     """
 
     S: Any
     half: int
     lines: Any
     columns: Any
+    pair: bool = False
 
 
-def smoothed_extent(shape: tuple, tile: int) -> tuple[int, int]:
+def smoothed_extent(shape: tuple, tile: int, *, pair: bool = False) -> tuple[int, int]:
     """Return a ``Smoothing``'s ``half``, and the points of its S.
 
     Args:
         shape (tuple): The field's, ``(*batch, ny, nx)``.
         tile (int): Columns a group of the column passes takes.
+        pair (bool): Whether the field is a coupled pair, ``(*batch, 2, ny, nx)``.
     """
     *batch, ny, nx = shape
-    half = nx // 2 + tile
-    return half, math.prod(batch) * max(ny * half, (ny // 2 + 1) * nx)
+    if pair:
+        return nx, math.prod(shape) // COMPONENTS
+    else:
+        half = nx // 2 + tile
+        return half, math.prod(batch) * max(ny * half, (ny // 2 + 1) * nx)
 
 
 class Rk4Fields(NamedTuple):
@@ -489,6 +496,10 @@ class FusedAxisPasses(abc.ABC):
             "smooth_line": shape._replace(tile=Stepped.FIELD.lines),
             "nonlocal_col": shape,
             "nonlocal_line": shape._replace(tile=Stepped.FIELD.lines),
+            "pair_intensity_col": shape,
+            "pair_intensity_line": shape._replace(tile=Stepped.FIELD.lines),
+            "pair_nonlocal_col": shape,
+            "pair_nonlocal_line": shape._replace(tile=Stepped.FIELD.lines),
             "rk4_col": shape,
             "rk4_line": shape._replace(tile=Stepped.FIELD.lines),
             "line_pass": shape._replace(tile=Stepped.FIELD.lines),
@@ -691,10 +702,13 @@ class FusedAxisPasses(abc.ABC):
             ),
         )
 
-    def _span(self, field: Any, column: bool) -> AxisSpan:
-        """Return how a pass of one axis goes over a field, ``column`` axis_pass's."""
+    def _span(self, field: Any, column: bool, components: int = 1) -> AxisSpan:
+        """Return how a pass of one axis goes over a field, ``column`` axis_pass's.
+
+        A pass that steps ``components`` grids together goes over one of them.
+        """
         ny, nx = field.shape[-GRID_AXES:]
-        grids = field.size // (ny * nx)
+        grids = field.size // (components * ny * nx)
         if column:
             return AxisSpan((nx // self.shape.tile, grids), nx, grids, ny * nx)
         else:
@@ -751,12 +765,17 @@ class FusedAxisPasses(abc.ABC):
         """
         ny, nx = field.shape[-GRID_AXES:]
         grids = field.size // (ny * nx)
+        # half of a real intensity's transform holds it, the whole of a pair's
+        if smoothing.pair:
+            grids, columns, lines = grids // COMPONENTS, nx, ny
+        else:
+            columns, lines = nx // 2 + 1, ny // 2 + 1
         if column:
-            tiles = -(-(nx // 2 + 1) // self.shape.tile)  # rounded up
+            tiles = -(-columns // self.shape.tile)  # rounded up
             name, groups, across = "smooth_col", (tiles, grids), smoothing.half
             own, other = smoothing.columns, smoothing.lines
         else:
-            across = ny // 2 + 1
+            across = lines
             name, groups = "smooth_line", (grids * across, 1)
             own, other = smoothing.lines, smoothing.columns
         self._launch(
@@ -827,6 +846,107 @@ class FusedAxisPasses(abc.ABC):
                 np.int64(1 if V is None else V.size // span.size),
                 np.float32(dz),
                 *medium_args,
+            ),
+        )
+
+    def pair_intensity_pass(
+        self,
+        src: Any,
+        dst: Any,
+        smoothing: Smoothing,
+        *,
+        column: bool,
+        before: Any = None,
+    ) -> None:
+        """Run ``intensity_pass`` on a coupled pair's two components together.
+
+        Args:
+            src (array): C-contiguous complex64 ``(*batch, 2, ny, nx)``.
+            dst (array): Same shape as src; may be src. Written with ``before`` alone.
+            smoothing (Smoothing): A pair's; its S takes the transform.
+            column (bool): As ``axis_pass``'s.
+            before (array or None): As ``axis_pass``'s.
+        """
+        name = "pair_intensity_col" if column else "pair_intensity_line"
+        span = self._span(src, column, COMPONENTS)
+        self._launch(
+            name,
+            self._kernel(
+                name,
+                AXIS_=int(AxisPass.INTENSITY),
+                PAIR_=1,
+                COLUMN_=int(column),
+                IN_=int(before is not None),
+            ),
+            span.groups,
+            (
+                src,
+                dst,
+                smoothing.S,
+                self.tw,
+                before,
+                np.int32(1 if before is None else before.size // self.n),
+                np.int32(span.across),
+            ),
+        )
+
+    def pair_nonlocal_pass(
+        self,
+        src: Any,
+        dst: Any,
+        medium: PairMedium,
+        smoothing: Smoothing,
+        *,
+        column: bool,
+        dz: float,
+        rotation: Any = None,
+        after: Any = None,
+        again: bool = False,
+    ) -> None:
+        """Run N(dz) of a coupled pair by both smoothed intensities, then its rotation.
+
+        Args:
+            src (array): As ``pair_intensity_pass``'s.
+            dst (array): Same shape as src; may be src.
+            medium (PairMedium): The pairs' medium, a row of constants each.
+            smoothing (Smoothing): What the other axis's ``smooth_pass`` left.
+            column (bool): As ``axis_pass``'s, the ``pair_intensity_pass``'s.
+            dz (float): The nonlinear step.
+            rotation (array or None): As ``PairJoin``'s, one per pair.
+            after (array or None): As ``axis_pass``'s.
+            again (bool): As ``nonlocal_pass``'s.
+        """
+        name = "pair_nonlocal_col" if column else "pair_nonlocal_line"
+        span = self._span(src, column, COMPONENTS)
+        potentials = (medium.V, medium.V2)
+        self._launch(
+            name,
+            self._kernel(
+                name,
+                AXIS_=int(AxisPass.NONLOCAL),
+                PAIR_=1,
+                COLUMN_=int(column),
+                OUT_=int(after is not None),
+                AGAIN_=int(again),
+                **medium_defines(medium),
+            ),
+            span.groups,
+            (
+                src,
+                dst,
+                smoothing.S,
+                self.tw,
+                after,
+                np.int32(1 if after is None else after.size // self.n),
+                np.int32(span.across),
+                *potentials,
+                *(
+                    np.int64(1 if V is None else V.size // span.size)
+                    for V in potentials
+                ),
+                medium.constants,
+                np.float32(dz),
+                rotation,
             ),
         )
 
