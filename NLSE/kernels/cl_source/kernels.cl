@@ -573,11 +573,10 @@ __kernel void add_to_component(
         ({{FP2_TYPE}})(s.x * p.x - s.y * p.y, s.x * p.y + s.y * p.x);
 }
 
-// ── Interleaved coupled kernels ─────────────────────────────────────────────
-// These process both components from a (2, N_sq) layout in a single kernel.
-// Each thread at idx processes A[idx] (comp 1) and A[idx + N_sq] (comp 2).
-// The saturation factor 1/(1 + |A1|^2/Isat1 + |A2|^2/Isat2) is computed once,
-// and where nlse_pair_solved, its mean over the step with the intensities'.
+// ── Interleaved coupled kernels: both components of a (2, N_sq) layout at once ──
+// A thread steps A[idx] (comp 1) and A[idx + N_sq] (comp 2). The saturation
+// 1/(1 + |A1|^2/Isat1 + |A2|^2/Isat2) is computed once, and where nlse_pair_solved,
+// its mean over the step with the intensities'.
 
 // Coupled NL propagation on interleaved (2, N_sq) array. placement (a
 // RabiPlacement, templating.py) puts the Rabi rotation in the same pass.

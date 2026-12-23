@@ -1,8 +1,6 @@
-// intensity_moments (NLSE/kernels/moments.py) for OpenCL C, CUDA and Metal:
-// templating.moments_source defines each dialect's words and, from moments.py,
-// the columns (MOMENT_SUM ...) and MOMENT_GROUP. The peak column holds the
-// largest |A|, and the others are kept over its square (SATURATED over its
-// fourth power), so that no float32 |A|^2 or sum under- or overflows;
+// intensity_moments (kernels/moments.py; words: templating.moments_source). The peak
+// column holds the largest |A|, the others are kept over its square (SATURATED over
+// its fourth power) so no float32 |A|^2 or sum under- or overflows;
 // moments.fold_partials puts the peak back, in float64.
 
 // |A| from its parts, without squaring them: |A|^2 leaves float32 where |A|
@@ -30,11 +28,10 @@ DEVICE void moments_rescale(PRIVATE {{FP_TYPE}} *m, {{FP_TYPE}} peak) {
     m[MOMENT_PEAK] = peak;
 }
 
-// Add one element, A = re + i im with its weights, to moments m. scales holds
-// 1 / peak and peak^2 / isat, refreshed with the peak, so that an element
-// under the peak costs two products; one past it, a NaN, or any while the
-// peak is too small to invert takes |A| from its parts. NaN wins the peak, as
-// numpy's max lets it.
+// Add one element, A = re + i im with its weights, to moments m. scales (1 / peak,
+// peak^2 / isat, refreshed with the peak) makes an element under the peak cost two
+// products; one past it, a NaN, or any while the peak is too small to invert takes
+// |A| from its parts. NaN wins the peak, as numpy's max lets it.
 DEVICE void moments_add(PRIVATE {{FP_TYPE}} *m, PRIVATE {{FP_TYPE}} *scales,
                         {{FP_TYPE}} re, {{FP_TYPE}} im, {{FP_TYPE}} first,
                         {{FP_TYPE}} second, {{FP_TYPE}} inverse) {

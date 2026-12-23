@@ -466,12 +466,10 @@ FLOAT_TYPES = {
     },
 }
 
-# The words intensity_moments.h and pair_peak.h are written in, by dialect: memory
-# spaces as a pointer names them (GLOBAL, LOCAL, PRIVATE) and as a group array is
-# declared (SHARED), a group barrier, and the kernel and ids of a launch of groups by
-# members. Metal has no KERNEL: MLX writes the signature (mlx_kernels). LID is the type
-# of a local id: OpenCL keeps get_local_id's own, because PoCL 6.0 can lose a cast of it
-# across a barrier (docs/optimization-log.md).
+# intensity_moments.h's and pair_peak.h's words: memory spaces (GLOBAL, LOCAL,
+# PRIVATE; SHARED declares a group array), barrier, kernel and ids. Metal has no
+# KERNEL: mlx_kernels writes the signature. LID, a local id's type: OpenCL's stays
+# get_local_id's, as PoCL 6.0 can lose a cast across a barrier (optimization-log.md).
 MOMENTS_DIALECTS = {
     "OpenCL": {
         "KERNEL": "__kernel void",
@@ -688,11 +686,10 @@ def radial_source(dtype, dialect: str) -> str:
         return fill_types(defines + RADIAL_SOURCE.read_text(), dtype, dialect)
 
 
-# fused_axis.h's words beyond CHI_DIALECTS'. UINDEX is INDEX unsigned;
-# CONSTANT_AT a load of what no kernel writes; PASS a kernel's opening, of its
-# group's threads and, on CUDA, MIN_GROUPS_: empty, or a comma and the groups an
-# SM holds at once. OpenCL's last words are CUDA's own that nonlinear_step.cuh is
-# written in.
+# fused_axis.h's words beyond CHI_DIALECTS'. UINDEX: unsigned INDEX; CONSTANT_AT: a
+# load of what no kernel writes; PASS: a kernel's opening, of its group's threads and,
+# on CUDA, MIN_GROUPS_ (empty, or a comma and the groups an SM holds at once).
+# OpenCL's last words are CUDA's own that nonlinear_step.cuh is written in.
 FUSED_AXIS_DIALECTS = {
     "OpenCL": {
         "INLINE": "static inline __attribute__((always_inline))",

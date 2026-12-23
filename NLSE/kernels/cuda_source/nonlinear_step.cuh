@@ -82,11 +82,10 @@ __device__ inline void rabi_rotate(
                             b2.y + fma{{FP_SUFFIX}}(cosm1_val, b2.y, -(sin_val * b1.x)));
 }
 
-// One point of a coupled pair's step, in place: each component's interaction,
-// potential and loss, the saturation shared, at the intensities sq1 and sq2: its own,
-// or a non-local response's. Solved where nlse_pair_solved, the interaction then seeing
-// both at their mean over the step. coupled_nl_prop_c (kernels.cu) and the coupled
-// passes (fused_axis.h) both run it. idx indexes both potentials.
+// One point of a coupled pair's step, in place, the saturation shared, at intensities
+// sq1 and sq2: its own, or a non-local response's. Solved where nlse_pair_solved, the
+// interaction then seeing both at their mean over the step. Run by coupled_nl_prop_c
+// (kernels.cu) and the coupled passes (fused_axis.h); idx indexes both potentials.
 // {{VBLOCK}}
 __device__ inline void nlse_coupled_element(
     {{FP2_TYPE}}* a1,
