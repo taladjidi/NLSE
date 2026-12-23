@@ -1060,7 +1060,8 @@ What this leaves, in order:
 1. The column pass at 4096²: 56 % of the step at 42 % of its floor. At
    2048²'s 63 % the step would take 4.42 ms, 19 % less. Open under CUDA, every
    launch shape tried.
-2. A coupled Strang step that merges its half steps: 13 % of that step. Open.
+2. A coupled Strang step that merges its half steps: 13 % of that step. Done since,
+   without a Rabi coupling or a complex potential.
 3. RK4: two thirds cuFFT, which nothing here reaches.
 
 ## Doing less work
@@ -1805,6 +1806,38 @@ interaction phase) is unchanged. `DDGPE` counts `omega` under 1 rad: 0.176 → 0
 ps at a detuning of 5.11 and a coupling of 7.75 /ps. Yoshida's threshold is not
 lower than Lie's (3.2, 2.6, 2.1), so dividing by its span is on the safe side.
 
+### A non-local Strang run merges its half steps (2026-12-23)
+
+**Problem.** A Strang run with a non-local response took both half steps in every step,
+each with a smoothing of the intensity of its own: 1.6 to 1.8 times a Lie step.
+
+**Change.** Without a callback, the touching half steps of consecutive steps are one step,
+as in a local run. That is exact where the loss scales the whole intensity by one number,
+the smoothed one with it: no loss, or one that neither saturates nor varies over the grid
+(`NLSE._decays_uniformly`). Any other lossy non-local run keeps its half steps apart.
+
+**Numbers.** ms a Strang step, half steps apart → merged, `complex64`, uniform loss, no
+saturation, no potential, no callback:
+
+| run | grid | MLX | OpenCL | CPU | CUPY |
+|---|---|---|---|---|---|
+| one field | 1024² | 0.360 → 0.234, 1.54x | 0.208 → 0.206, 1.01x | 4.02 → 2.28, 1.76x | 0.379 → 0.380, 1.00x |
+| one field | 2048² | 1.39 → 0.886, 1.57x | 0.876 → 0.876, 1.00x | 19.7 → 11.0, 1.79x | 1.78 → 1.80, 0.99x |
+| one field | 4096² | 9.68 → 5.91, 1.64x | 5.05 → 5.04, 1.00x | 92.0 → 51.0, 1.80x | 9.25 → 9.26, 1.00x |
+| two fields | 1024² | 0.681 → 0.415, 1.64x | 5.51 → 3.07, 1.80x | 10.7 → 5.92, 1.81x | 4.84 → 2.86, 1.69x |
+| two fields | 2048² | 3.91 → 2.22, 1.76x | 24.1 → 13.6, 1.77x | 41.9 → 23.6, 1.78x | 19.5 → 11.6, 1.69x |
+| two fields | 4096² | 21.1 → 11.9, 1.77x | 107 → 60.8, 1.76x | 187 → 103, 1.82x | 90.7 → 56.0, 1.62x |
+| one field, `n2` on the grid | 1024² | not timed | not timed | not timed | 0.748 → 0.458, 1.64x |
+| one field, `n2` on the grid | 2048² | not timed | not timed | not timed | 3.32 → 2.19, 1.52x |
+| one field, `n2` on the grid | 4096² | not timed | not timed | not timed | 19.3 → 10.6, 1.82x |
+
+Merged, Strang takes the time of Lie on every backend, within 5 % (13 % on the `n2` row at
+4096², whose merged runs spread from 9.2 to 14.4 ms). One field on OpenCL and CUPY gains
+nothing: their passes of one axis joined the half steps already, but not for two fields,
+nor for a medium with `n2` on the grid. MLX, OpenCL and the CPU on an M3 Max, mean of two
+processes a side, each the median of 5; CUPY on an RTX 3050, median of 5, both sides in one
+process.
+
 ### DDGPE noise on the device
 
 `DDGPE.add_noise` drew its normals on the host with numpy in float64 (CPU, CL),
@@ -2399,7 +2432,7 @@ wall the order of the axes shows. The turn stays.
 **Problem.** On a grid that is turned for alkalichi, each slab transposed two planes a
 beam in one numpy call each, chi on the way out and the intensity on the way in (inside
 alkalichi, which copies a strided view). Such a call reads a column a row, a cache miss
-a point: at 2048² chi took 116 ms a slab for two beams, a quarter of the run.
+a point: at 2048² chi took 65 ms a slab for two beams, a sixth of the run.
 
 **Change.** The host turns a plane in blocks of 256 points, rows of blocks shared by the
 threads, to the same bits; the intensity reaches alkalichi contiguous. A plane on the
@@ -2417,18 +2450,18 @@ once Python is exiting, and costs a grid of one block 0.1 ms. One plane into
 | no transposition, 1 thread | 0.71 (0.63 to 1.73) | 2.53 (2.51 to 2.55) | 2.43 (2.41 to 4.11) |
 
 **Numbers**, whole runs, `complex64`, medium four times coarser, median of three
-processes a side (range), old and new interleaved. These were timed with an executor's
-threads, before the plain ones replaced it:
+processes a side (range), old and new interleaved, both on uv's Python 3.13.18 (timed
+again on 2026-12-23: the first table had the old side on a slower Python):
 
 | | before | after | |
 |---|---|---|---|
-| two beams, 2048², MLX, Metal solve | 4.07 s (4.07 to 4.16) | 2.81 (2.80 to 2.81) | 1.45x |
-| two beams, 1024², MLX, Metal solve | 0.812 (0.809 to 0.814) | 0.723 (0.722 to 0.724) | 1.12x |
-| one beam, 2048², MLX, Metal solve | 1.50 (1.43 to 1.53) | 1.05 (1.05 to 1.06) | 1.43x |
-| one beam, 2048², CPU, native solve | 2.53 (2.43 to 2.59) | 2.15 (2.04 to 2.16) | 1.18x |
+| two beams, 2048², MLX, Metal solve | 3.54 s (3.32 to 4.12) | 2.73 (2.71 to 2.75) | 1.30x |
+| two beams, 1024², MLX, Metal solve | 0.719 (0.719 to 0.721) | 0.680 (0.677 to 0.682) | 1.06x |
+| one beam, 2048², MLX, Metal solve | 1.28 (1.25 to 1.32) | 1.02 (1.00 to 1.03) | 1.26x |
+| one beam, 2048², CPU, native solve | 2.10 (2.07 to 2.11) | 1.90 (1.88 to 2.05) | 1.11x |
 
-For two beams at 2048², setting chi goes from 1042 to 176 ms over 9 slabs and the solve,
-with alkalichi's copies, from 2356 to 1988. M3 Max.
+For two beams at 2048², setting chi goes from 582 to 163 ms over 9 slabs and the solve,
+with alkalichi's copies, from 2235 to 1947. M3 Max.
 
 ### A grid medium: what it costs, and what a scalar run pays for it (2026-12-09)
 
@@ -7661,6 +7694,22 @@ unresolved. Lie at 1024² and 2048² and a pair at 1024² change by less than 1 
 
 **`--prec-div=false` on the passes — rejected.** RK4 2048² takes 9.999 ms instead of 8.489
 (before the bound above), a Lie step and a pair change by less than their spread.
+
+**The field in tiles in memory between the passes — rejected** (2026-12-23). The column
+pass takes twice the line pass's time (0.950 against 0.483 ms at 2048² above), so a
+prototype stored the field in H x W tiles, W the column pass's columns, for each pass to
+read whole cache lines. Of 27 variants (six tiles from 2 x 4 to 8 x 4, 8 or 16 points a
+thread), the four fastest of a first timing were raced against row-major, 7 interleaved
+rounds of 400 steps, median [min, max], Lie, `complex64`, 2048² (RTX 3050, CuPy 14.2.0):
+
+| layout | ms a step |
+|---|---|
+| row-major (deployed) | **0.674** [0.650, 0.784] |
+| tiles of 2 x 4 | 0.851 [0.820, 0.878] |
+| tiles of 4 x 2 | 0.966 [0.823, 1.024] |
+| tiles of 4 x 4 | 1.327 [1.234, 1.385] |
+
+Fields within 4.3e-6 of the deployed one's. 1024² and 4096² were not timed.
 
 ### Many steps of a line in one launch (2026-12-22)
 

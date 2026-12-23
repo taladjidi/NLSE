@@ -363,6 +363,9 @@ class NLSE(Propagator, StepSize, ChiRun, RungeKutta4):
     # and the step constants made of them; the coupled solvers add theirs.
     _MEDIUM_SLOTS: ClassVar[tuple] = ("alpha", "n2", "I_sat")
     _MEDIUM_CONSTANTS: ClassVar[tuple] = ("_alpha_half", "_g", "_Isat_conv")
+    # Of those, the losses and the saturations; the coupled solvers add theirs.
+    _LOSS_SLOTS: ClassVar[tuple] = ("alpha",)
+    _SATURATION_SLOTS: ClassVar[tuple] = ("I_sat",)
     # A run's step constants spread to the field's grid, by name, where a term
     # varies over it and the backend's kernels index the field (_spread_medium);
     # None: the kernels take each as a number.
@@ -2588,7 +2591,8 @@ class NLSE(Propagator, StepSize, ChiRun, RungeKutta4):
         for the run instead of one per step. It is exact where
         ``N(a) N(b) == N(a + b)``. The solved lossy step telescopes like that
         (``loss_factor`` in native/cpu/kernels_math.h); an absorbing potential, still
-        applied frozen, does not.
+        applied frozen, does not, nor does a non-local step whose loss reshapes the
+        intensity it smooths (``_decays_uniformly``).
 
         Args:
             splitting (Splitting):
@@ -2599,10 +2603,26 @@ class NLSE(Propagator, StepSize, ChiRun, RungeKutta4):
         """
         if splitting is not Splitting.STRANG or not self._lie_step_is_strang_body:
             return False
-        if self.nl_length > 0:
+        if self.nl_length > 0 and not self._decays_uniformly():
             return False
         # The dtype decides, so the grid is not copied back to read it.
         return self._V_scaled is None or not np.iscomplexobj(self._V_scaled)
+
+    def _decays_uniformly(self) -> bool:
+        """Whether a step's loss scales each field's |A|^2 by one number.
+
+        The smoothed intensity then scales by it too. So it does without loss, or with
+        one that neither saturates nor varies over the grid.
+        """
+        losses = [self._as_host_array(getattr(self, s)) for s in self._LOSS_SLOTS]
+        if not any(np.any(loss) for loss in losses):
+            return True
+        rank = len(self._last_axes)
+        on_grid = any(n > 1 for loss in losses for n in loss.shape[-rank:])
+        return not on_grid and all(
+            np.all(np.isinf(self._as_host_array(getattr(self, slot))))
+            for slot in self._SATURATION_SLOTS
+        )
 
     def _open_strang_bracket(self, merged, A, A_sq, delta_z):
         """Take the half step that precedes a merged run."""
