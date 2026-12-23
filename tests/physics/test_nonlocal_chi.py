@@ -1230,7 +1230,7 @@ def test_the_first_middle_keeps_its_strang_advice_to_itself(medium):
     field = beam(simu.XX, simu.YY, STRONG_PEAK, np.complex128)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        run(simu, NonlocalChi(medium, SLAB_LENGTH), field)
+        run(simu, NonlocalChi(medium, SLAB_LENGTH), field, splitting=Splitting.LIE)
     assert not [w for w in caught if re.search(STRANG_ADVICE, str(w.message))]
 
 
