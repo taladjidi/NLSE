@@ -51,7 +51,8 @@ class StepKind:
             inside its transform, where it has the two (``library_fuses``).
         scheme (Scheme): The step repeated.
         per_axis (bool): Whether passes of one axis each may take it: one field on a
-            grid or a volume, its linear step known as an increment per axis.
+            grid or a volume, or a non-local pair on a grid, its linear step known as
+            an increment per axis.
     """
 
     shape: tuple
@@ -188,11 +189,13 @@ class SteadyStep:
         )
 
     def _nonlocal_on_library(self, plan: Any) -> Callable[[], None]:
-        """Return a Lie step by the smoothed intensity, ``NLSE._split_step``'s."""
+        """Return a Lie step by the smoothed intensity, the solver's ``_split_step``."""
         kernels, field = self.device.backend.kernels, self.field
         A_sq = self.real_zeros(field.shape)
         alpha, g, Isat = TUNE_MEDIUM
-        if self.V is None:
+        if self.kind.stepped is fa.Stepped.PAIR:
+            nonlinear = functools.partial(self._interact_pair, A_sq)
+        elif self.V is None:
             nonlinear = functools.partial(
                 kernels.nl_prop_without_V, field, A_sq, TUNE_DZ, alpha, g, Isat
             )
@@ -212,6 +215,28 @@ class SteadyStep:
             functools.partial(_smooth, kernels, field, A_sq, self.increment(), plan),
             nonlinear,
         )
+
+    def _interact_pair(self, A_sq: Any) -> None:
+        """Take a pair's N by its smoothed intensities, ``CNLSE._interacted_components``'s.
+
+        Args:
+            A_sq (Any): The two, of the field's shape.
+        """
+        backend, axes = self.device.backend, self.kind.axes
+        alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2 = TUNE_PAIR
+        A1, A2 = (backend.take_component(self.field, c, axes) for c in (0, 1))
+        sq1, sq2 = (backend.take_component(A_sq, c, axes) for c in (0, 1))
+        first, second = (g11, g12, Isat1, Isat2), (g22, g21, Isat2, Isat1)
+        if self.V is None:
+            step = backend.kernels.nl_prop_without_V_c
+            A1 = step(A1, sq1, sq2, TUNE_DZ, alpha1, *first, alpha2)
+            A2 = step(A2, sq2, sq1, TUNE_DZ, alpha2, *second, alpha1)
+        else:
+            step = backend.kernels.nl_prop_c
+            A1 = step(A1, sq1, sq2, TUNE_DZ, alpha1, self.V, *first, alpha2)
+            A2 = step(A2, sq2, sq1, TUNE_DZ, alpha2, self.V, *second, alpha1)
+        backend.put_component(self.field, 0, axes, A1)
+        backend.put_component(self.field, 1, axes, A2)
 
     def _rk4_on_library(self, plan: Any) -> Callable[[], None]:
         """Return an RK4 step, ``NLSE._split_step_RK4_fused``'s."""
@@ -442,7 +467,7 @@ class VolumePasses(AxisPasses):
 
 
 class NonlocalPasses(AxisPasses):
-    """The split step by the smoothed intensity: ``NonlocalStepper``'s.
+    """The split step by the smoothed intensity: ``NonlocalStepper``'s, or a pair's.
 
     An axis's launch is its three kernels, one of them the other axis's step's: a pass
     costs the same in any order.
@@ -451,23 +476,30 @@ class NonlocalPasses(AxisPasses):
     def __init__(self, steady: SteadyStep) -> None:
         """Allocate the response and the smoothed intensity's room."""
         super().__init__(steady)
-        *_, ny, nx = steady.kind.shape
-        half, points = fa.smoothed_extent(steady.kind.shape, max(steady.device.tiles))
+        shape, tile = steady.kind.shape, max(steady.device.tiles)
+        *_, ny, nx = shape
+        self._pair = steady.kind.stepped is fa.Stepped.PAIR
+        half, points = fa.smoothed_extent(shape, tile, pair=self._pair)
         lines, columns = (steady.real_zeros((n,)) for n in (nx, ny))
-        self._smoothing = fa.Smoothing(steady.zeros((points,)), half, lines, columns)
+        S = steady.zeros((points,))
+        self._smoothing = fa.Smoothing(S, half, lines, columns, self._pair)
 
     def _along(self, passes: Any, *, column: bool) -> Callable[[], None]:
         """Return an axis's launch, as ``AxisPasses`` does."""
         steady, smoothing = self._steady, self._smoothing
-        field, P = steady.field, steady.zeros((passes.n,))
+        field, P = steady.field, steady.zeros((passes.n * steady.kind.stepped.lines,))
+        if self._pair:
+            intensity, nonlinear = passes.pair_intensity_pass, passes.pair_nonlocal_pass
+        else:
+            intensity, nonlinear = passes.intensity_pass, passes.nonlocal_pass
         return functools.partial(
             in_turn,
             functools.partial(
-                passes.intensity_pass, field, field, smoothing, column=column, before=P
+                intensity, field, field, smoothing, column=column, before=P
             ),
             functools.partial(passes.smooth_pass, field, smoothing, column=column),
             functools.partial(
-                passes.nonlocal_pass,
+                nonlinear,
                 field,
                 field,
                 steady.medium,

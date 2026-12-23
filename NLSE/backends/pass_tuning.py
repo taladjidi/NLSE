@@ -114,7 +114,9 @@ def _passes_of(kind: StepKind, device: "FusedAxisDevice") -> list[tuple]:
         device (FusedAxisDevice): Whose tiles they are.
     """
     names = ("line", "column", "middle")[: kind.axes]
-    tiles = ((kind.stepped.lines,), device.tiles, device.tiles)
+    # a non-local pair's line passes take its two fields in turn, not in two halves
+    lines = 1 if kind.scheme is Scheme.NONLOCAL else kind.stepped.lines
+    tiles = ((lines,), device.tiles, device.tiles)
     return list(zip(names, reversed(kind.shape), tiles))
 
 
