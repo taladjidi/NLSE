@@ -1317,8 +1317,8 @@ plt.show()
 #   rule links into stray "clusters".
 # - **The cluster size growing with tau.** The paper's Cl_size / xi grows
 #   with tau. The model's printed radius falls in um from tau = 85 to 200,
-#   and over xi_bar holds up to tau = 140, then falls at 200 to near the
-#   paper's value there, the square. Under 169 it rests on a few clusters a
+#   and over xi_bar has no steady trend up to tau = 169, then falls at 200 to
+#   near the paper's value there, the square. Under 169 it rests on a few clusters a
 #   realization, same-sign vortices as far apart as the printed radii, which
 #   the second rule links whatever their distance; whether the paper counts a
 #   realization without a cluster as zero, its text does not say.
