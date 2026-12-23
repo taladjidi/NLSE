@@ -38,7 +38,10 @@ DELTA_Z = 1e-5  # m, CNLSE's step
 HBAR_MEV_PS = 0.654  # hbar in meV ps: DDGPE's energies are given in meV
 DD_GAMMA = 0.07 / HBAR_MEV_PS  # 1/ps, the first member's
 DD_WINDOW = 50.0  # um
-DD_DELTA_T = 1e-3  # ps, DDGPE's step
+# DDGPE's step (ps), under its cap at every grid, or a run takes more steps than
+# its time is divided by: the solver lowers 1e-3 ps to 1.58e-4 / 6.83e-5 / 3.17e-5
+# ps at 1024² / 2048² / 4096² (measured at 8d57727; 2e-5 kept at 4096² at 7e96335 too).
+DD_DELTA_T = 2e-5
 DD_NL_LENGTH = 1.0  # um, the dd-nonlocal case's smoothing length
 GAUSSIAN_WIDTH = 0.2  # the beam's 1/e width squared, in units of the half window
 WARMUP_STEPS = 5
