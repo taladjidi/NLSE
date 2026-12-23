@@ -289,10 +289,9 @@ inline float2 kerr_slope(float2 a, float intensity, float v_re, float v_im, pack
     return cmul(float2(-medium.x * sat - v_im, medium.y * intensity * sat + v_re), a);
 }
 
-// One RK4 stage, increment holding lin = L(a_in): k = lin + (i g I sat - alpha sat + i V) a_in,
-// I = |a_in|^2 or its smoothing, sat = 1 / (1 + I inv_isat). Stages 1-3 add k
-// (1, 2, 2 times) to sum and write the next argument A + (h/2, h/2, h) k to
-// stage_in and field; stage 4 writes A + h/6 (sum + k) to state and field.
+// One RK4 stage, increment holding lin = L(a_in): k = lin + (i g I sat - alpha sat + i V) a_in, I = |a_in|^2 or
+// its smoothing, sat = 1 / (1 + I inv_isat). Stages 1-3 add k (1, 2, 2 times) to sum and write the next argument
+// A + (h/2, h/2, h) k to stage_in and field; stage 4 writes A + h/6 (sum + k) to state and field.
 // gid.y is the member, as in nl_step.
 kernel void rk4_stage(device float2* field [[buffer(0)]],
                       device const float* real_v [[buffer(1), function_constant(REAL_V)]],
@@ -614,13 +613,10 @@ kernel void increment_add(device float2* field [[buffer(0)]],
     }
 }
 
-// The Hankel transform of a radial grid, out = T in with T the dense symmetric N x N matrix
-// (NLSE/solvers/nlse_radial.py hankel_matrix), as a GEMM on simdgroup_float8x8: a group computes
-// TM output nodes by TJ real columns, the columns the rows' floats (a complex row two: re, im).
-// The columns' tile is staged in threadgroup memory from registers loaded a tile ahead; T's is
-// staged too, or read straight from device memory (DIRECT_T, where T fits the cache). SK
-// simdgroups each sum a contiguous range of K's tiles and reduce through the staging memory.
-// The classes' timings and why each is shaped as it is: docs/optimization-log.md, NLSE_radial.
+// The radial grid's Hankel transform, out = T in, T dense symmetric N x N (nlse_radial.py hankel_matrix): a GEMM
+// on simdgroup_float8x8, TM output nodes by TJ real columns a group (a complex row is two: re, im), SK simdgroups
+// each summing a range of K's tiles. The columns' tile is staged in threadgroup memory, loaded a tile ahead; T's
+// too, or read from device memory (DIRECT_T, T fitting the cache). Timings: docs/optimization-log.md, NLSE_radial.
 constant bool HANKEL_REAL [[function_constant(3)]];     // rows of floats (a smoothing's), else complex64
 constant bool HANKEL_FORWARD [[function_constant(4)]];  // s on the load, the multiplier on the output; else 1 / s
 constant bool HANKEL_ALIGNED [[function_constant(5)]];  // nodes % the class's align (step.cpp): vector loads, no node guards

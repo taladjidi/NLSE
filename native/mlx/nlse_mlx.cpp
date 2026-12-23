@@ -360,11 +360,10 @@ static bool map_typed(const nlse_metal_run_params& p, int kind, mx::Dtype dtype)
     }
 }
 
-// [the field after params' run on step, an array of field's shape], and a chi run's
-// peak after it, one float32. params (an nlse_metal_run_params) and its drive rates are
-// copied; linear binds propagators, maps the run's maps (params' own are ignored), chi a
-// chi run's (table, below, peak), [] for Kerr, hankel a radial line's (matrix, scale) as float32,
-// [] for any other.
+// [the field after params' run on step, of field's shape], and a chi run's peak after it, one float32.
+// params (an nlse_metal_run_params) and its drive rates are copied; linear binds propagators, maps the run's
+// maps (params' own are ignored), chi a chi run's (table, below, peak), [] for Kerr, hankel a radial
+// line's (matrix, scale) as float32, [] for any other.
 static std::vector<mx::array> run(const mx::array& field, uintptr_t step, uintptr_t params,
                                   const std::vector<Binding>& linear, const std::vector<mx::array>& chi,
                                   const std::vector<Map>& maps, const std::vector<mx::array>& hankel) {
