@@ -68,8 +68,9 @@ Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11
   nodes, one row: 0.120 to 0.070 ms a Lie step, M3 Max).
 - **A non-local `CNLSE` pair on a grid steps in passes of one axis on CUPY and
   OpenCL** where that is 5% faster than cuFFT or VkFFT, timed at the first such
-  run of a grid and kept: `complex64`, powers of two, a real potential or none,
-  with or without a Rabi coupling. `DDGPE` keeps the library's step.
+  run of a grid and kept: `complex64`, 256 to 4096 points a side, powers of two,
+  a real potential or none, with or without a Rabi coupling. `DDGPE` keeps the
+  library's step.
 - **CUPY and OpenCL choose their steps with one tuner**: CUPY now races the
   fused-axis passes against cuFFT's step on grids and coupled pairs too.
 - **An RK4 step on CUPY no longer spills registers**: its column kernel is

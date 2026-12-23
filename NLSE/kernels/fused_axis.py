@@ -368,6 +368,11 @@ class Smoothing(NamedTuple):
     pair: bool = False
 
 
+def half_spectrum(points: int) -> int:
+    """Return the length of the half spectrum of a real transform of ``points``."""
+    return points // 2 + 1
+
+
 def smoothed_extent(shape: tuple, tile: int, *, pair: bool = False) -> tuple[int, int]:
     """Return a ``Smoothing``'s ``half``, and the points of its S.
 
@@ -381,7 +386,7 @@ def smoothed_extent(shape: tuple, tile: int, *, pair: bool = False) -> tuple[int
         return nx, math.prod(shape) // COMPONENTS
     else:
         half = nx // 2 + tile
-        return half, math.prod(batch) * max(ny * half, (ny // 2 + 1) * nx)
+        return half, math.prod(batch) * max(ny * half, half_spectrum(ny) * nx)
 
 
 class Rk4Fields(NamedTuple):
@@ -769,7 +774,7 @@ class FusedAxisPasses(abc.ABC):
         if smoothing.pair:
             grids, columns, lines = grids // COMPONENTS, nx, ny
         else:
-            columns, lines = nx // 2 + 1, ny // 2 + 1
+            columns, lines = half_spectrum(nx), half_spectrum(ny)
         if column:
             tiles = -(-columns // self.shape.tile)  # rounded up
             name, groups, across = "smooth_col", (tiles, grids), smoothing.half

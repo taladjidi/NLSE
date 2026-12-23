@@ -304,8 +304,8 @@ tuner is CUPY's (`backends/pass_tuning.py`): it measures these once per device,
 driver and VkFFT version, races the fastest against VkFFT's step, and keeps the winner in
 `cl_tuning.json` ([Cache files](environment.md#cache-files)). A `CNLSE` pair takes two lines in one
 group, so its longest lines need twice the local memory of a field's: with the
-32 KiB of an M3 Max, a pair 4096 points wide keeps VkFFT's path. OpenCL on a
-CPU (PoCL) always does.
+32 KiB of an M3 Max, a local pair 4096 points wide keeps VkFFT's path. OpenCL
+on a CPU (PoCL) always does.
 
 ### MLX
 

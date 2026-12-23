@@ -572,7 +572,8 @@ def test_a_pair_reads_both_smoothed_intensities(n, slots, tile, column, backend)
 
 def pair_of(case, backend, nl_length=PAIR_SMOOTHED):
     """Return a case's CNLSE, no two constants alike, and its field."""
-    members = MEMBERS[:, None] if case == "a sweep" else 1.0
+    sweep = case in ("a sweep", "a sweep of wells")
+    members = MEMBERS[:, None] if sweep else 1.0
     n2 = PHYSICS["n2"]
     changes = {
         "no loss": {"alpha": 0.0, "Isat": np.inf},
@@ -586,20 +587,28 @@ def pair_of(case, backend, nl_length=PAIR_SMOOTHED):
             "alpha": PHYSICS["alpha"] * members,
             "omega": RABI * members,
         },
+        # I_sat2 is made from Isat, so it takes the same factors
+        "a sweep of wells": {"Isat": PHYSICS["Isat"] * members},
     }.get(case, {})
     simu = make(CNLSE, backend, N, symmetric=False, n12=CROSS * n2, **changes)
     simu.n21 = CROSS_BACK * n2
     simu.delta_z, simu.nl_length = DZ, nl_length
-    if case == "wells":
-        well = np.exp(-(simu.XX**2 + 2 * simu.YY**2) / WAIST**2)
-        simu.V = (-WELL_DEPTH * well).astype(np.float32)
-        simu.V2 = -simu.V / 2
+    well = np.exp(-(simu.XX**2 + 2 * simu.YY**2) / WAIST**2)
+    match case:
+        case "wells":
+            simu.V = (-WELL_DEPTH * well).astype(np.float32)
+            simu.V2 = -simu.V / 2
+        case "a sweep of wells":
+            simu.V = (-WELL_DEPTH * well * MEMBERS).astype(np.float32)
+            simu.V2 = -simu.V[::-1] / 2
+        case "the second's well":
+            simu.V2 = (-WELL_DEPTH * well).astype(np.float32)
     r_sq = simu.XX**2 + (simu.YY - WAIST / 2) ** 2
     beam = np.exp(-r_sq / WAIST**2)
     field = np.stack([beam * np.exp(1j * TILT * simu.XX), beam**2])
     if case == "a batch":
         field = field * np.linspace(1, 2, 6).reshape(2, 3, 1, 1, 1)
-    elif case == "a sweep":
+    elif sweep:
         field = np.stack([field] * len(MEMBERS))
     return simu, field
 
@@ -614,6 +623,8 @@ PAIR_CASES = (
     "tall",
     "a batch",
     "a sweep",
+    "a sweep of wells",
+    "the second's well",
 )
 
 
@@ -634,6 +645,32 @@ def test_a_non_local_pair_gives_the_library_s_field(
     assert relative_l2(out, expected) < RUN_RTOL
     unsmoothed = stepped(local, field, splitting=splitting)
     assert relative_l2(unsmoothed, expected) > 100 * RUN_RTOL
+
+
+def counted_kernel(passes, name, *, kernel, launched, **defines):
+    """Return the passes' kernel, noting its name."""
+    launched.append(name)
+    return kernel(passes, name, **defines)
+
+
+@pytest.mark.parametrize(
+    ("case", "launches"), [("saturable loss", 2 * STEPS), ("no loss", STEPS + 1)]
+)
+def test_a_non_local_pair_merges_two_n_only_where_the_loss_does_not_saturate(
+    case, launches, backend, runs, monkeypatch
+):
+    """A Strang join takes one N of both halves, or two where their loss saturates."""
+    launched = []
+    counted = functools.partialmethod(
+        counted_kernel,
+        kernel=fused_kernels.FusedAxisPasses._kernel,
+        launched=launched,
+    )
+    monkeypatch.setattr(fused_kernels.FusedAxisPasses, "_kernel", counted)
+    simu, field = pair_of(case, backend)
+    stepped(simu, field, splitting=Splitting.STRANG)
+    assert runs == [STEPS], "the passes did not step it"
+    assert sum(name.startswith("pair_nonlocal") for name in launched) == launches
 
 
 @pytest.mark.parametrize("splitting", [Splitting.LIE, Splitting.STRANG])
