@@ -45,8 +45,9 @@ if TYPE_CHECKING:
 # Points per thread tried; the tiles and the layouts are the device's.
 SLOTS = (16, 8, 4, 2)
 # Bumped whenever a cached entry stops meaning what it meant. Both files take it:
-# "7" timed CUDA's RK4 columns while they spilled registers.
-CACHE_VERSION = "8"
+# "8" timed CUDA's non-local columns while they spilled registers, and a pair with a
+# Rabi coupling as one without.
+CACHE_VERSION = "9"
 # Launches before timing a candidate, steps while timing it, and rounds over all
 # of them, every other one in reverse order so a drifting load favours none.
 WARMUP_STEPS = 2
@@ -161,11 +162,12 @@ def _cache_key(kind: StepKind, device: "FusedAxisDevice") -> str:
     The axes tell a plane of lines from a batch of lines of the same shape;
     " V" a run with a potential, which reads it every step; ``stepped`` the
     passes; " fused" the library's step raced, where it has two; ``scheme`` the
-    step; " per axis" a race the one-axis passes are in.
+    step; " per axis" a race the one-axis passes are in; " twice" two N a step.
     """
     words = (" V" if kind.potential else "") + kind.stepped.value
     words += " fused" if kind.fused else ""
     words += kind.scheme.value + (" per axis" if kind.per_axis else "")
+    words += " twice" if kind.twice else ""
     return f"{'x'.join(map(str, kind.shape))} {kind.axes}D{words} {device.identity()}"
 
 
@@ -362,8 +364,9 @@ def _fastest(
 ) -> PassShape | None:
     """Return the fastest shape of a pass of length n, None where none runs.
 
-    The slots and layouts together, each at the widest tile that runs, then the
-    tile: the padding decides which planes win.
+    The slots and layouts together, each at the widest tile that runs: the padding
+    decides which planes win. Then, in that layout, the slots and tiles together: a
+    CUDA kernel that spills registers at its widest tile may be the fastest at another.
 
     Args:
         n (int): The length.
@@ -388,8 +391,13 @@ def _fastest(
         else:
             return None
     best = _race(widest, device)
-    tiled = [best._replace(tile=tile) for tile in tiles]
-    running = dict(_running(tiled, device, step_of, refused, steps))
+    if len(tiles) == 1:
+        return best
+    crossed = [
+        best._replace(slots=slots, tile=tile)
+        for slots, tile in itertools.product(SLOTS, tiles)
+    ]
+    running = dict(_running(crossed, device, step_of, refused, steps))
     return _race(running, device) if running else best
 
 

@@ -677,6 +677,19 @@ AXIS_STEPPERS: dict[Scheme, type[OneAxisStepper]] = {
 }
 
 
+def _steps_twice(segment: Segment, medium: Any, scheme: Scheme) -> bool:
+    """Whether two steps meet in N(a) then N(b), as the steppers' ``_join`` has them.
+
+    Where a Rabi rotation stands between the two, or N(b) smooths an intensity whose
+    profile N(a) changed; never in a Lie step, which has one N.
+    """
+    if scheme is Scheme.RK4 or not all(NONLINEAR_SHARES[segment.splitting]):
+        return False
+    pair = segment.coupling
+    turned = pair is not None and bool(np.any(pair.omega))
+    return turned or (scheme is Scheme.NONLOCAL and not _uniform_decay(medium))
+
+
 def _uniform_decay(medium: Any) -> bool:
     """Whether N(dz) scales a grid's intensity as a whole, so N(a) N(b) is N(a + b).
 
@@ -1108,6 +1121,7 @@ def _fused_axis_args(segment: Segment, device: FusedAxisDevice) -> tuple | None:
         fused=local and device.library_fuses(segment),
         scheme=scheme,
         per_axis=by_axis is not None,
+        twice=_steps_twice(segment, medium, scheme),
     )
     served = device.passes(kind)
     if served is None:
