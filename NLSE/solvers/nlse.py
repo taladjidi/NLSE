@@ -747,7 +747,9 @@ class NLSE(Propagator, StepSize, ChiRun, RungeKutta4):
                 per step, against the same energy rates the stability and
                 accuracy limits are built from. Either is capped where it would
                 leave the method's region of convergence, with a warning only for
-                a step given here. A negative step propagates backwards over z.
+                a step given here. Yoshida also holds it to the split-step limit
+                over YOSHIDA_SPAN, without a warning. A negative step propagates
+                backwards over z.
             plot (bool, optional): Plots the results. Defaults to False.
             splitting (Splitting, optional):
                 How the linear and nonlinear parts are composed, *not* the

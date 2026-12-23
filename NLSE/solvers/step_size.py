@@ -9,11 +9,7 @@ They are a mixin rather than functions taking a solver. CNLSE overrides
 function would have to be told that, where a method is simply overridden. What
 they need of the solver is what any of its methods need: its grid, its
 backend, its scaled potential and its precomputed constants. Nothing here
-writes to it except ``_dispersion_cache``, which is a cache.
-
-Splitting a class across files is a real cost, so this is the seam it is worth
-paying for: every method below is called by the ones below it or by the
-propagation loop, and nothing else in NLSE calls in.
+writes to it except its caches, ``_dispersion_cache`` and ``_probe_buffers``.
 """
 
 import math
