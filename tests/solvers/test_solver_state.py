@@ -18,6 +18,7 @@ from helpers import (
 )
 from NLSE import CNLSE, DDGPE, GPE, NLSE, Method, Splitting, progress
 from NLSE.backends import get_backend, list_available_backends
+from NLSE.backends.cpu import CPUBackend
 from NLSE.callbacks import adapt_delta_z
 from NLSE.solvers.nlse import DEFAULT_MIN_STEPS, DEFAULT_PHASE_PER_STEP
 from NLSE.solvers.run import HostStepper, Propagation
@@ -121,6 +122,7 @@ NORM_GROWTH_RTOL = 1e-4
 # The HostStepper.advance call a run is interrupted at: between two runs.
 INTERRUPTED_AT = 2
 HOST_ADVANCE = HostStepper.advance  # before any test patches it
+HOST_LOOP = CPUBackend.loop
 # What a verbose CPU run prints: Timing's line (NLSE/backends/backend.py),
 # between the blank lines _run_propagation puts around it.
 TIMING_LINE = re.compile(r"\nTime spent to solve : \S+ s \(CPU\)\n\n")
@@ -395,6 +397,12 @@ def recorded_advance(self, calls, field, n_steps, **flags):
     return HOST_ADVANCE(self, field, n_steps, **flags)
 
 
+def counted_loop(self, calls, step_fn):
+    """``CPUBackend.loop``, counting the call."""
+    calls.append(None)
+    return HOST_LOOP(self, step_fn)
+
+
 class TestRuns:
     """A run steps a run of steps at a time, the same whatever the runs."""
 
@@ -408,6 +416,31 @@ class TestRuns:
             for given in (unchanged, None)
         ]
         np.testing.assert_allclose(runs[0], runs[1], rtol=1e-12)
+
+    @pytest.mark.parametrize(
+        ("callback", "runs", "loops"),
+        [(None, [2] * 4, 1), (unchanged, [1] * 8, 8)],
+        ids=["no callback", "callback"],
+    )
+    def test_a_run_keeps_its_loop_until_a_callback(
+        self, monkeypatch, callback, runs, loops
+    ):
+        """One loop for all the runs, a loop a run where callbacks come between."""
+        advanced, made = [], []
+        monkeypatch.setattr(CPUBackend, "run_seconds", 0.0)
+        monkeypatch.setattr(
+            HostStepper,
+            "advance",
+            functools.partialmethod(recorded_advance, advanced),
+        )
+        monkeypatch.setattr(
+            CPUBackend, "loop", functools.partialmethod(counted_loop, made)
+        )
+        make_solver().out_field(
+            gaussian_input(), 1.6e-3, delta_z=2e-4, callback=callback
+        )
+        assert advanced == runs
+        assert len(made) == loops
 
     def test_ctrl_c_stops_a_run_and_the_next_runs_whole(self, monkeypatch):
         """Interrupted between two runs, the solver then runs as if never stopped."""

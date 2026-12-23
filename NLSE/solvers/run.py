@@ -198,9 +198,9 @@ class StepFactory:
 class HostStepper:
     """The ``Stepper`` of a segment no backend opened: the solver's own steps.
 
-    A run is its steps through the backend's ``execute_loop`` where they may
-    be (no drive, and a local medium or a backend that loops non-local
-    steps), else a step at a time, a drive's kick after each: a run's
+    A run is its steps through the backend's ``loop``, kept from run to run
+    until one opens, where they may be (no drive, and a local medium or a
+    backend that loops non-local steps), else a step at a time, a drive's kick after each: a run's
     opening adds the first step's opening half kick, and a run closed before
     the segment's end takes back the next step's. A merged Strang segment's
     steps are Lie bodies, bracketed by the half steps a run's opening and
@@ -248,7 +248,10 @@ class HostStepper:
                 merged, state[0], self._steps.A_sq, delta_z
             )
         if drive is None and self._looped:
-            solver._backend.execute_loop(self._step, n_steps)
+            # A run that opens follows callbacks, which may change what a step reads.
+            if opening or self._loop is None:
+                self._loop = solver._backend.loop(self._step)
+            self._loop.run(n_steps)
         else:
             for k in range(self._done, self._done + n_steps):
                 self._step()
@@ -273,6 +276,7 @@ class HostStepper:
             segment (Segment): The opened one, another delta_z, n_steps and drive.
         """
         self._step = self._steps(segment.delta_z, segment.splitting)
+        self._loop = None
         self._delta_z, self._merged = segment.delta_z, segment.merged
         self._drive = segment.drive
         self._n_steps, self._done = segment.n_steps, 0

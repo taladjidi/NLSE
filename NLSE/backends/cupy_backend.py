@@ -28,6 +28,7 @@ from ..kernels.templating import (
 from ..utils import __CUPY_AVAILABLE__, get_cuda_tuning_cache_path, say
 from .backend import (
     Backend,
+    Loop,
     Segment,
     Timing,
 )
@@ -46,6 +47,8 @@ from ..kernels.cupy_kernels import callback_steps
 from ..kernels.fused_axis import GRID_AXES, PassShape
 
 MS_PER_S = 1e3  # CUDA events time in milliseconds
+# Replays that pay for a capture, which costs about a step launched from Python.
+MIN_REPLAYS = 2
 # Rewrites a store callback's block. A launch rather than a host-to-device
 # copy, which a CUDA graph capture forbids from pageable memory: Yoshida's
 # sub-steps change the arguments within one captured step.
@@ -109,7 +112,7 @@ class _CuFFTPlan:
     def increment(self) -> Any:
         """Return the buffer an increment is transformed in, of the plan's shape.
 
-        Made at a run's first step that asks, before ``execute_loop`` captures
+        Made at a run's first step that asks, before a ``GraphLoop`` captures
         one, and freed when the run ends (``release_increment``): no step
         allocates, and no run keeps a field-sized buffer past its end.
         """
@@ -468,7 +471,7 @@ class CUPYBackend(Backend):
     open_segment steps a complex64 1D or 2D segment in its own fused-axis
     passes (kernels/cupy_fused_axis.py). At complex64 either path steps by
     increment (``NLSE._steps_by_increment``). Every other step runs on cuFFT, and
-    execute_loop captures it into a CUDA graph, which removes the launch
+    a GraphLoop captures it into a CUDA graph, which removes the launch
     overhead that fusion exists to amortize on the other GPU backends.
 
     The coupled and RK4 fusions below are declared all the same, because
@@ -568,7 +571,7 @@ class CUPYBackend(Backend):
 
         A callback that lacked memory in this run is tried again in the next.
 
-        Waits for the device first: a run stopped inside ``execute_loop`` leaves
+        Waits for the device first: a run stopped inside ``GraphLoop.run`` leaves
         launches queued on the buffer, and the pool would hand it out again.
         Frees them even where the wait raises (a run's sticky CUDA error).
         """
@@ -640,43 +643,65 @@ class CUPYBackend(Backend):
         """CUDA GPUs typically support double precision."""
         return True
 
-    def execute_loop(self, step_fn: Any, n_iters: int) -> None:
-        """Execute step_fn using CUDA graph capture/replay.
-
-        One warmup iteration runs normally to prime cuFFT plans and
-        JIT-compiled kernels. Then one iteration is captured into a
-        CUDA graph, and the remaining iterations replay that graph.
+    def loop(self, step_fn: Callable[[], Any]) -> "GraphLoop":
+        """Return a loop that replays step_fn from a CUDA graph.
 
         Args:
             step_fn (callable):
                 One propagation step (in-place on pre-allocated GPU arrays).
-            n_iters (int): Total number of iterations.
 
+        Returns:
+            GraphLoop: The step's loop.
         """
-        if n_iters < 3:
-            for _ in range(n_iters):
-                step_fn()
-            return
-
-        stream = cp.cuda.Stream(non_blocking=True)
-        # A non-blocking stream does not wait for the null stream: without this
-        # the first step would race the work queued before the loop, such as a
-        # Strang half-step or the partial step that ends a segment.
-        stream.wait_event(cp.cuda.get_current_stream().record())
-        with stream:
-            # Warmup: execute one step to prime cuFFT / lazy kernels
-            step_fn()
-            graph = _captured(stream, step_fn)
-            # Replay the captured graph for the remaining iterations
-            for _ in range(n_iters - 1):
-                graph.launch(stream)
-        stream.synchronize()
+        return GraphLoop(step_fn)
 
 
 def _wait_for_devices(devices: set) -> None:
     """Wait for all work queued on each device of a set of ids."""
     for device in devices:
         cp.cuda.Device(device).synchronize()
+
+
+class GraphLoop(Loop):
+    """A step replayed from a CUDA graph, captured once for all the loop's runs.
+
+    The first step runs as it is, to prime cuFFT's plans and the kernels. The graph
+    and the stream it was captured on are the loop's: the arrays a step makes come
+    from that stream's arena.
+    """
+
+    def __init__(self, step_fn: Callable[[], Any]) -> None:
+        super().__init__(step_fn)
+        self._warm = False
+        self._stream: Any = None
+        self._graph: Any = None
+
+    def run(self, n_steps: int) -> None:
+        """Take n_steps steps, replaying the graph where one is or pays.
+
+        Args:
+            n_steps (int): Number of steps.
+        """
+        replays = n_steps if self._warm else n_steps - 1
+        if self._graph is None and replays < MIN_REPLAYS:
+            super().run(n_steps)
+            self._warm = self._warm or n_steps > 0
+        else:
+            if self._stream is None:
+                self._stream = cp.cuda.Stream(non_blocking=True)
+            # A non-blocking stream does not wait for the null stream: without this
+            # the first step would race the work queued before the run, such as a
+            # Strang half-step or the partial step that ends a segment.
+            self._stream.wait_event(cp.cuda.get_current_stream().record())
+            with self._stream:
+                if not self._warm:
+                    self._step_fn()
+                    self._warm = True
+                if self._graph is None:
+                    self._graph = _captured(self._stream, self._step_fn)
+                for _ in range(replays):
+                    self._graph.launch(self._stream)
+            self._stream.synchronize()
 
 
 def _captured(stream: Any, step_fn: Any) -> Any:
