@@ -2,6 +2,7 @@
 
 import functools
 import math
+import subprocess
 import sys
 import warnings
 from unittest.mock import Mock
@@ -38,6 +39,22 @@ STEPS_AHEAD = (3, 5)
 # and the last, 10, so i (the steps before) 2, 5, 8 and 9.
 STEPS_AHEAD_CALLS = [2, 5, 8, 9]
 RUN_STEPS = 10  # L / DELTA_Z
+TURN_PAST_ROWS = 44  # points past one block, rows of the turned plane's source
+TURN_PAST_COLUMNS = 9  # points past two blocks, its columns
+TURN_SHIFT = -1.3e-5  # chi's size, dimensionless, subtracted while turning
+# Turns a plane of three blocks of rows, so over threads, while Python exits.
+TURN_AT_EXIT = """
+import atexit
+import numpy as np
+from NLSE import callbacks
+
+def turn(plane, turned):
+    callbacks._turn(plane, 0.0, turned)
+    print(np.array_equal(turned, plane.T))
+
+rows = 3 * callbacks.TURN_BLOCK
+atexit.register(turn, np.arange(2.0 * rows).reshape(2, rows), np.empty((rows, 2)))
+"""
 # Each scheme a run of steps ahead steps as a step a call does.
 AHEAD_SCHEMES = {
     "lie": {"splitting": Splitting.LIE},
@@ -936,3 +953,38 @@ def test_nonlocal_chi_without_alkalichi_says_how_to_install_it(monkeypatch):
         monkeypatch.setitem(sys.modules, name, None)
     with pytest.raises(ModuleNotFoundError, match="uv sync --group alkalichi"):
         callbacks.NonlocalChi(None, 1)
+
+
+@pytest.mark.parametrize(
+    "source, written",
+    [
+        (np.complex64, np.complex64),
+        (np.complex128, np.complex64),
+        (np.float64, np.float64),
+    ],
+)
+def test_a_plane_is_turned_block_by_block_to_the_bit(source, written):
+    """_turn writes the plane's transpose less the shift, past whole blocks too."""
+    shape = (
+        callbacks.TURN_BLOCK + TURN_PAST_ROWS,
+        2 * callbacks.TURN_BLOCK + TURN_PAST_COLUMNS,
+    )
+    rng = np.random.default_rng(3)
+    plane = (rng.normal(size=shape) + 1j * rng.normal(size=shape)).astype(np.complex128)
+    plane = (plane if np.issubdtype(source, np.complexfloating) else plane.real).astype(
+        source
+    )
+    turned = np.empty(shape[::-1], written)
+    callbacks._turn(plane, TURN_SHIFT, turned)
+    np.testing.assert_array_equal(
+        turned, np.subtract(plane.T, TURN_SHIFT, out=np.empty_like(turned))
+    )
+
+
+@pytest.mark.untraced
+def test_a_plane_is_turned_while_python_exits():
+    """_turn runs in an atexit handler, where an executor takes no work."""
+    result = subprocess.run(
+        [sys.executable, "-c", TURN_AT_EXIT], capture_output=True, text=True
+    )
+    assert result.stdout.split()[-1:] == ["True"], result.stderr

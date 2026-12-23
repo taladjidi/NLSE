@@ -2384,6 +2384,52 @@ new interleaved): 2048² 38.6 → 11.8 s (32.3 to 42.3 against 11.5 to 12.6), 10
 4.61 → 3.12 s (4.58 to 5.37 against 2.98 to 3.45). The solve is still about four
 fifths of the run.
 
+### A finer readout of chi keeps its transposition (2026-12-22, rejected)
+
+`NonlocalChi` hands alkalichi transposed planes, except on a square grid whose chi is
+read out where it is solved: there chi of a transposed intensity is chi's transpose.
+Dropping the turn on every square grid fails the turned-plane tests at 32² with a medium
+twice coarser, one beam and two (4 failed, 286 passed, M3 Max): the chi of two beams
+moves by up to 5.7 % of its local value in `complex128`. The readout interpolates along
+one axis, then the other, with only the stencil points inside the cell wall, so near the
+wall the order of the axes shows. The turn stays.
+
+### NonlocalChi turns its host planes over threads (2026-12-22)
+
+**Problem.** On a grid that is turned for alkalichi, each slab transposed two planes a
+beam in one numpy call each, chi on the way out and the intensity on the way in (inside
+alkalichi, which copies a strided view). Such a call reads a column a row, a cache miss
+a point: at 2048² chi took 116 ms a slab for two beams, a quarter of the run.
+
+**Change.** The host turns a plane in blocks of 256 points, rows of blocks shared by the
+threads, to the same bits; the intensity reaches alkalichi contiguous. A plane on the
+device is turned there, as before. The threads are plain ones: an executor takes no work
+once Python is exiting, and costs a grid of one block 0.1 ms. One plane into
+`complex64`, median of 15 (range), ms, by `benchmarks/chi_turn.py`:
+
+| | 2048², `complex64` | 2048², `complex128` | 4096², `complex64` |
+|---|---|---|---|
+| one numpy call | 12.4 (11.6 to 16.9) | 28.9 (15.3 to 69.8) | 82.2 (65.2 to 131.5) |
+| blocks of 256, 1 thread | 6.37 (6.17 to 6.99) | 11.8 (9.2 to 14.2) | 31.2 (30.2 to 34.1) |
+| 4 threads | 3.21 (3.14 to 3.97) | 3.80 (3.64 to 5.89) | 12.9 (11.6 to 13.7) |
+| 8 threads | 2.30 (1.78 to 3.25) | 2.86 (2.44 to 3.53) | 7.21 (6.62 to 7.65) |
+| 16 threads, the default | 2.27 (1.87 to 2.72) | 2.85 (2.42 to 4.42) | 7.38 (6.38 to 7.61) |
+| no transposition, 1 thread | 0.71 (0.63 to 1.73) | 2.53 (2.51 to 2.55) | 2.43 (2.41 to 4.11) |
+
+**Numbers**, whole runs, `complex64`, medium four times coarser, median of three
+processes a side (range), old and new interleaved. These were timed with an executor's
+threads, before the plain ones replaced it:
+
+| | before | after | |
+|---|---|---|---|
+| two beams, 2048², MLX, Metal solve | 4.07 s (4.07 to 4.16) | 2.81 (2.80 to 2.81) | 1.45x |
+| two beams, 1024², MLX, Metal solve | 0.812 (0.809 to 0.814) | 0.723 (0.722 to 0.724) | 1.12x |
+| one beam, 2048², MLX, Metal solve | 1.50 (1.43 to 1.53) | 1.05 (1.05 to 1.06) | 1.43x |
+| one beam, 2048², CPU, native solve | 2.53 (2.43 to 2.59) | 2.15 (2.04 to 2.16) | 1.18x |
+
+For two beams at 2048², setting chi goes from 1042 to 176 ms over 9 slabs and the solve,
+with alkalichi's copies, from 2356 to 1988. M3 Max.
+
 ### A grid medium: what it costs, and what a scalar run pays for it (2026-12-09)
 
 `alpha`, `n2`, `Isat` and their coupled twins may be arrays of the grid's shape. Each

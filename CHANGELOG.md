@@ -115,6 +115,12 @@ Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11
   `simu.V2` as CuPy arrays, as with one beam.
 - **`NonlocalChi` does a fifth to a third of the host work around a two-beam
   solve**: 125 to 21-36 ms a slab at 2048² (MLX, M3 Max).
+- **A vapour run on a grid finer than its medium takes less time on the Mac and the
+  CPU** (`NonlocalChi`): the planes it exchanges with alkalichi are transposed over
+  threads, to the same bits. At 2048², medium four times coarser, two beams go from
+  4.07 to 2.81 s and one from 1.50 to 1.05 on MLX, one from 2.53 to 2.15 on the CPU
+  (M3 Max, `complex64`; [the
+  log](docs/optimization-log.md#nonlocalchi-turns-its-host-planes-over-threads-2026-12-22)).
 - **`import NLSE` takes 0.20 s instead of 0.46** (M3 Max): pyplot loads at the
   first plot, most of SciPy at its first use. A script that relied on it to
   import `matplotlib.pyplot` or `matplotlib.style` has to import them itself.
@@ -239,7 +245,7 @@ Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11
   callback that does not read the field, 20000 steps at 256² peaked 811 MiB
   above the warm-up; the field's evaluation now starts every 16 runs (88 MiB).
 - **`NonlocalChi` no longer takes an unsolved slab for a converged one where
-  the beam is absorbed.** `uv.lock` pins alkalichi `9e401633` (`8e939f0` in
+  the beam is absorbed.** `uv.lock` pins alkalichi `c3269829` (`8e939f0` in
   6.0.1): on a slab whose drive is tiny
   (down to 1e-19 in a dark march) the float32 residual of its Metal plane
   and CUDA solves underflowed to 0 and was accepted, returning the thermal
@@ -247,7 +253,9 @@ Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11
   of 26 (0.218 to 0.018 s a scan point); the graded velocity mesh and the
   CUDA solve's coarse block land in the same pin, and so does a large plane
   slab solved on the window's pixels alone on the CPU and CUDA (alkalichi's
-  timing, two beams at 256², M3 Max, CPU: 887 to 682 ms a marched slab).
+  timing, two beams at 256², M3 Max, CPU: 887 to 682 ms a marched slab) and a
+  host intensity averaged over strided views (alkalichi's timing, turned
+  2048² `float64` four times coarser: 61.5 to 5.3 ms on the M3 Max).
 - **`NonlocalChi` under CUPY no longer raises at the first slab.** It took a
   `TypeError` on a window-sized CuPy intensity in 6.0.0 and 6.0.1: alkalichi
   `5844853` reads a device intensity through `ak_cuda_copy` instead of
