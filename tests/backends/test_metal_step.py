@@ -194,21 +194,17 @@ def nonlinear_reference(
 ) -> np.ndarray:
     """Return one nonlinear application in complex128: kernels.cl's model.
 
-    The solved arm for ``|2 alpha dz| <= 0.1``, the frozen one past it; alpha,
-    g and inv_isat may be grids, all of one arm. ``intensity`` is what the
-    interaction reads; None is ``|field|^2``.
+    The solved arm where ``|2 alpha dz| <= 0.1``, the frozen one past it, point by
+    point; alpha, g and inv_isat may be grids. ``intensity`` is what the interaction
+    reads; None is ``|field|^2``.
     """
     a = field.astype(np.complex128)
     intensity = np.abs(a) ** 2 if intensity is None else intensity
     sat = 1 / (1 + inv_isat * intensity)
     u = 2 * alpha * dz
-    if np.all(alpha == 0):
-        P, decay = sat, 1.0
-    elif np.all(np.abs(u) <= 0.1):
-        P = loss_saturation(sat, u)
-        decay = np.sqrt(1 - P * u)
-    else:
-        P, decay = sat, np.exp(-alpha * sat * dz)
+    solved = np.abs(u) <= 0.1
+    P = np.where(solved, loss_saturation(sat, u), sat)
+    decay = np.where(solved, np.sqrt(1 - P * u), np.exp(-alpha * sat * dz))
     v = np.zeros_like(intensity) if potential is None else potential
     phase = dz * (g * intensity * P + np.real(v))
     decay = decay * np.exp(-dz * np.imag(v))
@@ -2035,17 +2031,25 @@ FUSED_SPLITTINGS = {
     "yoshida": ((), (1.3, -0.8, 0.9), 0.4, -0.4),
     "yoshida halves": ((0.7, -0.4, 0.5), (0.6, -0.4, 0.4), 0.0, 0.0),
 }
-# id: (potential kind, alpha, grid medium, non-local response).
+# id: (potential kind, alpha, grid medium, non-local response, inv_isat).
 FUSED_FORMS = {
-    "kerr": (PotentialKind.NONE, 0.0, False, 0),
-    "real V, loss": (PotentialKind.REAL, LOSS_ALPHA, False, 0),
-    "complex V": (PotentialKind.COMPLEX, 0.0, False, 0),
-    "frozen loss": (PotentialKind.NONE, FROZEN_U / NL_DZ, False, 0),
-    "grid medium, real V": (PotentialKind.REAL, LOSS_ALPHA, True, 0),
-    "non-local": (PotentialKind.NONE, 0.0, False, 1),
-    "non-local, loss": (PotentialKind.NONE, LOSS_ALPHA, False, 1),
-    "non-local, complex V": (PotentialKind.COMPLEX, 0.0, False, 1),
-    "non-local, grid medium, real V": (PotentialKind.REAL, LOSS_ALPHA, True, 1),
+    "kerr": (PotentialKind.NONE, 0.0, False, 0, NL_INV_ISAT),
+    "real V, loss": (PotentialKind.REAL, LOSS_ALPHA, False, 0, NL_INV_ISAT),
+    "complex V": (PotentialKind.COMPLEX, 0.0, False, 0, NL_INV_ISAT),
+    "frozen loss": (PotentialKind.NONE, FROZEN_U / NL_DZ, False, 0, NL_INV_ISAT),
+    "grid medium, real V": (PotentialKind.REAL, LOSS_ALPHA, True, 0, NL_INV_ISAT),
+    "non-local": (PotentialKind.NONE, 0.0, False, 1, NL_INV_ISAT),
+    "non-local, loss": (PotentialKind.NONE, LOSS_ALPHA, False, 1, NL_INV_ISAT),
+    "non-local, complex V": (PotentialKind.COMPLEX, 0.0, False, 1, NL_INV_ISAT),
+    "non-local, grid medium, real V": (
+        PotentialKind.REAL,
+        LOSS_ALPHA,
+        True,
+        1,
+        NL_INV_ISAT,
+    ),
+    "non-local, uniform loss": (PotentialKind.NONE, LOSS_ALPHA, False, 1, 0.0),
+    "non-local, grid loss": (PotentialKind.NONE, FROZEN_U / NL_DZ, True, 1, 0.0),
 }
 
 
@@ -2122,7 +2126,7 @@ def nonlinear_length(a, dz, *, response, **medium) -> np.ndarray:
 @pytest.mark.parametrize("form", FUSED_FORMS)
 def test_a_fused_run_matches_numpy(form, splitting):
     """Each member against complex128: its own g and medium, the lengths in order."""
-    kind, alpha, grid_medium, nonlocal_response = FUSED_FORMS[form]
+    kind, alpha, grid_medium, nonlocal_response, inv_isat = FUSED_FORMS[form]
     before, after, open_dz, close_dz = FUSED_SPLITTINGS[splitting]
     rng = np.random.default_rng(22)
     fields = np.stack([random_field(m) for m in range(BATCH)])
@@ -2136,7 +2140,7 @@ def test_a_fused_run_matches_numpy(form, splitting):
     try:
         response = fill_response(step) if nonlocal_response else None
         step.members()[...] = np.stack(
-            [np.full(BATCH, alpha), gs, np.full(BATCH, NL_INV_ISAT)], 1
+            [np.full(BATCH, alpha), gs, np.full(BATCH, inv_isat)], 1
         )
         if grid_medium:
             alphas *= rng.random(alphas.shape, dtype=np.float32)
@@ -2165,6 +2169,7 @@ def test_a_fused_run_matches_numpy(form, splitting):
             potential=None if kind == PotentialKind.NONE else potential[m],
             alpha=alphas[m],
             g=gs[m],
+            inv_isat=inv_isat,
         )
         propagators = [np.outer(rows, columns) for rows, columns in factors]
         expected = split_reference(fields[m], propagators, params, turn)
@@ -2192,17 +2197,21 @@ def test_a_fused_batch_steps_each_member_bitwise_as_a_lone_plane():
 
 
 @pytest.mark.parametrize(
-    ("nonlocal_response", "opening", "passes"),
+    ("nonlocal_response", "before", "open_dz", "opening", "passes"),
     [
-        (0, ["nonlinear"], ["columns", "lines"]),
-        (1, NONLOCAL_LINES, NONLOCAL_COLUMNS + NONLOCAL_LINES),
+        (0, (), NL_DZ / 2, ["nonlinear"], ["columns", "lines"]),
+        (1, (), NL_DZ / 2, NONLOCAL_LINES, NONLOCAL_COLUMNS + NONLOCAL_LINES),
+        (1, (NL_DZ / 2,), 0.0, NONLOCAL_LINES, NONLOCAL_COLUMNS + NONLOCAL_LINES),
     ],
-    ids=["local", "non-local"],
+    ids=["local", "non-local", "non-local halves"],
 )
 def test_a_fused_step_is_its_passes_and_steps_as_unprofiled(
-    nonlocal_response, opening, passes
+    nonlocal_response, before, open_dz, opening, passes
 ):
-    """Strang merged, 2 passes a step, 3 non-local ones; no kernel is filled."""
+    """Strang merged or as halves that meet: 2 passes a step, 3 non-local ones.
+
+    No kernel is filled.
+    """
     field = random_field()
     step = MetalStep((NY, NX), fused_columns=FUSED_COLUMNS)
     try:
@@ -2211,8 +2220,9 @@ def test_a_fused_step_is_its_passes_and_steps_as_unprofiled(
         step.members()[...] = (0.0, NL_G, NL_INV_ISAT)
         params = run_params(
             PROFILED_STEPS,
-            after=(NL_DZ,),
-            open_dz=NL_DZ / 2,
+            after=(NL_DZ / 2,) if before else (NL_DZ,),
+            before=before,
+            open_dz=open_dz,
             nonlocal_response=nonlocal_response,
             serial=metal_step.new_serial(),
         )

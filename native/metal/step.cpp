@@ -1903,7 +1903,8 @@ static Pending line_lengths(const nlse_metal_run_params& p, int step, int j) {
 }
 
 // Whether p's loss scales a member's |A|^2 as a whole, so that N(a) then N(b) is N(a + b) on one smoothing: no
-// Im V, and alpha 0 or without saturation.
+// Im V, and alpha 0 or without saturation. Exact while |2 alpha dz| of the summed length is under
+// NLSE_LOSS_SOLVED_LIMIT, as a solver's is (LOSS_PER_STEP_LIMIT).
 static bool uniform_decay(const nlse_metal_step* s, const nlse_metal_run_params& p) {
     const float* values = (const float*)s->members->contents();
     const bool saturates = p.maps[NLSE_METAL_MAP_INV_ISAT] != nullptr;

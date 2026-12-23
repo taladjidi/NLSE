@@ -343,9 +343,10 @@ three passes a length of the interaction: the first ends a linear sub-step and
 transforms the intensity along the same axis, the second smooths it along the
 other axis, the third inverts it, applies the interaction and begins the next
 sub-step. Consecutive sub-steps swap the two axes, so none is transformed twice. The
-tuner times them against VkFFT's step without interaction, once per grid for a
+tuner times the two passes against VkFFT's step without interaction, once per grid for a
 lone plane and once for a batch, and takes them where they are 5% faster
-(`metal_tuning.NATIVE_MARGIN`).
+(`metal_tuning.NATIVE_MARGIN`). At the first scalar non-local run it times the three
+passes in the same way, on column counts of their own.
 
 Elsewhere a lone plane on the separable propagator runs each linear sub-step as
 one VkFFT convolution, the transforms and the product fused, on a full propagator

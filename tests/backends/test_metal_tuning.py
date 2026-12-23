@@ -583,6 +583,31 @@ def test_an_rk4_entry_stands_beside_the_split_steps(monkeypatch):
     assert len(entries()) == 2
 
 
+def test_a_non_local_run_has_an_entry_of_its_own(monkeypatch):
+    """Beside the split step's and RK4's of the grid, timed on the smoothed step."""
+
+    def time_candidate(grid, planes, candidate, nonlocal_response=0):
+        best = 8 if nonlocal_response else 4
+        return 0.5 if candidate.fused_columns == best else 1.0
+
+    monkeypatch.setattr(metal_tuning, "_time_candidate", time_candidate)
+    monkeypatch.setattr(
+        metal_tuning,
+        "_time_rk4",
+        lambda grid, planes, c: 0.5 if c.fused_columns == 2 else 1.0,
+    )
+    tuners = (
+        metal_tuning.setting,
+        metal_tuning.nonlocal_setting,
+        metal_tuning.rk4_setting,
+    )
+    chosen = [tuner((NY, NX)) for tuner in tuners]
+    assert [setting.fused_columns for setting in chosen] == [4, 8, 2]
+    metal_tuning._SETTLED.clear()  # as a new process
+    assert [tuner((NY, NX)) for tuner in tuners] == chosen
+    assert len(entries()) == len(tuners)
+
+
 def test_a_grid_without_fused_columns_times_no_rk4(rk4_times):
     """A volume takes none: the full operator, nothing timed or cached."""
     assert metal_tuning.rk4_setting((NY, NX, NZ)) == WHOLE
@@ -613,9 +638,9 @@ def test_a_per_axis_context_is_made_of_rk4_s_setting_and_kept(monkeypatch):
     """Its own context, beside the split step's on the same grid."""
     monkeypatch.setattr(metal_tuning, "setting", lambda grid, batch: FUSED)
     monkeypatch.setattr(metal_tuning, "rk4_setting", lambda grid, batch: WHOLE)
-    step = metal_tuning.tuned_step((NY, NX), per_axis=True)
+    step = metal_tuning.tuned_step((NY, NX), choose=metal_tuning.rk4_setting)
     assert step.fused_columns == 0
-    assert metal_tuning.tuned_step((NY, NX), per_axis=True) is step
+    assert metal_tuning.tuned_step((NY, NX), choose=metal_tuning.rk4_setting) is step
     split = metal_tuning.tuned_step((NY, NX))
     assert split is not step
     assert split.fused_columns == FUSED.fused_columns
@@ -625,7 +650,7 @@ def test_a_grid_without_fused_columns_keeps_one_context(monkeypatch):
     """Its RK4 runs share the split step's: the same setting, held once."""
     monkeypatch.setattr(metal_tuning, "setting", lambda grid, batch: WHOLE)
     split = metal_tuning.tuned_step((48, 40))
-    assert metal_tuning.tuned_step((48, 40), per_axis=True) is split
+    assert metal_tuning.tuned_step((48, 40), choose=metal_tuning.rk4_setting) is split
 
 
 @pytest.mark.parametrize("planes", [1, metal_tuning.BATCHED_PLANES])
@@ -633,6 +658,14 @@ def test_a_grid_without_fused_columns_keeps_one_context(monkeypatch):
 def test_both_rk4_operators_time_a_plane(candidate, planes):
     """Each operator's steps run and take a finite time."""
     seconds = metal_tuning._time_rk4((NY, NX), planes, candidate)
+    assert 0 < seconds < math.inf
+
+
+@pytest.mark.parametrize("planes", [1, metal_tuning.BATCHED_PLANES])
+@pytest.mark.parametrize("candidate", [metal_tuning.Setting(8), FUSED])
+def test_both_non_local_steps_time_a_plane(candidate, planes):
+    """VkFFT's smoothing and the passes' run and take a finite time."""
+    seconds = metal_tuning._time_candidate((NY, NX), planes, candidate, 1)
     assert 0 < seconds < math.inf
 
 
