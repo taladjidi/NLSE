@@ -45,8 +45,9 @@ if TYPE_CHECKING:
 # Points per thread tried; the tiles and the layouts are the device's.
 SLOTS = (16, 8, 4, 2)
 # Bumped whenever a cached entry stops meaning what it meant. Both files take it:
-# "7" timed CUDA's RK4 columns while they spilled registers.
-CACHE_VERSION = "8"
+# "8" timed CUDA's non-local columns while they spilled registers, and a pair with a
+# Rabi coupling as one without.
+CACHE_VERSION = "9"
 # Launches before timing a candidate, steps while timing it, and rounds over all
 # of them, every other one in reverse order so a drifting load favours none.
 WARMUP_STEPS = 2
@@ -61,8 +62,8 @@ TUNE_SECONDS = 5e-3
 FINAL_SECONDS = 0.1
 FINAL_SHARE = 0.95
 # s to wait for another process's measurement: three times the longest of a grid
-# (20 s, OpenCL on an RTX 3050 with the driver's build cache empty).
-LOCK_WAIT = 60.0
+# (at most 69 s, RK4 at 4096² in OpenCL on an RTX 3050, the driver's cache empty).
+LOCK_WAIT = 200.0
 
 # Choices settled in this process, by cache directory and key: measured, even
 # uncached or forced, or read from the cache, once a process.
@@ -114,7 +115,9 @@ def _passes_of(kind: StepKind, device: "FusedAxisDevice") -> list[tuple]:
         device (FusedAxisDevice): Whose tiles they are.
     """
     names = ("line", "column", "middle")[: kind.axes]
-    tiles = ((kind.stepped.lines,), device.tiles, device.tiles)
+    # a non-local pair's line passes take its two fields in turn, not in two halves
+    lines = 1 if kind.scheme is Scheme.NONLOCAL else kind.stepped.lines
+    tiles = ((lines,), device.tiles, device.tiles)
     return list(zip(names, reversed(kind.shape), tiles))
 
 
@@ -159,11 +162,13 @@ def _cache_key(kind: StepKind, device: "FusedAxisDevice") -> str:
     The axes tell a plane of lines from a batch of lines of the same shape;
     " V" a run with a potential, which reads it every step; ``stepped`` the
     passes; " fused" the library's step raced, where it has two; ``scheme`` the
-    step; " per axis" a race the one-axis passes are in.
+    step; " per axis" a race the one-axis passes are in; " twice" two N a step;
+    " turned" a Rabi rotation after N.
     """
     words = (" V" if kind.potential else "") + kind.stepped.value
     words += " fused" if kind.fused else ""
     words += kind.scheme.value + (" per axis" if kind.per_axis else "")
+    words += (" twice" if kind.twice else "") + (" turned" if kind.turned else "")
     return f"{'x'.join(map(str, kind.shape))} {kind.axes}D{words} {device.identity()}"
 
 
@@ -360,8 +365,9 @@ def _fastest(
 ) -> PassShape | None:
     """Return the fastest shape of a pass of length n, None where none runs.
 
-    The slots and layouts together, each at the widest tile that runs, then the
-    tile: the padding decides which planes win.
+    The slots and layouts together, each at the widest tile that runs: the padding
+    decides which planes win. Then, in that layout, the slots and tiles together: a
+    CUDA kernel that spills registers at its widest tile may be the fastest at another.
 
     Args:
         n (int): The length.
@@ -386,8 +392,13 @@ def _fastest(
         else:
             return None
     best = _race(widest, device)
-    tiled = [best._replace(tile=tile) for tile in tiles]
-    running = dict(_running(tiled, device, step_of, refused, steps))
+    if len(tiles) == 1:
+        return best
+    crossed = [
+        best._replace(slots=slots, tile=tile)
+        for slots, tile in itertools.product(SLOTS, tiles)
+    ]
+    running = dict(_running(crossed, device, step_of, refused, steps))
     return _race(running, device) if running else best
 
 

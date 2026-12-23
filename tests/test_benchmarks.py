@@ -18,7 +18,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 from NLSE import NLSE, Method, Splitting
-from NLSE.backends import cpu_tuning, list_available_backends
+from NLSE.backends import cpu_tuning, get_backend, list_available_backends
+from NLSE.backends.cpu import CPUBackend
 from NLSE.kernels import cpu as cpu_kernels, templating
 
 BENCHMARKS = Path(__file__).resolve().parent.parent / "benchmarks"
@@ -266,6 +267,20 @@ def test_the_tracer_follows_a_run_step_by_step(backend, method):
     steps = recorder.calls[trace_solvers.STEP_KEY]
     assert steps == trace_solvers.STEPS
     assert recorder.calls.total() - steps >= trace_solvers.STEPS
+
+
+def refused_loop(self, step_fn):
+    """A backend's own loop, which stepping from Python must not reach."""
+    raise AssertionError("the backend's own loop was taken")
+
+
+def test_stepping_without_a_graph_takes_no_loop_of_the_backend(monkeypatch):
+    """Under ``without_cuda_graph``, every step of a loop is a Python call."""
+    monkeypatch.setattr(CPUBackend, "loop", refused_loop)
+    backend, calls = get_backend("CPU"), []
+    with trace_solvers.without_cuda_graph(backend):
+        backend.execute_loop(partial(calls.append, None), 3)
+    assert len(calls) == 3
 
 
 def test_the_tracer_refuses_a_run_whose_step_was_lowered(monkeypatch):

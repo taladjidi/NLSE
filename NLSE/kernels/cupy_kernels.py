@@ -667,7 +667,7 @@ class CUDAKernels:
         A <- [A +] (T (multiplier * (T (scale * A)))) / scale over A's last
         axis, as kernels/cpu.py's: two launches of shared_source/radial_product.h.
         Not cuBLAS: faster on its own from 2 rows at N >= 2048, but CuPy refuses
-        it inside the CUDA graph execute_loop captures (docs/optimization-log.md).
+        it inside the CUDA graph a GraphLoop captures (docs/optimization-log.md).
 
         Args:
             A (cp.ndarray): Field (..., nodes), modified in place.

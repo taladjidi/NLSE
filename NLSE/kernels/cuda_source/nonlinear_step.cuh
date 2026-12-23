@@ -88,14 +88,16 @@ __device__ inline void rabi_rotate(
 }
 
 // One point of a coupled pair's step, in place: each component's interaction,
-// potential and loss, the saturation shared; solved where nlse_pair_solved, the
-// interaction then seeing both intensities at their mean over the step.
-// coupled_nl_prop_c (kernels.cu) and
-// the coupled passes (fused_axis.h) both run it. idx indexes both potentials.
+// potential and loss, the saturation shared, at the intensities sq1 and sq2: its own,
+// or a non-local response's. Solved where nlse_pair_solved, the interaction then seeing
+// both at their mean over the step. coupled_nl_prop_c (kernels.cu) and the coupled
+// passes (fused_axis.h) both run it. idx indexes both potentials.
 // {{VBLOCK}}
 __device__ inline void nlse_coupled_element(
     {{FP2_TYPE}}* a1,
     {{FP2_TYPE}}* a2,
+    {{FP_TYPE}} sq1,
+    {{FP_TYPE}} sq2,
     V_ARG(V1)
     V_ARG(V2)
     const unsigned long long idx,
@@ -116,8 +118,6 @@ __device__ inline void nlse_coupled_element(
     {{FP_TYPE}} alpha2_left = solved ? ({{FP_TYPE}})0.0 : alpha2;
     {{FP_TYPE}} d1 = ({{FP_TYPE}})0.0;
     {{FP_TYPE}} d2 = ({{FP_TYPE}})0.0;
-    {{FP_TYPE}} sq1 = a1->x * a1->x + a1->y * a1->y;
-    {{FP_TYPE}} sq2 = a2->x * a2->x + a2->y * a2->y;
     {{FP_TYPE}} sat = ({{FP_TYPE}})1.0 / (({{FP_TYPE}})1.0 + sq1 / Isat1 + sq2 / Isat2);
     if (solved) {
         sat = nlse_pair_saturation(sat, sq1 / Isat1, sq2 / Isat2, u1, u2);

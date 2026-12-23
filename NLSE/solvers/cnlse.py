@@ -1096,8 +1096,9 @@ class CNLSE(NLSE):
         """
         taken = self._backend.takes_component_factors
         factors = functools.partial(self._plane_factors, step) if taken else None
+        increments = functools.partial(self._axis_increments, step)
         built = self._built_now(step) is not None
-        return LinearStep(delta_z, step, step.unnorm, factors, built=built)
+        return LinearStep(delta_z, step, step.unnorm, factors, increments, built)
 
     def _native_coupling(self) -> Coupling:
         """Return the second component's constants and the cross terms, per component."""

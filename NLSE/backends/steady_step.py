@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 import numpy as np
 
 from ..kernels import fused_axis as fa
-from ..kernels.templating import Rk4StageMode
+from ..kernels.templating import Rk4StageMode, rabi_rotation_terms
 from .backend import Splitting
 
 if TYPE_CHECKING:
@@ -25,9 +25,11 @@ if TYPE_CHECKING:
 TUNE_DZ = 1.0  # m
 TUNE_MEDIUM = (0.0, 1.0, 1.0)  # (alpha, g, Isat)
 TUNE_PAIR = (0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0)  # as fa.PAIR_CONSTANTS
+TUNE_HALF_OMEGA = 1.0  # rad/m, of a pair's Rabi rotation
 # The RK4 stage each axis's shape is timed in: the two add to the slopes' sum, where
 # the first sets it and the last spends it.
 LINE_STAGE, COLUMN_STAGE = 2, 3
+LINE_JOINS = 2  # of a timed launch of lines: a step's one, then the closing one
 
 
 class Scheme(enum.Enum):
@@ -51,7 +53,12 @@ class StepKind:
             inside its transform, where it has the two (``library_fuses``).
         scheme (Scheme): The step repeated.
         per_axis (bool): Whether passes of one axis each may take it: one field on a
-            grid or a volume, its linear step known as an increment per axis.
+            grid or a volume, or a non-local pair on a grid, its linear step known as
+            an increment per axis.
+        twice (bool): Whether two steps meet in N(a) then N(b), and not in one
+            N(a + b): the fastest shape may differ.
+        turned (bool): Whether a Rabi rotation follows a pair's N, the first of
+            two where taken ``twice``.
     """
 
     shape: tuple
@@ -61,6 +68,8 @@ class StepKind:
     fused: bool = False
     scheme: Scheme = Scheme.LOCAL
     per_axis: bool = False
+    twice: bool = False
+    turned: bool = False
 
     @property
     def component(self) -> tuple:
@@ -87,7 +96,7 @@ class Body(NamedTuple):
 
 
 class SteadyStep:
-    """A step without Rabi coupling, loss or drive, on a field of zeros.
+    """A step without loss or drive, on a field of zeros.
 
     Attributes:
         device (FusedAxisDevice): Whose passes, and backend's own path.
@@ -106,6 +115,7 @@ class SteadyStep:
             kind (StepKind): What to step.
         """
         self.device, self.kind = device, kind
+        self._tables: dict[int, Any] = {}
         self.field = self.zeros(kind.shape)
         self.V = None
         if kind.potential:
@@ -114,9 +124,19 @@ class SteadyStep:
         if kind.stepped is fa.Stepped.FIELD:
             self.medium = fa.KerrMedium(flat, np.array([TUNE_MEDIUM], np.float32))
         else:
-            pairs = math.prod(kind.component[: -kind.axes])
-            rows = device.upload(np.array([TUNE_PAIR] * pairs, np.float32))
+            rows = device.upload(np.array([TUNE_PAIR] * self.pairs, np.float32))
             self.medium = fa.PairMedium(flat, flat, rows)
+
+    @property
+    def pairs(self) -> int:
+        """Coupled pairs in the field."""
+        return math.prod(self.kind.component[: -self.kind.axes])
+
+    @functools.cached_property
+    def turns(self) -> Any:
+        """Each pair's Rabi rotation, as ``fa.PairJoin`` takes it."""
+        turn = rabi_rotation_terms(TUNE_HALF_OMEGA * TUNE_DZ)
+        return self.device.upload(np.array([turn] * self.pairs, np.float32))
 
     @property
     def line_steps(self) -> int:
@@ -133,6 +153,19 @@ class SteadyStep:
     def real_zeros(self, shape: tuple) -> Any:
         """Return a float32 array of zeros."""
         return self.device.backend.allocate_real_field(shape, np.float32)
+
+    def factors(self, points: int) -> Any:
+        """Return an axis's factors, zeros: one table a length, kept.
+
+        The shapes raced read the same one: a CUDA line's time can move by 15 % with the
+        address of its table alone.
+
+        Args:
+            points (int): The axis's length, times the lines a pass steps together.
+        """
+        if points not in self._tables:
+            self._tables[points] = self.zeros((points,))
+        return self._tables[points]
 
     def increment(self) -> Any:
         """Return an increment on the grid, a pair's of its two components."""
@@ -173,7 +206,7 @@ class SteadyStep:
         return Body(self.device.checked(step, plan), looped=looped)
 
     def _pair_on_library(self, plan: Any) -> Callable[[], Any]:
-        """Return a coupled pair's Lie step."""
+        """Return a coupled pair's step: Lie's, or Strang's where N is taken twice."""
         return functools.partial(
             self.device.backend.kernels.split_step_coupled_fused,
             self.field,
@@ -182,17 +215,23 @@ class SteadyStep:
             self.V,
             TUNE_DZ,
             *TUNE_PAIR,
-            Splitting.LIE,
+            Splitting.STRANG if self.kind.twice else Splitting.LIE,
             plan,
+            omega=TUNE_HALF_OMEGA if self.kind.turned else None,
             unnorm_ifft=True,
         )
 
     def _nonlocal_on_library(self, plan: Any) -> Callable[[], None]:
-        """Return a Lie step by the smoothed intensity, ``NLSE._split_step``'s."""
+        """Return a step by the smoothed intensity, the solver's ``_split_step``.
+
+        A Lie step, or a Strang one that takes its N ``twice``.
+        """
         kernels, field = self.device.backend.kernels, self.field
         A_sq = self.real_zeros(field.shape)
         alpha, g, Isat = TUNE_MEDIUM
-        if self.V is None:
+        if self.kind.stepped is fa.Stepped.PAIR:
+            nonlinear = functools.partial(self._interact_pair, A_sq)
+        elif self.V is None:
             nonlinear = functools.partial(
                 kernels.nl_prop_without_V, field, A_sq, TUNE_DZ, alpha, g, Isat
             )
@@ -200,18 +239,55 @@ class SteadyStep:
             nonlinear = functools.partial(
                 kernels.nl_prop, field, A_sq, TUNE_DZ, alpha, self.V, g, Isat
             )
-        return functools.partial(
-            in_turn,
-            functools.partial(
-                kernels.linear_increment_step,
-                field,
-                self.increment(),
-                plan,
-                unnorm_ifft=True,
-            ),
-            functools.partial(_smooth, kernels, field, A_sq, self.increment(), plan),
-            nonlinear,
+        linear = functools.partial(
+            kernels.linear_increment_step,
+            field,
+            self.increment(),
+            plan,
+            unnorm_ifft=True,
         )
+        smooth = functools.partial(
+            _smooth, kernels, field, A_sq, self.increment(), plan
+        )
+        first = (smooth, nonlinear) if self.kind.twice else ()
+        if self.kind.turned:
+            # as CNLSE._split_step: R of its own before the first N, in the last one
+            first = (self._turn_pair, *first) if first else ()
+            nonlinear = functools.partial(nonlinear, turned=True)
+        return functools.partial(in_turn, *first, linear, smooth, nonlinear)
+
+    def _turn_pair(self) -> None:
+        """Rotate a pair by its Rabi coupling, as ``CNLSE._rabi_rotation`` does."""
+        backend, axes = self.device.backend, self.kind.axes
+        pair = (backend.take_component(self.field, c, axes) for c in (0, 1))
+        turned = backend.kernels.rabi_coupling(*pair, TUNE_DZ, TUNE_HALF_OMEGA)
+        for c, component in enumerate(turned):
+            backend.put_component(self.field, c, axes, component)
+
+    def _interact_pair(self, A_sq: Any, *, turned: bool = False) -> None:
+        """Take a pair's N by its smoothed intensities, ``CNLSE._interacted_components``'s.
+
+        Args:
+            A_sq (Any): The two, of the field's shape.
+            turned (bool): Whether the Rabi rotation follows, before the two are put back.
+        """
+        backend, axes = self.device.backend, self.kind.axes
+        alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2 = TUNE_PAIR
+        A1, A2 = (backend.take_component(self.field, c, axes) for c in (0, 1))
+        sq1, sq2 = (backend.take_component(A_sq, c, axes) for c in (0, 1))
+        first, second = (g11, g12, Isat1, Isat2), (g22, g21, Isat2, Isat1)
+        if self.V is None:
+            step = backend.kernels.nl_prop_without_V_c
+            A1 = step(A1, sq1, sq2, TUNE_DZ, alpha1, *first, alpha2)
+            A2 = step(A2, sq2, sq1, TUNE_DZ, alpha2, *second, alpha1)
+        else:
+            step = backend.kernels.nl_prop_c
+            A1 = step(A1, sq1, sq2, TUNE_DZ, alpha1, self.V, *first, alpha2)
+            A2 = step(A2, sq2, sq1, TUNE_DZ, alpha2, self.V, *second, alpha1)
+        if turned:
+            A1, A2 = backend.kernels.rabi_coupling(A1, A2, TUNE_DZ, TUNE_HALF_OMEGA)
+        backend.put_component(self.field, 0, axes, A1)
+        backend.put_component(self.field, 1, axes, A2)
 
     def _rk4_on_library(self, plan: Any) -> Callable[[], None]:
         """Return an RK4 step, ``NLSE._split_step_RK4_fused``'s."""
@@ -265,16 +341,32 @@ class FusedPasses:
 
     def _factors(self, n: int) -> Any:
         """Return an increment's factor of an axis of length n, per component."""
-        return self._steady.zeros((n * self._steady.kind.stepped.lines,))
+        return self._steady.factors(n * self._steady.kind.stepped.lines)
 
     def _line_run(self, n: int) -> fa.LineRun:
         """Return the step on lines of length n: its joins, then the closing one's."""
-        if self._steady.kind.stepped is fa.Stepped.PAIR:
-            joins = [(TUNE_DZ, 0.0)] * 2
+        steady = self._steady
+        if steady.kind.stepped is fa.Stepped.PAIR:
+            join = self._join
+            joins = [(join.dz, join.dz2)] * LINE_JOINS
         else:
-            joins = [TUNE_DZ] * 2
-        table = self._steady.device.upload(np.array(joins, np.float32))
-        return fa.LineRun(self._factors(n), 1, table)
+            joins = [TUNE_DZ] * LINE_JOINS
+        table = steady.device.upload(np.array(joins, np.float32))
+        run = fa.LineRun(self._factors(n), 1, table)
+        if steady.kind.turned:
+            turns = steady.device.concatenate((steady.turns.reshape(-1),) * LINE_JOINS)
+            run = run._replace(rotations=turns, members=steady.pairs)
+        return run
+
+    @property
+    def _join(self) -> fa.PairJoin:
+        """What a pair's line pass applies: N, R where ``turned``, N where ``twice``.
+
+        Without a driven polariton's kick, nor the second rotation after it.
+        """
+        steady = self._steady
+        turns = steady.turns if steady.kind.turned else None
+        return fa.PairJoin(TUNE_DZ, turns, TUNE_DZ if steady.kind.twice else 0.0)
 
     def line(self, line: Any) -> Callable[[], None]:
         """Return the launch of the line pass.
@@ -287,7 +379,6 @@ class FusedPasses:
             run = self._line_run(line.n)
             steps = self._steady.line_steps
             return functools.partial(line.line_steps, field, field, run, medium, steps)
-        join = fa.PairJoin(TUNE_DZ, None, 0.0)
         match self._steady.kind.stepped:
             case fa.Stepped.FIELD:
                 P = self._factors(line.n)
@@ -309,7 +400,7 @@ class FusedPasses:
                     field,
                     P,
                     medium,
-                    join,
+                    self._join,
                     part=part,
                     W=P,
                 )
@@ -321,7 +412,7 @@ class FusedPasses:
                     part,
                     self._linear,
                     medium,
-                    join,
+                    self._join,
                     fa.Kick(),
                 )
 
@@ -386,7 +477,7 @@ class AxisPasses:
 
     def _along(self, passes: Any, *, column: bool) -> Callable[[], None]:
         """Return the launch of a step along an axis: the first where ``column``."""
-        steady, P = self._steady, self._steady.zeros((passes.n,))
+        steady, P = self._steady, self._steady.factors(passes.n)
         return functools.partial(
             passes.axis_pass,
             steady.field,
@@ -424,7 +515,7 @@ class VolumePasses(AxisPasses):
         Args:
             middle (fa.FusedAxisPasses): Its passes.
         """
-        slabs, P = self._slabs, self._steady.zeros((middle.n,))
+        slabs, P = self._slabs, self._steady.factors(middle.n)
         return functools.partial(
             middle.axis_pass, slabs, slabs, self._bare, column=True, after=P
         )
@@ -442,41 +533,50 @@ class VolumePasses(AxisPasses):
 
 
 class NonlocalPasses(AxisPasses):
-    """The split step by the smoothed intensity: ``NonlocalStepper``'s.
+    """The split step by the smoothed intensity: ``NonlocalStepper``'s, or a pair's.
 
     An axis's launch is its three kernels, one of them the other axis's step's: a pass
-    costs the same in any order.
+    costs the same in any order. Five where N is taken ``twice``: the first then
+    transforms the intensities it leaves, and they are smoothed again.
     """
 
     def __init__(self, steady: SteadyStep) -> None:
         """Allocate the response and the smoothed intensity's room."""
         super().__init__(steady)
-        *_, ny, nx = steady.kind.shape
-        half, points = fa.smoothed_extent(steady.kind.shape, max(steady.device.tiles))
+        shape, tile = steady.kind.shape, max(steady.device.tiles)
+        *_, ny, nx = shape
+        self._pair = steady.kind.stepped is fa.Stepped.PAIR
+        half, points = fa.smoothed_extent(shape, tile, pair=self._pair)
         lines, columns = (steady.real_zeros((n,)) for n in (nx, ny))
-        self._smoothing = fa.Smoothing(steady.zeros((points,)), half, lines, columns)
+        S = steady.zeros((points,))
+        self._smoothing = fa.Smoothing(S, half, lines, columns, self._pair)
 
     def _along(self, passes: Any, *, column: bool) -> Callable[[], None]:
         """Return an axis's launch, as ``AxisPasses`` does."""
         steady, smoothing = self._steady, self._smoothing
-        field, P = steady.field, steady.zeros((passes.n,))
-        return functools.partial(
-            in_turn,
-            functools.partial(
-                passes.intensity_pass, field, field, smoothing, column=column, before=P
-            ),
-            functools.partial(passes.smooth_pass, field, smoothing, column=column),
-            functools.partial(
-                passes.nonlocal_pass,
-                field,
-                field,
-                steady.medium,
-                smoothing,
-                column=column,
-                dz=TUNE_DZ,
-                after=P,
-            ),
+        field, P = steady.field, steady.factors(passes.n * steady.kind.stepped.lines)
+        if self._pair:
+            intensity, nonlinear = passes.pair_intensity_pass, passes.pair_nonlocal_pass
+        else:
+            intensity, nonlinear = passes.intensity_pass, passes.nonlocal_pass
+        begin = functools.partial(
+            intensity, field, field, smoothing, column=column, before=P
         )
+        smooth = functools.partial(passes.smooth_pass, field, smoothing, column=column)
+        step = functools.partial(
+            nonlinear, field, field, steady.medium, smoothing, column=column, dz=TUNE_DZ
+        )
+        first = (
+            functools.partial(step, rotation=steady.turns)
+            if steady.kind.turned
+            else step
+        )
+        if steady.kind.twice:
+            again = functools.partial(first, again=True)
+            joined = (again, smooth, functools.partial(step, after=P))
+        else:
+            joined = (functools.partial(first, after=P),)
+        return functools.partial(in_turn, begin, smooth, *joined)
 
 
 class Rk4Passes(AxisPasses):
@@ -493,7 +593,7 @@ class Rk4Passes(AxisPasses):
             passes.rk4_pass,
             steady.rk4_fields,
             steady.medium,
-            steady.zeros((passes.n,)),
+            steady.factors(passes.n),
             column=bool(stage % fa.PASS_AXES),
             stage=stage,
             dz=TUNE_DZ,

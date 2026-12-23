@@ -475,7 +475,8 @@ extern "C" __global__ void coupled_nl_prop_c(
     {{FP2_TYPE}} a1 = A[idx];
     {{FP2_TYPE}} a2 = A[idx + N_sq];
     if (placement == RABI_BEFORE) rabi_rotate(&a1, &a2, cosm1_val, sin_val);
-    nlse_coupled_element(&a1, &a2, V_PASS(V1) V_PASS(V2) (unsigned long long)idx, dz,
+    nlse_coupled_element(&a1, &a2, a1.x * a1.x + a1.y * a1.y, a2.x * a2.x + a2.y * a2.y,
+                         V_PASS(V1) V_PASS(V2) (unsigned long long)idx, dz,
                          alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2);
     if (placement == RABI_AFTER) rabi_rotate(&a1, &a2, cosm1_val, sin_val);
     A[idx] = a1;

@@ -321,6 +321,22 @@ class Stepper(Protocol):
         ...
 
 
+class Loop:
+    """A step repeated a run at a time, nothing it reads changed between two runs."""
+
+    def __init__(self, step_fn: Callable[[], Any]) -> None:
+        self._step_fn = step_fn
+
+    def run(self, n_steps: int) -> None:
+        """Call the step n_steps times.
+
+        Args:
+            n_steps (int): Number of steps.
+        """
+        for _ in range(n_steps):
+            self._step_fn()
+
+
 class Backend(ABC):
     """Abstract base class for compute backends.
 
@@ -867,11 +883,23 @@ class Backend(ABC):
         """
         return None
 
-    def execute_loop(self, step_fn: Any, n_iters: int) -> None:
-        """Execute step_fn n_iters times, optimally for this backend.
+    def loop(self, step_fn: Callable[[], Any]) -> Loop:
+        """Return the loop that runs step_fn a run of steps at a time.
 
-        Backends may override this to use hardware-specific acceleration
-        (e.g. CUDA graph capture/replay).
+        Backends may override this with a loop of their own (CUDA graph
+        capture/replay).
+
+        Args:
+            step_fn (callable): Function that performs one propagation step (in-place on
+                pre-allocated arrays).
+
+        Returns:
+            Loop: The step's loop.
+        """
+        return Loop(step_fn)
+
+    def execute_loop(self, step_fn: Any, n_iters: int) -> None:
+        """Execute step_fn n_iters times: a ``loop`` run once.
 
         Args:
             step_fn (callable): Function that performs one propagation step (in-place on
@@ -879,5 +907,4 @@ class Backend(ABC):
             n_iters (int): Number of iterations to execute.
 
         """
-        for _ in range(n_iters):
-            step_fn()
+        self.loop(step_fn).run(n_iters)

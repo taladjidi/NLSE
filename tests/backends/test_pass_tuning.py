@@ -4,6 +4,7 @@ On CUPY and on OpenCL where a machine has them, and on a stand-in device where
 only the tuner's own arithmetic is checked.
 """
 
+import collections
 import dataclasses
 import functools
 import json
@@ -11,9 +12,19 @@ import types
 
 import numpy as np
 import pytest
-from helpers import LINE_SOLVERS, WINDOW, make, note_launches
-from NLSE import NLSE, Method, NLSE_1d, NLSE_3d
+from helpers import LINE_SOLVERS, WINDOW, fixed_choice, make, note_launches
+from NLSE import (
+    CNLSE,
+    NLSE,
+    CNLSE_1d,
+    Method,
+    NLSE_1d,
+    NLSE_3d,
+    Splitting,
+    progress,
+)
 from NLSE.backends import (
+    fused_axis,
     get_backend,
     list_available_backends,
     pass_tuning,
@@ -46,6 +57,20 @@ BATCH_OF_LINES = StepKind((LINES, N), 1)
 PER_AXIS, NONLOCAL, RK4 = (
     StepKind((N, N), 2, scheme=scheme, per_axis=True) for scheme in Scheme
 )
+NONLOCAL_PAIR = StepKind(
+    (2, N, N), 2, stepped=Stepped.PAIR, scheme=Scheme.NONLOCAL, per_axis=True
+)
+PAIR, LINE_PAIR = (
+    StepKind((2, *(N,) * axes), axes, stepped=Stepped.PAIR) for axes in (2, 1)
+)
+# A pair's steps with a Rabi coupling, on a grid, on lines and non-local: Lie's, which
+# take N once, and Strang's. Then the two N of a loss that saturates.
+TURNED = [
+    dataclasses.replace(kind, twice=twice, turned=True)
+    for twice in (False, True)
+    for kind in (PAIR, LINE_PAIR, NONLOCAL_PAIR)
+]
+TWICE = [dataclasses.replace(k, twice=True) for k in (NONLOCAL, NONLOCAL_PAIR)]
 # Three lengths, so that no axis's shape passes for another's.
 VOLUME = StepKind((64, 128, N), 3, per_axis=True)
 SMOOTHED = 60e-6  # m, a non-local response's length
@@ -55,13 +80,33 @@ STEP_KERNELS = (
     "linear_nonlinear_step",
     "linear_step",
     "nl_prop",
+    "nl_prop_c",
     "nl_prop_without_V",
+    "nl_prop_without_V_c",
+    "rabi_coupling",
     "rk4_stage_fused",
+    "split_step_coupled_fused",
     "split_step_fused",
     "square_mod_nl_prop",
     "square_mod_nl_prop_v",
 )
 STEP = 1e-4  # m
+OMEGA = 100.0  # rad/m, a Rabi coupling
+LOSSLESS = {"alpha": 0.0}  # 1/m; ``make``'s loss saturates
+# Two runs of one segment each, their steps: they differ by a body of two.
+SHORT_RUN, LONG_RUN = 4, 6
+# What a step launches of the passes on a grid.
+PASS_LAUNCHES = (
+    "axis_pass",
+    "col_pass",
+    "intensity_pass",
+    "line_pass",
+    "nonlocal_pass",
+    "pair_intensity_pass",
+    "pair_nonlocal_pass",
+    "pair_pass",
+    "smooth_pass",
+)
 # A pass of the stand-in device, and a choice of it on a square grid.
 PASS = PassShape(N, 8, pad_shift=0)
 PASSES = Choice(Step.PASSES, PASS, PASS)
@@ -153,11 +198,14 @@ def forbid(*args, **kwargs):
         GRID,
         BATCH_OF_LINES,
         StepKind((N, N), 2, fused=True),
-        StepKind((2, N, N), 2, stepped=Stepped.PAIR),
-        StepKind((2, N), 1, stepped=Stepped.PAIR),
+        PAIR,
+        LINE_PAIR,
         StepKind((2, N, N), 2, stepped=Stepped.POLARITON),
+        *TURNED,
+        *TWICE,
         PER_AXIS,
         NONLOCAL,
+        NONLOCAL_PAIR,
         RK4,
         VOLUME,
         dataclasses.replace(VOLUME, shape=(2, *VOLUME.shape)),
@@ -173,7 +221,9 @@ def test_a_choice_is_measured_once_and_read_back(kind, potential, device, monkey
         assert not any(shapes)
     else:
         assert all(map(device.fits, shapes[: kind.axes]))
-        assert first.line.tile == kind.stepped.lines
+        # a non-local pair's fields go one after the other, a local one's together
+        together = kind.scheme is Scheme.LOCAL
+        assert first.line.tile == (kind.stepped.lines if together else 1)
         assert not any(shapes[kind.axes :])
     cache = json.loads(device.tuning_path().read_text())
     assert cache["version"] == pass_tuning.CACHE_VERSION
@@ -193,8 +243,12 @@ def test_runs_that_differ_have_entries_of_their_own():
         StepKind((2, N), 1),
         StepKind((2, N), 2, potential=True),
         StepKind((2, N), 2, stepped=Stepped.PAIR),
+        StepKind((2, N), 2, stepped=Stepped.PAIR, twice=True),
+        StepKind((2, N), 2, stepped=Stepped.PAIR, turned=True),
+        StepKind((2, N), 2, stepped=Stepped.PAIR, twice=True, turned=True),
         StepKind((2, N), 2, stepped=Stepped.POLARITON),
         StepKind((2, N), 2, fused=True),
+        dataclasses.replace(NONLOCAL_PAIR, shape=(2, N)),
         *(StepKind((2, N), 2, scheme=scheme, per_axis=True) for scheme in Scheme),
     ]
     keys = {pass_tuning._cache_key(kind, StandInDevice()) for kind in kinds}
@@ -210,10 +264,31 @@ def noted(kernels, method, calls, *args, **kwargs):
     return out
 
 
+def counted_call(kernels, method, calls, *args, **kwargs):
+    """Call a kernel's method, counting its launches."""
+    calls[method.__name__] += 1
+    return method(kernels, *args, **kwargs)
+
+
+def watch_kernels(device, monkeypatch, watcher, calls):
+    """Send each of ``STEP_KERNELS`` through ``watcher``, which keeps ``calls``."""
+    kernels = type(device.backend.kernels)
+    for name in STEP_KERNELS:
+        if hasattr(kernels, name):
+            watched = functools.partialmethod(watcher, getattr(kernels, name), calls)
+            monkeypatch.setattr(kernels, name, watched)
+
+
 def as_library(kind, device, *, asked):
     """Stand for a tuner the library's step won, noting what it was asked."""
     asked.append(kind)
     return LIBRARY
+
+
+def chosen(kind, device, *, asked, step):
+    """Stand for a tuner these passes won, noting what it was asked."""
+    asked.append(kind)
+    return fixed_choice(kind, device, step=step)
 
 
 @pytest.mark.parametrize("sweep", [False, True], ids=["one", "a sweep"])
@@ -223,6 +298,7 @@ def as_library(kind, device, *, asked):
     [
         (NLSE_1d, Scheme.LOCAL),
         *((NLSE, scheme) for scheme in Scheme),
+        (CNLSE, Scheme.NONLOCAL),
         (NLSE_3d, Scheme.LOCAL),
     ],
 )
@@ -233,11 +309,7 @@ def test_the_library_step_raced_is_the_solver_s(
     asked, calls = [], set()
     stand_in = functools.partial(as_library, asked=asked)
     monkeypatch.setattr(pass_tuning, "choice", stand_in)
-    kernels = type(device.backend.kernels)
-    for name in STEP_KERNELS:
-        if hasattr(kernels, name):
-            counted = functools.partialmethod(noted, getattr(kernels, name), calls)
-            monkeypatch.setattr(kernels, name, counted)
+    watch_kernels(device, monkeypatch, noted, calls)
     grid, more = (N,) if solver in LINE_SOLVERS else (N, N), {}
     if solver is NLSE_3d:
         grid = (64, 64, 64)
@@ -245,10 +317,11 @@ def test_the_library_step_raced_is_the_solver_s(
         more["window"] = (WINDOW, WINDOW, 1e-12)
     V = np.full(grid, 1e-6, np.float32) if well and not sweep else None
     simu = make(solver, device.backend.name, grid[0], V=V, **more)
-    shape = grid
+    shape = (2, *grid) if solver is CNLSE else grid
     if sweep:
-        shape = (LINES, *grid)
-        simu.n2 = simu.n2 * np.linspace(1, 2, LINES).reshape(-1, *(1 for _ in grid))
+        lead = (LINES, *(1 for _ in shape))
+        shape = (LINES, *shape)
+        simu.n2 = simu.n2 * np.linspace(1, 2, LINES).reshape(lead)
     field = np.ones(shape, np.complex64)
     method = Method.RK4 if scheme is Scheme.RK4 else Method.SPLIT_STEP
     if scheme is Scheme.NONLOCAL:
@@ -263,12 +336,142 @@ def test_the_library_step_raced_is_the_solver_s(
     assert kind.scheme is scheme and kind.per_axis == (len(grid) > 1)
 
 
+def run_of(solver, smoothed, splitting, changes, backend, steps=1):
+    """Run a solver of ``make``'s on ones, its steps in one segment."""
+    simu = make(solver, backend.name, N, **changes)
+    simu.nl_length = SMOOTHED if smoothed else 0.0
+    grid = (N,) if solver in LINE_SOLVERS else (N, N)
+    field = np.ones((2, *grid) if issubclass(solver, CNLSE) else grid, np.complex64)
+    simu.out_field(field, steps * STEP, STEP, verbose=False, splitting=splitting)
+
+
+@pytest.mark.parametrize(
+    ("solver", "smoothed", "splitting", "changes", "twice"),
+    [
+        (CNLSE, False, Splitting.STRANG, {"omega": OMEGA}, True),
+        (CNLSE, False, Splitting.YOSHIDA, {"omega": OMEGA}, True),
+        (CNLSE, False, Splitting.LIE, {"omega": OMEGA}, False),
+        (CNLSE, False, Splitting.STRANG, {}, False),
+        (CNLSE_1d, False, Splitting.STRANG, {"omega": OMEGA}, True),
+        (CNLSE_1d, False, Splitting.LIE, {"omega": OMEGA}, False),
+        (CNLSE, True, Splitting.STRANG, {"omega": OMEGA}, True),
+        (CNLSE, True, Splitting.LIE, {"omega": OMEGA}, False),
+        (CNLSE, True, Splitting.STRANG, {}, True),
+        (CNLSE, True, Splitting.STRANG, LOSSLESS, False),
+        (NLSE, True, Splitting.STRANG, {}, True),
+        (NLSE, True, Splitting.LIE, {}, False),
+        (NLSE, True, Splitting.STRANG, LOSSLESS, False),
+        (NLSE, False, Splitting.STRANG, {}, False),
+    ],
+)
+def test_a_run_is_timed_with_its_n_and_its_rotations(
+    solver, smoothed, splitting, changes, twice, device, monkeypatch
+):
+    """The tuner is told, and its library step launches what a run's step does."""
+    asked, calls = [], collections.Counter()
+    stand_in = functools.partial(as_library, asked=asked)
+    monkeypatch.setattr(pass_tuning, "choice", stand_in)
+    watch_kernels(device, monkeypatch, counted_call, calls)
+    run_of(solver, smoothed, splitting, changes, device.backend)
+    run, kind = calls.copy(), asked[0]
+    assert (kind.twice, kind.turned) == (twice, "omega" in changes)
+    # one step of a run whose half steps merge is not what it repeats
+    if twice is (splitting is Splitting.STRANG):
+        calls.clear()
+        steady = SteadyStep(device, kind)
+        steady.on_library(steady.plans()[0]).launch()
+        assert calls == run
+
+
+@pytest.mark.parametrize("splitting", Splitting)
+def test_a_drive_s_kick_parts_two_n(splitting):
+    """A driven pair's steps meet in two N without a Rabi coupling too, but Lie's."""
+    pair = types.SimpleNamespace(omega=0.0)
+    driven = types.SimpleNamespace(splitting=splitting, coupling=pair, drive=object())
+    twice = fused_axis._steps_twice(driven, None, Scheme.LOCAL)
+    assert twice is (splitting is not Splitting.LIE)
+    assert not fused_axis._turned(driven)
+
+
+def noted_pass(passes, *args, method, launched, **kwargs):
+    """Launch a pass, counting it by what it is asked: its ends, N and rotation."""
+    asked = {k: v for k, v in kwargs.items() if v is not None}
+    asked = {k for k, v in asked.items() if not np.isscalar(v) or v}
+    for join in args:
+        if isinstance(join, fa.PairJoin):
+            asked |= {k for k in ("dz", "dz2") if getattr(join, k)}
+            asked |= {"rotation"} if join.rotation is not None else set()
+    launched[method.__name__, frozenset(asked)] += 1
+    method(passes, *args, **kwargs)
+
+
+def each_in_turn(backend, step, n_iters):
+    """Stand for ``execute_loop``: CUPY's replays a graph, whose launches go unseen."""
+    for _ in range(n_iters):
+        step()
+
+
+@pytest.mark.parametrize(
+    ("solver", "smoothed", "splitting", "changes"),
+    [
+        (NLSE, False, Splitting.LIE, {}),
+        (NLSE, True, Splitting.LIE, {}),
+        (NLSE, True, Splitting.STRANG, {}),
+        (NLSE, True, Splitting.STRANG, LOSSLESS),
+        *(
+            (CNLSE, smoothed, splitting, changes)
+            for smoothed in (False, True)
+            for splitting in (Splitting.LIE, Splitting.STRANG)
+            for changes in ({}, {"omega": OMEGA})
+        ),
+        (CNLSE, True, Splitting.STRANG, LOSSLESS),
+    ],
+)
+@pytest.mark.parametrize("step", [Step.PASSES, Step.AXES], ids=str)
+def test_the_passes_raced_are_those_a_run_repeats(
+    step, solver, smoothed, splitting, changes, device, monkeypatch
+):
+    """Two steps more of a run launch what two of the body raced do."""
+    asked, launched = [], collections.Counter()
+    monkeypatch.setattr(
+        pass_tuning, "choice", functools.partial(chosen, asked=asked, step=step)
+    )
+    monkeypatch.setattr(progress, "FIRST_RUN_STEPS", LONG_RUN)
+    monkeypatch.setattr(type(device.backend), "execute_loop", each_in_turn)
+    for name in PASS_LAUNCHES:
+        spy = functools.partialmethod(
+            noted_pass, method=getattr(fa.FusedAxisPasses, name), launched=launched
+        )
+        monkeypatch.setattr(fa.FusedAxisPasses, name, spy)
+    counts = []
+    for steps in (SHORT_RUN, LONG_RUN):
+        launched.clear()
+        run_of(solver, smoothed, splitting, changes, device.backend, steps)
+        counts.append(launched.copy())
+    kind = asked[0]
+    if step not in pass_tuning.families(kind):
+        pytest.skip("no such passes step it")
+    short, long = counts
+    choice = fixed_choice(kind, device, step=step)
+    steady = SteadyStep(device, kind)
+    passes = FusedPasses if step is Step.PASSES else AXIS_PASSES[kind.scheme]
+    body = passes(steady).body(device.built(choice.line), device.built(choice.column))
+    launched.clear()
+    for _ in range((LONG_RUN - SHORT_RUN) // body.steps):
+        body.launch()
+    assert launched and long - short == launched
+
+
 @pytest.mark.parametrize("batch", [(), (LINES,)], ids=["one", "a batch"])
-@pytest.mark.parametrize("scheme", Scheme)
-def test_the_one_axis_passes_raced_run_a_field_of_zeros(scheme, batch, device):
+@pytest.mark.parametrize(
+    "kind",
+    [PER_AXIS, NONLOCAL, NONLOCAL_PAIR, RK4, *TWICE, TURNED[2], TURNED[5]],
+    ids=str,
+)
+def test_the_one_axis_passes_raced_run_a_field_of_zeros(kind, batch, device):
     """A pass along each axis, and what a run repeats, within their buffers."""
-    shape = (*batch, N, 2 * N)
-    kind = StepKind(shape, 2, potential=True, scheme=scheme, per_axis=True)
+    shape, scheme = (*batch, *kind.shape[:-1], 2 * N), kind.scheme
+    kind = dataclasses.replace(kind, shape=shape, potential=True)
     steady = SteadyStep(device, kind)
     passes = AXIS_PASSES[scheme](steady)
     line = device.built(PassShape(2 * N, 8, pad_shift=0))
@@ -278,6 +481,33 @@ def test_the_one_axis_passes_raced_run_a_field_of_zeros(scheme, batch, device):
         launch()
     assert not np.any(device.backend.to_numpy(steady.field))
     assert body.steps == (1 if scheme is Scheme.RK4 else 2)
+
+
+def tables_read(launch, points):
+    """Return the arrays of shape (points,) a launch reads, nested partials' too."""
+    args = (*launch.args, *launch.keywords.values())
+    # a line's run holds its factors inside
+    args = [a.P if isinstance(a, fa.LineRun) else a for a in args]
+    found = [a for a in args if getattr(a, "shape", None) == (points,)]
+    for nested in (a for a in args if isinstance(a, functools.partial)):
+        found += tables_read(nested, points)
+    return found
+
+
+@pytest.mark.parametrize("axis", ["line", "column"])
+@pytest.mark.parametrize("kind", [GRID, PER_AXIS, NONLOCAL_PAIR, RK4], ids=str)
+def test_the_shapes_of_a_length_raced_read_one_table(kind, axis, device):
+    """Their times differ by the shapes, not by the addresses of their tables."""
+    steady = SteadyStep(device, kind)
+    passes = AXIS_PASSES[kind.scheme] if kind.per_axis else FusedPasses
+    launch = getattr(passes(steady), axis)
+    lines = kind.stepped.lines
+    shapes = [PassShape(N, slots, lines, pad_shift=0) for slots in (8, 16)]
+    first, second = (
+        tables_read(launch(device.built(shape)), N * lines) for shape in shapes
+    )
+    assert first
+    assert all(a is b for a, b in zip(first, second, strict=True))
 
 
 @pytest.mark.parametrize("batch", [(), (LINES,)], ids=["one", "a batch"])
@@ -298,7 +528,7 @@ def test_the_passes_of_a_volume_raced_run_a_field_of_zeros(batch, device):
 
 
 @pytest.mark.parametrize(
-    "kind", [BATCH_OF_LINES, StepKind((2, N), 1, stepped=Stepped.PAIR)], ids=str
+    "kind", [BATCH_OF_LINES, LINE_PAIR, TURNED[1], TURNED[4]], ids=str
 )
 def test_a_line_s_launch_takes_a_run_s_steps(kind, device, monkeypatch):
     """The steps its time is divided by are those launched, on zeros left so."""
@@ -365,9 +595,16 @@ def cost_of_shape(shape):
     )
 
 
-def test_the_fastest_shape_wins():
-    """The slots, the layout, then the tile: each is the cheapest."""
-    device = StandInDevice(cost=cost_of_shape)
+def cost_with_a_spill(shape):
+    """Return ``cost_of_shape``, the cheapest slots the dearest at the widest tile."""
+    spills = shape.slots == CHEAPEST_SLOTS and shape.tile == StandInDevice.widest
+    return cost_of_shape(shape) + spills * max(pass_tuning.SLOTS)
+
+
+@pytest.mark.parametrize("cost", [cost_of_shape, cost_with_a_spill])
+def test_the_fastest_shape_wins(cost):
+    """The layout, then the slots and the tile together: each is the cheapest."""
+    device = StandInDevice(cost=cost)
     best = pass_tuning._fastest(N, device.tiles, device, PassShape._make)
     assert best == PassShape(N, CHEAPEST_SLOTS, CHEAPEST_TILE, 1, pad_shift=4)
 

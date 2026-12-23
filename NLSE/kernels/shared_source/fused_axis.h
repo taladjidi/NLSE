@@ -21,8 +21,8 @@
 // (floats a pair's row holds), and for polariton_pass OPENS_ (1: the one that opens a
 // run). AXIS_ picks a pass of one axis (templating.AxisPass), _col where COLUMN_, else
 // _line, of a MEDIUM_: AXIS_STEP is axis_pass; a non-local step is AXIS_INTENSITY,
-// AXIS_SMOOTH on the other axis, then AXIS_NONLOCAL. Their parts are in or out by IN_,
-// NL_, OUT_ and AGAIN_.
+// AXIS_SMOOTH on the other axis, then AXIS_NONLOCAL, a coupled pair's own where PAIR_.
+// Their parts are in or out by IN_, NL_, OUT_ and AGAIN_.
 // The inlined functions take the stage's shape as constant arguments, which fold.
 
 #define T_ (N_ / E_)
@@ -215,23 +215,22 @@ struct Pair {
   float alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2;
 };
 
-// The Pair of line l of a component, its potentials' lines l % their count.
+// The Pair of a member, its potentials read from their points v1_first and v2_first on.
 INLINE struct Pair pair_at(
-    const size_t l, const size_t member, GLOBAL const float *V1, GLOBAL const float *V2,
-    const INDEX v1_lines, const INDEX v2_lines, GLOBAL const float *RESTRICT constants) {
+    const size_t member, GLOBAL const float *V1, GLOBAL const float *V2,
+    const size_t v1_first, const size_t v2_first, GLOBAL const float *RESTRICT constants) {
   GLOBAL const float *own = constants + PAIR_CONSTANTS_ * member;
   struct Pair pair = {V1, V2, own[0], own[1], own[2], own[3], own[4], own[5], own[6], own[7]};
 #if HAS_V_
-  pair.V1 = V1 + (l % v1_lines) * N_;
-  pair.V2 = V2 + (l % v2_lines) * N_;
+  pair.V1 = V1 + v1_first;
+  pair.V2 = V2 + v2_first;
 #endif
   return pair;
 }
 
-// N(h) of the pair at the line's point p.
-INLINE void pair_medium(const struct Pair *pair, float2 *a1, float2 *a2, const float h, const int p) {
+// N(h) of the pair at the line's point p, its index and saturation read at s1 and s2.
+INLINE void pair_medium_at(const struct Pair *pair, float2 *a1, float2 *a2, const float s1, const float s2, const float h, const UINDEX p) {
 #if !HAS_LOSS_
-  const float s1 = a1->x * a1->x + a1->y * a1->y, s2 = a2->x * a2->x + a2->y * a2->y;
 #if HAS_SAT_
   const float sat = 1.f / (1.f + s1 / pair->Isat1 + s2 / pair->Isat2);
 #else
@@ -246,12 +245,15 @@ INLINE void pair_medium(const struct Pair *pair, float2 *a1, float2 *a2, const f
   *a1 = nlse_rotate(*a1, phase1 * h);
   *a2 = nlse_rotate(*a2, phase2 * h);
 #elif HAS_V_
-  nlse_coupled_element_v(a1, a2, pair->V1, pair->V2, p, h, pair->alpha1, pair->alpha2, pair->g11,
+  nlse_coupled_element_v(a1, a2, s1, s2, pair->V1, pair->V2, p, h, pair->alpha1, pair->alpha2, pair->g11,
                          pair->g12, pair->g21, pair->g22, pair->Isat1, pair->Isat2);
 #else
-  nlse_coupled_element(a1, a2, p, h, pair->alpha1, pair->alpha2, pair->g11, pair->g12,
+  nlse_coupled_element(a1, a2, s1, s2, p, h, pair->alpha1, pair->alpha2, pair->g11, pair->g12,
                        pair->g21, pair->g22, pair->Isat1, pair->Isat2);
 #endif
+}
+INLINE void pair_medium(const struct Pair *pair, float2 *a1, float2 *a2, const float h, const int p) {
+  pair_medium_at(pair, a1, a2, a1->x * a1->x + a1->y * a1->y, a2->x * a2->x + a2->y * a2->y, h, p);
 }
 
 // A member's Rabi rotation, its cos - 1 and sin (rabi_rotate); zeros where rotation is
@@ -262,8 +264,9 @@ INLINE float2 turn_of(GLOBAL const float *RESTRICT rotation, const size_t member
 INLINE void pair_turn(float2 *a1, float2 *a2, const float2 turn) {
   if (turn.x != 0.f || turn.y != 0.f) rabi_rotate(a1, a2, turn.x, turn.y);
 }
+#endif
 
-#if PAIR_
+#if PAIR_ && !AXIS_
 #define HALF_ (E_ / 2)
 
 // N(dz), the Rabi rotation, N(dz2) at the line's point p.
@@ -342,7 +345,7 @@ PASS(2 * T_) pair_pass(
   }
   SYNC();
   LOCAL float *got = smem + (1 - c) * PLANES_ * SPAD_;
-  const struct Pair pair = pair_at(l, member, V1, V2, v1_lines, v2_lines, constants);
+  const struct Pair pair = pair_at(member, V1, V2, (l % v1_lines) * N_, (l % v2_lines) * N_, constants);
   const float2 turn = turn_of(rotation, member);
 #if PART_
 #define KEEP(m) dst[first + p] = a1; dst[second + p] = a2;
@@ -377,7 +380,7 @@ PASS(2 * T_) pair_pass(
 #endif
 }
 
-#else
+#elif POLARITON_
 // A driven pair's additive drive at a line: pump and probe its two profiles there, each
 // null for none, each times its rate.
 struct Kick {
@@ -413,7 +416,7 @@ PASS(T_) polariton_pass(
   for (int m = 0; m < E_; ++m) x[m] = part[l * N_ + j + m * T_];
   fft(x, j, tw, smem, 1, 0, SPAD_, 1);
 #endif
-  const struct Pair pair = pair_at(l, member, V1, V2, v1_lines, v2_lines, constants);
+  const struct Pair pair = pair_at(member, V1, V2, (l % v1_lines) * N_, (l % v2_lines) * N_, constants);
   const float2 turn = turn_of(rotation, member), turn2 = turn_of(rotation2, member);
   const float2 exciton = turns[member % planes];
   const struct Kick kick = {pump == 0 ? pump : pump + (l % pump_lines) * N_,
@@ -442,9 +445,9 @@ PASS(T_) polariton_pass(
 #pragma unroll
   for (int m = 0; m < E_; ++m) part[l * N_ + j + m * T_] = x[m];
 }
-#endif
-#else
 
+#else
+#if !PAIR_
 // The real-space step of one point, idx its potential's, by medium: Kerr
 // (nonlinear_step.cuh; alpha, g and Isat arguments, a sweep's rows of
 // KERR_CONSTANTS_, or maps on the grid) or a chi(I) table (chi_medium.h). V is real,
@@ -559,6 +562,7 @@ INLINE float2 medium_slope(struct Medium *medium, float2 a, UINDEX idx) {
 }
 #endif
 #endif
+#endif
 
 #if AXIS_
 // The groups' transforms: C_ columns of a grid, or a line, the unit V and the medium
@@ -568,6 +572,8 @@ INLINE float2 medium_slope(struct Medium *medium, float2 a, UINDEX idx) {
 #define intensity_pass intensity_col
 #define smooth_pass smooth_col
 #define nonlocal_pass nonlocal_col
+#define pair_intensity_pass pair_intensity_col
+#define pair_nonlocal_pass pair_nonlocal_col
 #define rk4_pass rk4_col
 #define UNIT_ ((size_t)MEMBER)
 #define SIZE_ ((size_t)N_ * across)
@@ -580,6 +586,8 @@ INLINE float2 medium_slope(struct Medium *medium, float2 a, UINDEX idx) {
 #define intensity_pass intensity_line
 #define smooth_pass smooth_line
 #define nonlocal_pass nonlocal_line
+#define pair_intensity_pass pair_intensity_line
+#define pair_nonlocal_pass pair_nonlocal_line
 #define rk4_pass rk4_line
 #define UNIT_ ((size_t)GROUP_ID)
 #define SIZE_ N_
@@ -727,6 +735,108 @@ PASS(C_ * T_) smooth_pass(
 #pragma unroll
   for (int m = 0; m < E_; ++m) S[first + (size_t)(j + m * T_) * STRIDE_] = x[m];
 }
+
+#elif PAIR_
+// A pair's two intensities are one complex S = FFT(|a1|^2 + i |a2|^2), on the whole grid:
+// the response is real and even, so the parts of its inverse are the two smoothed ones,
+// each with a rounding error of the larger one's scale.
+
+// The first point of component c's transform: the grids are two a pair, S's and V's one.
+INLINE size_t component_at(const int c, const int across) {
+  return UNIT_ * SIZE_ + LANE_ + (size_t)(GRID_ + c) * N_ * across;
+}
+// S = the transform of the two components' intensities along this axis.
+INLINE void intensities_out(float2 *x, GLOBAL float2 *S, const int across, const int j, GLOBAL const float2 *RESTRICT tw, LOCAL float *s) {
+  fft(x, j, tw, s, C_, LOCAL_ID % C_, SPAD_ * C_, -1);
+#pragma unroll
+  for (int m = 0; m < E_; ++m) S[UNIT_ * SIZE_ + LANE_ + (size_t)(j + m * T_) * STRIDE_] = x[m];
+}
+INLINE float square(const float2 a) { return a.x * a.x + a.y * a.y; }
+
+#if AXIS_ == AXIS_INTENSITY
+// Component c of src into a, [+ IFFT(P FFT)] along one axis, then into dst.
+INLINE void component_in(
+    const int c, float2 *a, GLOBAL const float2 *src, GLOBAL float2 *dst, const int j,
+    GLOBAL const float2 *RESTRICT tw, LOCAL float *s, GLOBAL const float2 *RESTRICT P,
+    const int planes, const int across) {
+  const size_t first = component_at(c, across);
+#pragma unroll
+  for (int m = 0; m < E_; ++m) a[m] = src[first + (size_t)(j + m * T_) * STRIDE_];
+#if IN_
+  axis_increment(a, j, tw, s, P + ((2 * GRID_ + c) % planes) * N_);
+#pragma unroll
+  for (int m = 0; m < E_; ++m) dst[first + (size_t)(j + m * T_) * STRIDE_] = a[m];
+#endif
+}
+
+// intensity_pass of a coupled pair: its two components, then their S.
+PASS(C_ * T_) pair_intensity_pass(
+    GLOBAL const float2 *src, GLOBAL float2 *dst, GLOBAL float2 *RESTRICT S, GLOBAL const float2 *RESTRICT tw,
+    GLOBAL const float2 *RESTRICT P, const int planes, const int across) {
+  GROUP_ARRAY(smem, SPAD_ * C_ * PLANES_);
+  const int j = LOCAL_ID / C_;
+  float2 x[E_], a[E_];
+  component_in(0, a, src, dst, j, tw, smem, P, planes, across);
+#pragma unroll
+  for (int m = 0; m < E_; ++m) x[m].x = square(a[m]);
+  component_in(1, a, src, dst, j, tw, smem, P, planes, across);
+#pragma unroll
+  for (int m = 0; m < E_; ++m) x[m].y = square(a[m]);
+  intensities_out(x, S, across, j, tw, smem);
+}
+
+#else
+// Component c's [+ IFFT(P FFT)] along one axis, then into dst.
+INLINE void component_out(
+    const int c, float2 *a, GLOBAL float2 *dst, const int j, GLOBAL const float2 *RESTRICT tw,
+    LOCAL float *s, GLOBAL const float2 *RESTRICT P, const int planes, const int across) {
+  const size_t first = component_at(c, across);
+#if OUT_
+  axis_increment(a, j, tw, s, P + ((2 * GRID_ + c) % planes) * N_);
+#endif
+#pragma unroll
+  for (int m = 0; m < E_; ++m) dst[first + (size_t)(j + m * T_) * STRIDE_] = a[m];
+}
+
+// nonlocal_pass of a coupled pair: N(dz) of both components by both smoothed
+// intensities, then the member's Rabi rotation (null for none), then as nonlocal_pass.
+PASS(C_ * T_) pair_nonlocal_pass(
+    GLOBAL const float2 *src, GLOBAL float2 *dst, GLOBAL float2 *RESTRICT S, GLOBAL const float2 *RESTRICT tw,
+    GLOBAL const float2 *RESTRICT P, const int planes, const int across,
+    GLOBAL const float *RESTRICT V1, GLOBAL const float *RESTRICT V2, const INDEX v1_units,
+    const INDEX v2_units, GLOBAL const float *RESTRICT constants, const float dz,
+    GLOBAL const float *RESTRICT rotation) {
+  GROUP_ARRAY(smem, SPAD_ * C_ * PLANES_);
+  const int j = LOCAL_ID / C_;
+  const size_t first = component_at(0, across), second = component_at(1, across);
+  float2 x[E_], a1[E_], a2[E_];
+#pragma unroll
+  for (int m = 0; m < E_; ++m) x[m] = S[UNIT_ * SIZE_ + LANE_ + (size_t)(j + m * T_) * STRIDE_];
+  fft(x, j, tw, smem, C_, LOCAL_ID % C_, SPAD_ * C_, 1);
+#pragma unroll
+  for (int m = 0; m < E_; ++m) {
+    a1[m] = src[first + (size_t)(j + m * T_) * STRIDE_];
+    a2[m] = src[second + (size_t)(j + m * T_) * STRIDE_];
+  }
+  const struct Pair pair = pair_at(GRID_, V1, V2, (UNIT_ % v1_units) * SIZE_ + LANE_,
+                                   (UNIT_ % v2_units) * SIZE_ + LANE_, constants);
+  const float2 turn = turn_of(rotation, GRID_);
+#define SLOT(m) \
+  pair_medium_at(&pair, &a1[m], &a2[m], x[m].x, x[m].y, dz, (UINDEX)(j + (m) * T_) * STRIDE_); \
+  pair_turn(&a1[m], &a2[m], turn);
+  EACH_SLOT_
+#undef SLOT
+#if AGAIN_
+#pragma unroll
+  for (int m = 0; m < E_; ++m) x[m] = make_float2(square(a1[m]), square(a2[m]));
+#endif
+  component_out(0, a1, dst, j, tw, smem, P, planes, across);
+  component_out(1, a2, dst, j, tw, smem, P, planes, across);
+#if AGAIN_
+  intensities_out(x, S, across, j, tw, smem);
+#endif
+}
+#endif
 
 #else
 // S = the transform of |a|^2 along this axis, 0 to N_/2: the rest is its conjugate.

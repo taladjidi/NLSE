@@ -40,6 +40,8 @@ GRID_FACTORS = 3
 HALF_STEP = 0.5
 # The Rabi rotation takes omega / 2 (dimensionless).
 HALF_OMEGA = 0.5
+# A pair's constants, as nlse_coupled_element takes them, that no N changes.
+VACUUM_PAIR = (0.0,) * 6 + (np.inf,) * fa.COMPONENTS
 # Warning stacklevels (frames, the warning's own included), to the line in
 # NLSE/solvers/: nlse.py's, past open_segment and the backend's method.
 OPEN_STACKLEVEL = 4
@@ -200,6 +202,8 @@ def open_segment(device: FusedAxisDevice, segment: Segment) -> Any:
             return None
         _line, _column, _middle, ops, *_ = args
         match ops[0]:
+            case fa.AxisStep() if segment.coupling is not None:
+                stepper = NonlocalPairStepper
             case fa.AxisStep(middle=None):
                 stepper = AXIS_STEPPERS[_scheme(segment)]
             case fa.AxisStep():
@@ -481,6 +485,11 @@ class OneAxisStepper(FusedAxisStepper):
         for k in range(1, fa.PASS_AXES * subs + 1):
             self._pass(k, self._joins[(k - 1) % subs])
 
+    @property
+    def _axis_medium(self) -> Any:
+        """The medium as ``axis_pass`` takes it."""
+        return self._medium
+
     def _pass(self, k: int, dz: Any, *, src: Any = None, ends: bool = False) -> None:
         """Take pass k of a run: the end of sub-step k - 1, N(dz), the start of k.
 
@@ -495,7 +504,7 @@ class OneAxisStepper(FusedAxisStepper):
         (self._column if column else self._line).axis_pass(
             self._out if src is None else src,
             self._out,
-            self._medium,
+            self._axis_medium,
             column=bool(column),
             before=before,
             dz=dz,
@@ -561,9 +570,11 @@ class NonlocalStepper(OneAxisStepper):
         _line, column, *_, medium = args
         self._joins_merge = _uniform_decay(medium)
         super().__init__(device, segment, args)
-        half, points = fa.smoothed_extent(segment.field.shape, column.shape.tile)
+        pair, shape = isinstance(medium, fa.PairMedium), segment.field.shape
+        half, points = fa.smoothed_extent(shape, column.shape.tile, pair=pair)
         columns, lines = (device.flat(terms, np.float32) for terms in axes)
-        self._smoothing = fa.Smoothing(device.empty((points,)), half, lines, columns)
+        S = device.empty((points,))
+        self._smoothing = fa.Smoothing(S, half, lines, columns, pair)
 
     def _join(self, a: float, b: float) -> tuple:
         """Return N(a) then N(b) as the lengths of one N, or of the two.
@@ -586,23 +597,31 @@ class NonlocalStepper(OneAxisStepper):
         out, smoothing = self._out, self._smoothing
         before, after = self._ends_of(k, ends)
         read = out if src is None else src
-        along.intensity_pass(read, out, smoothing, column=column, before=before)
+        self._intensity(along, read, column=column, before=before)
         if before is not None:
             read = out
-        for n, length in enumerate(dz, start=1):
+        for n, join in enumerate(dz, start=1):
             last = n == len(dz)
             across.smooth_pass(out, smoothing, column=not column)
-            along.nonlocal_pass(
+            self._nonlinear(
+                along,
                 read,
-                out,
-                self._medium,
-                smoothing,
+                join,
                 column=column,
-                dz=length,
                 after=after if last else None,
                 again=not last,
             )
             read = out
+
+    def _intensity(self, along: Any, read: Any, **ends: Any) -> None:
+        """Launch the pass that ends a sub-step and transforms the intensity."""
+        along.intensity_pass(read, self._out, self._smoothing, **ends)
+
+    def _nonlinear(self, along: Any, read: Any, join: Any, **ends: Any) -> None:
+        """Launch the pass of one N, ``join`` one of ``_join``'s."""
+        along.nonlocal_pass(
+            read, self._out, self._medium, self._smoothing, dz=join, **ends
+        )
 
 
 class Rk4Stepper(OneAxisStepper):
@@ -658,6 +677,25 @@ AXIS_STEPPERS: dict[Scheme, type[OneAxisStepper]] = {
 }
 
 
+def _steps_twice(segment: Segment, medium: Any, scheme: Scheme) -> bool:
+    """Whether two steps meet in N(a) then N(b), as the steppers' ``_join`` has them.
+
+    Where a Rabi rotation or a drive's kick stands between the two, or N(b) smooths an
+    intensity whose profile N(a) changed; never in a Lie step, which has one N. The
+    library's non-local step takes two for a whole batch where one member's loss and
+    another's saturation meet (``NLSE._decays_uniformly``): it is timed with one there.
+    """
+    if scheme is Scheme.RK4 or not all(NONLINEAR_SHARES[segment.splitting]):
+        return False
+    parted = _turned(segment) or segment.drive is not None
+    return parted or (scheme is Scheme.NONLOCAL and not _uniform_decay(medium))
+
+
+def _turned(segment: Segment) -> bool:
+    """Whether a segment's steps rotate a pair by its Rabi coupling."""
+    return segment.coupling is not None and bool(np.any(segment.coupling.omega))
+
+
 def _uniform_decay(medium: Any) -> bool:
     """Whether N(dz) scales a grid's intensity as a whole, so N(a) N(b) is N(a + b).
 
@@ -665,13 +703,104 @@ def _uniform_decay(medium: Any) -> bool:
     its steps are chosen; here each member may have its own answer.
 
     Args:
-        medium (KerrMedium or GridKerrMedium): Its constants on the host; maps on the
-            device are not read, and taken not to.
+        medium (KerrMedium, PairMedium or GridKerrMedium): Its constants on the host;
+            maps on the device are not read, and taken not to.
     """
-    if not isinstance(medium, fa.KerrMedium):
+    if isinstance(medium, fa.GridKerrMedium):
         return False
-    alpha, _g, Isat = medium.constants.T
-    return bool(np.all((alpha == 0) | np.isinf(Isat)))
+    # one field's alpha first and Isat last; a pair's two of each
+    fields = fa.COMPONENTS if isinstance(medium, fa.PairMedium) else 1
+    alpha, Isat = medium.constants[:, :fields], medium.constants[:, -fields:]
+    lossless = np.all(alpha == 0, axis=1)
+    return bool(np.all(lossless | np.all(np.isinf(Isat), axis=1)))
+
+
+def _half_rabi(segment: Segment, pair: Coupling) -> np.ndarray | None:
+    """Return half the Rabi frequency, per pair and in float64; None for none."""
+    if np.any(pair.omega):
+        return HALF_OMEGA * np.asarray(_per_pair(segment, pair.omega))
+    else:
+        return None
+
+
+def _rabi_turns(half_omega: np.ndarray, h: float, device: FusedAxisDevice) -> Any:
+    """Return each pair's R(h) as a pass takes it, ``PairJoin.rotation``."""
+    terms = templating.rabi_rotation_terms(half_omega * h)
+    return device.upload(np.stack(terms, axis=-1).astype(np.float32))
+
+
+class NonlocalPairStepper(NonlocalStepper):
+    """``NonlocalStepper`` of a coupled pair, each N by both smoothed intensities.
+
+    Two Strang steps meet in N(a) R(a + b) N(b), as ``PairStepper``'s do, R the Rabi
+    rotation: the pass of N(a) takes R too, and N(b) smooths the rotated intensities.
+    """
+
+    def __init__(self, device: FusedAxisDevice, segment: Segment, args: tuple) -> None:
+        """Open the segment, as ``NonlocalStepper`` does.
+
+        Raises:
+            ValueError: If the segment is not a coupled one.
+        """
+        pair = segment.coupling
+        if pair is None:
+            raise ValueError("a NonlocalPairStepper steps coupled segments only")
+        self._half_omega = _half_rabi(segment, pair)
+        self._turning = (*VACUUM_PAIR, HALF_OMEGA * pair.omega)
+        super().__init__(device, segment, args)
+        # Not the potential, as VolumeStepper's: a pass without N reads none.
+        constants = np.zeros((1, fa.KERR_CONSTANTS), np.float32)
+        self._bare = fa.KerrMedium(None, constants, self._medium.terms)
+
+    @property
+    def _axis_medium(self) -> fa.KerrMedium:
+        """A medium of one field: ``axis_pass`` takes no N of a pair's."""
+        return self._bare
+
+    def _join(self, a: float, b: float) -> tuple:
+        """Return N(a) R(a + b) N(b), a ``(length, rotation)`` for each N.
+
+        N(0) R(b) N(b) opens a run alone, where ``_run`` takes its rotation.
+        """
+        if self._half_omega is None:
+            return tuple((length, None) for length in super()._join(a, b))
+        first = ()
+        if a:
+            first = ((a, _rabi_turns(self._half_omega, a + b, self._device)),)
+        return (*first, (b, None)) if b else first
+
+    def _run(self, field: Any, n_steps: int, opening: bool, closing: bool) -> None:
+        """Run the passes of ``n_steps`` steps into this stepper's output."""
+        if opening and self._opening_length and self._half_omega is not None:
+            self._device.copy(field, self._out)
+            self._device.backend.kernels.coupled_nonlinear_step(
+                self._out,
+                None,
+                None,
+                self._opening_length,
+                self._turning,
+                RabiPlacement.BEFORE,
+                fa.GRID_AXES,
+            )
+            field = self._out
+        super()._run(field, n_steps, opening, closing)
+
+    def _intensity(self, along: Any, read: Any, **ends: Any) -> None:
+        """Launch the pass that ends a sub-step and transforms both intensities."""
+        along.pair_intensity_pass(read, self._out, self._smoothing, **ends)
+
+    def _nonlinear(self, along: Any, read: Any, join: tuple, **ends: Any) -> None:
+        """Launch the pass of one N and its rotation, ``join`` one of ``_join``'s."""
+        dz, rotation = join
+        along.pair_nonlocal_pass(
+            read,
+            self._out,
+            self._medium,
+            self._smoothing,
+            dz=dz,
+            rotation=rotation,
+            **ends,
+        )
 
 
 class PairStepper(FusedAxisStepper):
@@ -692,12 +821,7 @@ class PairStepper(FusedAxisStepper):
             raise ValueError("a PairStepper steps coupled segments only")
         self._axes = segment.transform_axes
         self._potentials = (segment.V_scaled, pair.V_scaled)
-        # half the Rabi frequency, per pair and in float64; None for no coupling
-        self._half_omega = (
-            HALF_OMEGA * np.asarray(_per_pair(segment, pair.omega))
-            if np.any(pair.omega)
-            else None
-        )
+        self._half_omega = _half_rabi(segment, pair)
         # as the kernels' split_step_coupled_fused takes them
         self._physics = (
             *_pair_constants(segment, pair),
@@ -737,8 +861,7 @@ class PairStepper(FusedAxisStepper):
         if self._half_omega is None:
             return None
         else:
-            terms = templating.rabi_rotation_terms(self._half_omega * h)
-            return self._device.upload(np.stack(terms, axis=-1).astype(np.float32))
+            return _rabi_turns(self._half_omega, h, self._device)
 
     def _opening_step(self, field: Any) -> None:
         """Take R N, a Strang step's opening, into the output."""
@@ -988,10 +1111,12 @@ def _fused_axis_args(segment: Segment, device: FusedAxisDevice) -> tuple | None:
     stepped, scheme = _stepped(segment), _scheme(segment)
     if segment.drive is not None and stepped is not fa.Stepped.POLARITON:
         return None  # the others add no drive
-    by_axis = None
-    if stepped is fa.Stepped.FIELD and segment.transform_axes >= fa.GRID_AXES:
-        by_axis = _sub_steps(segment, device, by_axis=True)
     local, volume = scheme is Scheme.LOCAL, segment.transform_axes == fa.VOLUME_AXES
+    # a local pair's axis_pass is not written: pair_pass steps it, after col_pass
+    in_axes = stepped is fa.Stepped.FIELD or (stepped is fa.Stepped.PAIR and not local)
+    by_axis = None
+    if in_axes and segment.transform_axes >= fa.GRID_AXES:
+        by_axis = _sub_steps(segment, device, by_axis=True)
     if by_axis is None and (volume or not local):
         return None  # only passes of one axis each take the others
     kind = StepKind(
@@ -1002,6 +1127,8 @@ def _fused_axis_args(segment: Segment, device: FusedAxisDevice) -> tuple | None:
         fused=local and device.library_fuses(segment),
         scheme=scheme,
         per_axis=by_axis is not None,
+        twice=_steps_twice(segment, medium, scheme),
+        turned=_turned(segment),
     )
     served = device.passes(kind)
     if served is None:
@@ -1070,8 +1197,8 @@ def _eligible(segment: Segment, device: FusedAxisDevice) -> bool:
     A split-step segment (Lie, Strang or Yoshida), or an RK4 one ``Rk4Stepper``
     takes, of a complex64 device field, 1 or 2 transformed axes of lengths in
     ``LENGTHS`` or 3 in ``VOLUME_LENGTHS``, in a local medium or one
-    ``_smooths_by_axis`` takes; or a coupled Kerr pair of the same, split and local,
-    which alone may be driven.
+    ``_smooths_by_axis`` takes; or a coupled Kerr pair of the same, split, which alone
+    may be driven where local.
     """
     A, axes = segment.field, segment.transform_axes
     lengths = fa.VOLUME_LENGTHS if axes == fa.VOLUME_AXES else fa.LENGTHS
@@ -1107,14 +1234,15 @@ def _scheme_served(segment: Segment) -> bool:
 
 
 def _smooths_by_axis(segment: Segment) -> bool:
-    """Whether ``NonlocalStepper`` steps a non-local segment's medium.
+    """Whether ``NonlocalStepper`` or ``NonlocalPairStepper`` steps a segment's medium.
 
-    One field of Kerr media on a grid, the response in terms per axis
+    Kerr media on a grid, undriven, the response in terms per axis
     (``Segment.nl_axes``). Not on a volume, whose response smooths two of its three
-    axes: ``smooth_pass`` takes the two last ones, no other pair.
+    axes: ``smooth_pass`` takes the two last ones, no other pair. DDGPE's pairs have no
+    increment per axis (``_axis_ops``).
     """
     return (
-        segment.coupling is None
+        segment.drive is None
         and segment.chi is None
         and segment.transform_axes == fa.GRID_AXES
         and segment.nl_axes is not None

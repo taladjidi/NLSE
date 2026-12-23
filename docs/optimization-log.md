@@ -7622,6 +7622,101 @@ of 5 (RTX 3050), together / in turn: 0.274 / 0.308 at 1024² and 1.548 / 1.713 a
 2048² with one medium step, 0.334 / 0.363 and 1.859 / 2.028 with two and the Rabi
 rotation between them.
 
+**A non-local pair in three passes of one axis — deployed (2026-12-23).** One complex
+transform smooths both intensities: the response is real and even, so the real and
+imaginary parts of the inverse are the two smoothed fields. `CNLSE`, `complex64`, uniform
+loss, no potential, RTX 3050 (CuPy 14.2.0, pyvkfft 2025.1.1), ms a step, library / passes,
+mean of two processes a tree, each the median of 5 runs, trees interleaved:
+
+| | 1024² | 2048² | 4096² |
+|---|---|---|---|
+| CUPY, Lie | 2.86 / 0.72 | 11.5 / 3.65 | 55.7 / 20.5 |
+| CUPY, Strang with a Rabi coupling | 5.50 / 1.18 | 22.1 / 6.05 | 103 / 34.4 |
+| OpenCL, Lie | 5.13 / 0.69 | 21.6 / 3.50 | 105 / 21.0 |
+| OpenCL, Strang with a Rabi coupling | 10.7 / 1.09 | 42.2 / 5.54 | 187 / 34.1 |
+
+A Strang run without a Rabi coupling takes a Lie run's time. With one, its half steps do not
+merge and each step smooths twice. In the same runs one non-local field on CUPY goes from
+0.383 to 0.343, 1.80 to 1.67 and 9.1 to 9.0 ms; on OpenCL that field and a local pair stay
+within 1.5 %, and so does CUPY's local pair at 2048² and 4096². At 1024² it lost 5 %: next
+entry.
+
+**The shapes of a pass are timed on one factor table — deployed (2026-12-23).** Tuned after a
+non-local pair, CUPY's local pair at 1024² took 16 points a thread and 0.638 ms a step, tuned
+alone 8 points and 0.606. Each shape raced had a table of its own, and on the RTX 3050 the
+address of that table alone moves the 8-point line pass from 282 to 324 µs; the 16-point one
+stays at 307 to 312. The shapes of a length now read one table (`SteadyStep.factors`), as they
+do in a run. Tuned 12 times since, 6 of them after a non-local pair, it took 8 points each
+time.
+
+*Left:* the address of that one table still weighs. In the sweep against 6.0.1 the same pair
+took 16 points again, 0.586 ms a step against 0.566 with 8. A run's own table lands elsewhere,
+so only a race over several tables would settle it, for 3.5 % between two shapes near a tie.
+
+**A column kernel is built for the bound that spills less — deployed (2026-12-23).** For two
+blocks an SM a thread gets half the registers of one. A CUDA column kernel that spills over
+64 bytes a thread at two is built for one as well, and the one that spills less is kept. It
+replaces a list of kernels: `pair_nonlocal_col` spilled 400 bytes at two, a step of 1024²
+22 % longer, and was not on it.
+
+**The tuner races points and columns together — deployed (2026-12-23).** It chose the points
+a thread at the widest tile, then the tile at those points; a kernel that spills at its
+widest tile lost there and was never timed at the tile where it wins. Tuner before both
+changes / after, one process, 5 interleaved rounds, medians, ms a step, `complex64`, RTX 3050:
+
+| | 1024² | 2048² | 4096² |
+|---|---|---|---|
+| CUPY, one non-local field | 0.381 / 0.342 | 1.783 / 1.665 | 9.2, unchanged |
+| CUPY, a non-local pair | 0.803 / 0.723 | 4.85 / 3.68 | 26.8 / 20.4 |
+| OpenCL, a local pair | 0.596 / 0.556 | 2.57, unchanged | 15.8 / 15.5, within the spread |
+| OpenCL, a pair with a Rabi coupling | 0.668 / 0.595 | 2.83, unchanged | 20.9 / 20.5, within the spread |
+| OpenCL, chi(I) | 0.462, unchanged | 2.092 / 1.817 | 6.0 / 5.9, within the spread |
+
+A non-local CUPY field with a potential gains 8 % at 1024² and 1 % at 2048², OpenCL's RK4 2 %
+at 2048². A 256³ volume on CUPY loses 2 %: its race takes 8 points by 4 columns for 16 by 8.
+The other steps change by 1 % or less at 1024² and 2048², but for a local CUPY pair at 1024²,
+whose two best shapes win in turn (above). At 4096² a round spreads by up to 10 % on OpenCL, more for
+one field with a potential, and only the CUPY pair resolves. The first run of a grid takes up
+to 14 s longer, once.
+
+**A step is timed with its rotation and its two N — deployed (2026-12-23).** The tuner timed
+one N and no rotation for every pair. With a Rabi coupling a pair turns after its N, and
+under Strang or Yoshida two steps meet in N(a) R N(b). At 1024² on CUPY the two best shapes
+tie without the rotation (0.577 and 0.588 ms a step), and the Strang run takes 0.620 ms with
+one and 1.228 with the other. A non-local step whose loss saturates smooths twice in the same
+way. `StepKind.turned` and `StepKind.twice` say so, each with cache entries of its own. A
+driven polariton's kick, and the second rotation after it, stay untimed. The line pass
+alone on CUPY, ms, N / N R / N R N (`CNLSE`, `complex64`, RTX 3050):
+
+| points a thread | 1024² | 2048² | 4096² |
+|---|---|---|---|
+| 16 | 0.265 / 0.265 / 0.965 | 1.22 / 1.20 / 4.63 | 10.3 / 10.3 / 18.3 |
+| 8 | 0.270 / 0.273 / 0.290 | 1.40 / 1.41 / 1.57 | 15.4 / 15.4 / 15.5 |
+
+Timed with N alone, 16 points win every grid; with N R N they lose every one. Lie's one
+rotation costs 1 % or less there. A pair with a Rabi coupling under Strang, ms a step, tuner
+blind to both / told, one process, 7 interleaved rounds, medians, `complex64`:
+
+| | 1024² | 2048² | 4096² |
+|---|---|---|---|
+| CUPY, local | 0.622, unchanged | 2.78, unchanged | 25.0 / 22.0 |
+| OpenCL, local | 0.624 / 0.602 | 3.56 / 2.80 | 20.3 / 16.4 |
+| CUPY, non-local | 1.18, unchanged | 6.09, unchanged | 37.1 / 34.4 |
+| OpenCL, non-local | 1.09, unchanged | 5.50, unchanged | 34, within the spread |
+
+Lie and `DDGPE` runs keep their times: within 2 % at 1024² and 2048², within the spread at
+4096².
+
+**A callback at every step pays both passes of an axis — left (2026-12-23).** The tuner races
+steady steps. One field at 2048² on CUPY with a callback that does nothing takes 1.12 ms a
+step against 1.05 to 1.09 in 6.0.1; at 1024² it is 1.05 times faster. A callback with
+`steps_ahead` pays it only where it acts.
+
+**A local pair in passes of one axis — rejected.** One field gains from closing a step
+and opening the next in one pass; a prototype did the same for a pair. Speedup over the two
+passes above at 1024², 2048² and 4096² (RTX 3050, `complex64`): CUPY 1.03, 1.12 and 0.89,
+OpenCL 1.15, 1.06 and 0.97. The largest grid loses on both.
+
 ### A pass an axis, and no potential to test for (2026-12-22)
 
 **A run of n steps on a grid takes n + 1 passes of one axis each — deployed.**
@@ -7718,7 +7813,9 @@ At 1024² the old tuner took 8 columns in one run and 2 in another; 2 columns do
 under either bound (1.511 ms at two blocks, one timing), so its loss there was 14 % or 29 %.
 
 The other kernels keep their bound: Lie at 2048² spills 32 to 48 bytes and loses 10 % at
-one block (0.758 against 0.685 ms), a pair at 1024² and 2048² changes by 1 % or less. Whole
+one block (0.758 against 0.685 ms), a pair at 1024² and 2048² changes by 1 % or less. (Since
+2026-12-23 no list names the kernels: one that spills more than 64 bytes is built for one
+block too, and the build that spills less is kept.) Whole
 runs, each tree on its own tuning, 3 alternated rounds, medians: RK4 1024² 1.492 → 1.291 ms,
 2048² 8.483 → 6.458 ms; 4096² 39.0 against 39.8 ms, inside its spread (30 to 47 ms), so
 unresolved. Lie at 1024² and 2048² and a pair at 1024² change by less than 1 %. The lazy increment grid, with a step resized after every step
@@ -7742,6 +7839,23 @@ rounds of 400 steps, median [min, max], Lie, `complex64`, 2048² (RTX 3050, CuPy
 | tiles of 4 x 4 | 1.327 [1.234, 1.385] |
 
 Fields within 4.3e-6 of the deployed one's. 1024² and 4096² were not timed.
+
+### A paced run keeps its CUDA graph (2026-12-23)
+
+**One graph a run, not one a cut — deployed.** `out_field` cuts a run into calls of about
+0.1 s so that Ctrl-C lands between two, and each call captured its CUDA graph again, or none
+below 3 steps. `Backend.loop` now returns a loop the run keeps, and CUPY's (`GraphLoop`)
+replays the graph its first calls captured. A callback or a changed step size starts a new
+one. The fused-axis passes still capture at each cut: 2 to 5 launches, cheap. RK4, `complex64`,
+RTX 3050, CuPy 14.2.0, ms a step past the first two, mean of two processes a tree, each the
+minimum of 3 runs, 6.0.1 / a graph a cut / a graph a run:
+
+| run | 10 steps | 40 steps | 400 steps |
+|---|---|---|---|
+| `NLSE_1d`, 256 lines of 4096 with their own `n2` | 18.5 / 31.9 / 6.60 | 13.3 / 32.4 / 4.06 | 10.3 / 32.3 / 3.33 |
+| `CNLSE_1d`, 128 pairs of lines of 4096 | 6.20 / 7.19 / 3.77 | 3.95 / 4.19 / 2.75 | 3.27 / 3.31 / 2.45 |
+
+Cut every 2 steps, the first never captured; the second paid 24 ms at each cut.
 
 ### Many steps of a line in one launch (2026-12-22)
 

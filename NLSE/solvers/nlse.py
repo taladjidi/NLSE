@@ -1625,8 +1625,9 @@ class NLSE(Propagator, StepSize, ChiRun, RungeKutta4):
                 ``(nl_length Kx)^2``, the response being ``1 / (1 + along_y +
                 along_x)``; None off a 2D grid, or where a subclass has its own.
         """
+        owner, _ = self._native_bypassed(rk4=False)
         own = all(
-            getattr(getattr(self, hook), "__func__", None) is getattr(NLSE, hook)
+            getattr(getattr(self, hook), "__func__", None) is getattr(owner, hook)
             for hook in ("_transverse_k_squared", "_nonlocal_response")
         )
         if not own or len(self._last_axes) != FUSED_TRANSFORM_AXES:

@@ -70,6 +70,13 @@ def nonlocal_pass(passes: fa.FusedAxisPasses, V: Any) -> None:
     passes.nonlocal_pass(A, A, kerr(V), smoothing, column=False, dz=1.0)
 
 
+def pair_nonlocal_pass(passes: fa.FusedAxisPasses, V: Any) -> None:
+    """Launch pair_nonlocal_pass."""
+    A = field(fa.COMPONENTS, LINES, N)
+    smoothing = fa.Smoothing(field(LINES * N), N, None, None, pair=True)
+    passes.pair_nonlocal_pass(A, A, pair(V), smoothing, column=False, dz=1.0)
+
+
 def rk4_pass(passes: fa.FusedAxisPasses, V: Any) -> None:
     """Launch rk4_pass."""
     fields = fa.Rk4Fields(*(field(LINES, N) for _ in fa.Rk4Fields._fields))
@@ -89,6 +96,7 @@ MEDIUM_PASSES = [
     line_steps,
     axis_pass,
     nonlocal_pass,
+    pair_nonlocal_pass,
     rk4_pass,
     polariton_pass,
 ]
