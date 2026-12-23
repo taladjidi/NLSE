@@ -15,19 +15,12 @@ using namespace metal;
 // is frozen. A propagation stays under a quarter of it (LOSS_PER_STEP_LIMIT in
 // solvers/step_size.py).
 #define NLSE_LOSS_SOLVED_LIMIT 0.1
-// NLSE_MAX_APPLICATIONS, applications per pass, comes from step.cpp's compile.
-#define FLOATS_PER_COMPLEX 2u  // a complex64 is two float32
-// The increment, IFFT(M FFT(A)), a field's size: a split step's first pass after its
+// NLSE_MAX_APPLICATIONS (applications per pass), the buffer slots, FLOATS_PER_COMPLEX, PAIR (a coupled
+// field's members, 2q and 2q + 1) and MEDIUM_TERMS come from step.cpp's compile (SHADER_MACROS).
+// At INCREMENT_SLOT the increment, IFFT(M FFT(A)), a field's size: a split step's first pass after its
 // linear step adds it to A where its params' add is 1; an RK4 stage reads L(a_in) in it.
-#define INCREMENT_SLOT 11
-// A coupled pair's second potential grids, step.cpp's REAL_V2_SLOT and COMPLEX_V2_SLOT.
-#define REAL_V2_SLOT 12
-#define COMPLEX_V2_SLOT 13
-// A grid medium's maps, step.cpp's MEDIUM_FIRST_SLOT on, and its MediumParams: alpha, g and
+// A grid medium's maps, from MEDIUM_FIRST_SLOT, with its MediumParams at MEDIUM_SLOT: alpha, g and
 // inv_isat of a member or of a pair's first component, its second's, then g12 and g21.
-#define MEDIUM_FIRST_SLOT 14
-#define MEDIUM_SLOT 22
-#define MEDIUM_TERMS 8u
 #define MEDIUM_SECOND 3u  // a pair's second component's first term
 #define MEDIUM_G12 6u
 #define MEDIUM_G21 7u
@@ -83,8 +76,6 @@ struct Rk4Params {
 // passes, the smoothing between, as its interaction reads the rotated field.
 #define NLSE_COUPLED_INTERACT 1u
 #define NLSE_COUPLED_ROTATE 2u
-// A coupled pair's members, 2q and 2q + 1: its two components.
-#define PAIR 2u
 // Drive terms a coupled pass adds: NLSE_METAL_DRIVE_TERMS in nlse_metal.h.
 #define DRIVE_TERMS 2u
 
