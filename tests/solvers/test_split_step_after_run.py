@@ -107,7 +107,7 @@ def phase_after_one_step(simu, field, V):
     """
     backend = simu._backend
     A = backend.from_numpy(field)
-    A_sq = backend.allocate_real_field(field.shape, np.float32)
+    A_sq = backend.allocate_field(field.shape, np.float32)
     propagator = simu._build_propagator(np.complex64, DELTA_Z)
     V = None if V is None else backend.from_numpy(V)
     out = simu.split_step(A, A_sq, V, propagator, simu._build_fft_plan(A), DELTA_Z)

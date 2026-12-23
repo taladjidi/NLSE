@@ -262,7 +262,7 @@ class RungeKutta4:
         self._rk4_A_tmp = self._backend.allocate_field(A.shape, dtype)
         self._rk4_acc = self._backend.allocate_field(A.shape, dtype)
         if self._needs_rk4_intensity():
-            self._rk4_A_sq = self._backend.allocate_real_field(
+            self._rk4_A_sq = self._backend.allocate_field(
                 A.shape, self._real_dtype(dtype)
             )
 

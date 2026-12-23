@@ -513,20 +513,6 @@ class Backend(ABC):
         pass
 
     @abstractmethod
-    def allocate_real_field(self, shape: tuple, dtype: npt.DTypeLike) -> Any:
-        """Allocate a real-valued field array.
-
-        Args:
-            shape (tuple): Shape of the array
-            dtype (npt.DTypeLike): Data type (should be real)
-
-        Returns:
-            Any: Array allocated on the appropriate device
-
-        """
-        pass
-
-    @abstractmethod
     def to_numpy(self, array: Any) -> np.ndarray:
         """Convert array to numpy on CPU.
 

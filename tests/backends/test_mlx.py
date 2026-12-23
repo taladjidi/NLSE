@@ -360,7 +360,7 @@ def one_split_step(simu, field, propagator, delta_z):
     """
     backend = simu._backend
     A = backend.from_numpy(field)
-    A_sq = backend.allocate_real_field(field.shape, np.float32)
+    A_sq = backend.allocate_field(field.shape, np.float32)
     plans = simu._build_fft_plan(A)
     out = simu.split_step(A, A_sq, None, propagator, plans, delta_z)
     return np.asarray(backend.to_numpy(out))

@@ -1809,7 +1809,7 @@ class NLSE(Propagator, StepSize, ChiRun, RungeKutta4):
             A = field
         if normalize:
             A = self._normalized_field(A)
-        A_sq = self._backend.allocate_real_field(E_in.shape, E_in.real.dtype)
+        A_sq = self._backend.allocate_field(E_in.shape, E_in.real.dtype)
         return A, A_sq
 
     def _field_sums(self, A: Any, members: int) -> np.ndarray:

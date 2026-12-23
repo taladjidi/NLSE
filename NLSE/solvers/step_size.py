@@ -371,12 +371,7 @@ class StepSize:
         dtype = np.dtype(dtype)
         key = (name, tuple(shape), dtype.str)
         if key not in self._probe_buffers:
-            allocate = (
-                self._backend.allocate_field
-                if dtype.kind == "c"
-                else self._backend.allocate_real_field
-            )
-            self._probe_buffers[key] = allocate(tuple(shape), dtype)
+            self._probe_buffers[key] = self._backend.allocate_field(tuple(shape), dtype)
         return self._probe_buffers[key]
 
     def _grid_on_device(
