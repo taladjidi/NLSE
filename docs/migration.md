@@ -42,7 +42,7 @@ part in `NZ`. A field saved from 6.0.1 is on the old axis: build it again from
 
 Pass `delta_z` to `out_field` to keep the step of 6.0.1.
 
-### Three more results change
+### Four more results change
 
 - **Lossy coupled runs** (`CNLSE`, `CNLSE_1d`, `DDGPE`) move towards the exact
   ones: Strang and Yoshida now converge at their order with loss
@@ -52,11 +52,18 @@ Pass `delta_z` to `out_field` to keep the step of 6.0.1.
   error. Host arrays were never affected.
 - **What a callback assigns to `nl_length`, `omega` or the propagator** applies
   from the next step on, on every backend.
+- **A batch of `DDGPE` runs with one `detuning` or one `omega` a member** keeps
+  its phase on MLX: in 6.0.1 the members were 1.7 and 2.3 mrad off after 20 ps.
 
 ### A failed Metal run raises `DeviceError`
 
 **This one raises.** `NLSE.backends.DeviceError` replaces a wrong field returned
 without a word. It is not a `RuntimeError`: name it in the `except`.
+
+### `DDGPE.detuning` can be assigned
+
+6.0.1 ignored it on a built solver; it now applies from the next run on. **This
+one raises** where a callback assigns it during a run.
 
 ### Import `matplotlib.pyplot` yourself
 
