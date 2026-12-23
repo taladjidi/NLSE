@@ -183,7 +183,7 @@ E_out = simu.out_field(
     E_in,                # input field, rescaled to `power` when normalize=True
     z,                   # propagation distance
     delta_z=None,        # step; None derives one from the field
-    splitting=Splitting.LIE,  # LIE O(dz), STRANG O(dz^2), YOSHIDA O(dz^4)
+    splitting=Splitting.STRANG,  # LIE O(dz), STRANG O(dz^2), YOSHIDA O(dz^4)
     method=Method.SPLIT_STEP,  # SPLIT_STEP or RK4
     callback=None,       # callback function(s)
     callback_args=(),    # additional callback arguments
@@ -208,8 +208,8 @@ profiles in space and in time. `examples/ddgpe.py` is a complete run.
 The drive is split as Strang splits a step, $D(\Delta t/2)\,S(\Delta t)\,D(\Delta t/2)$:
 half of each step's pump and probe is added before the step and half after,
 each half sampled at its own midpoint, so a driven run is second order in
-$\Delta t$ under `Splitting.STRANG` (`Splitting.LIE` stays first order). The
-callbacks see the field after the second half, at a whole step.
+$\Delta t$ under `Splitting.STRANG`, the default (`Splitting.LIE` stays first
+order). The callbacks see the field after the second half, at a whole step.
 
 With `DDGPE.laser_excitation` as the only callback and one-dimensional time
 profiles, the pump and probe are sampled when each medium segment starts (a run
@@ -252,7 +252,7 @@ simu.node_area # each node's area in m^2: sum(node_area * f) integrates f
 simu.Kx        # the nodes' wavenumbers in rad/m
 
 # 3D solver (NLSE_3d): the 2D arrays, every meshgrid of shape (NY, NX, NZ)
-simu.T       # 1D time array, NZ samples over window[2]
+simu.T       # NZ samples over window[2], the end point left out: the axis is periodic
 simu.delta_T # time spacing
 simu.TT      # meshgrid (t)
 simu.Omega   # meshgrid of angular frequencies (t)

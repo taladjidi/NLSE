@@ -2476,7 +2476,9 @@ def chi_propagate(backend, dtype, isat, members, z=Z):
     field = beam(simu, dtype)
     if members > 1:
         field = np.ascontiguousarray(np.broadcast_to(field, (members, *field.shape)))
-    out = simu.out_field(field, z, delta_z=Z / STEPS, verbose=False)
+    out = simu.out_field(
+        field, z, delta_z=Z / STEPS, splitting=Splitting.LIE, verbose=False
+    )
     stepped = np.asarray(simu._backend.to_numpy(out), dtype=np.complex128)
     return stepped, simu.chi_max_intensity
 

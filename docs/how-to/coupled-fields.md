@@ -8,7 +8,7 @@ The field has one more axis, the components', before the grid's:
 
 ```python
 import numpy as np
-from NLSE import CNLSE, Splitting
+from NLSE import CNLSE
 
 waist, L = 2.23e-3, 10e-3
 simu = CNLSE(
@@ -24,7 +24,7 @@ E_in = np.zeros((2, 512, 512), dtype=np.complex64)
 E_in[0] = np.exp(-(simu.XX**2 + simu.YY**2) / waist**2)  # component 1
 E_in[1] = 0  # component 2 starts empty
 
-E_out = simu.out_field(E_in, L, splitting=Splitting.LIE)
+E_out = simu.out_field(E_in, L)
 # E_out.shape == (2, 512, 512)
 ```
 

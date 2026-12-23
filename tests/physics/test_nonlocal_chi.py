@@ -228,8 +228,8 @@ DARK_AMPLITUDE = 1e-7  # 1, a field's scale: its power 1e-14, under DARK_SHARE
 TURNED_RTOL = 1e-10
 TURNED_SINGLE_ATOL = 1e-6
 
-# Beer's law holds on the power whatever the splitting: Lie is enough.
-pytestmark = pytest.mark.filterwarnings("ignore:splitting=Splitting.LIE")
+# Beer's law holds on the power whatever the splitting.
+pytestmark = pytest.mark.filterwarnings("ignore:splitting=Splitting.STRANG")
 
 
 @pytest.fixture(scope="module")
@@ -913,7 +913,6 @@ def test_slabs_in_one_launch_are_the_field_a_step_a_call_gives(
     np.testing.assert_allclose(out, want, rtol=0, atol=atol)
 
 
-@pytest.mark.filterwarnings("ignore:splitting=Splitting.STRANG")
 def test_the_march_is_alkalichi_reference_march(medium, monkeypatch):
     """Slab for slab, the first included: ``alkalichi.reference.march``'s.
 

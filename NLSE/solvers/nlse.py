@@ -343,7 +343,7 @@ class NLSE(Propagator, StepSize, ChiRun, RungeKutta4):
     _step_in_force: float | None = None
     # Method and splitting of the last run started, for the limit a callback
     # holds its step to (_max_dz_in_force). Written by out_field.
-    _scheme_in_force: tuple[Method, Splitting] = (Method.SPLIT_STEP, Splitting.LIE)
+    _scheme_in_force: tuple[Method, Splitting] = (Method.SPLIT_STEP, Splitting.STRANG)
     # Distance the run in progress covers, for a callback that needs a length
     # where the solver has no medium (L = 0). Written by the callback loop.
     _run_distance: float = 0.0
@@ -721,7 +721,7 @@ class NLSE(Propagator, StepSize, ChiRun, RungeKutta4):
         z: float,
         delta_z: float | None = None,
         plot: bool = False,
-        splitting: Splitting = Splitting.LIE,
+        splitting: Splitting = Splitting.STRANG,
         method: Method = Method.SPLIT_STEP,
         verbose: bool = False,
         normalize: bool = True,
@@ -750,7 +750,7 @@ class NLSE(Propagator, StepSize, ChiRun, RungeKutta4):
             plot (bool, optional): Plots the results. Defaults to False.
             splitting (Splitting, optional):
                 How the linear and nonlinear parts are composed, *not* the
-                floating-point width. Defaults to ``Splitting.LIE``.
+                floating-point width. Defaults to ``Splitting.STRANG``.
 
                 - ``Splitting.LIE``: one nonlinear application per step,
                   O(dz), one transform pair.
@@ -1005,7 +1005,7 @@ class NLSE(Propagator, StepSize, ChiRun, RungeKutta4):
         propagator: np.ndarray,
         plans: list,
         delta_z: float,
-        splitting: Splitting = Splitting.LIE,
+        splitting: Splitting = Splitting.STRANG,
     ) -> np.ndarray:
         """Split step function for one propagation step.
 
@@ -1026,7 +1026,7 @@ class NLSE(Propagator, StepSize, ChiRun, RungeKutta4):
                 Order of the split step: ``Splitting.LIE`` applies the
                 nonlinear step once, ``Splitting.STRANG`` splits it around the
                 linear step. Not the floating-point width, which follows the
-                field. Defaults to ``Splitting.LIE``.
+                field. Defaults to ``Splitting.STRANG``.
 
         Returns:
             np.ndarray: The propagated field.

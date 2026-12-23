@@ -53,8 +53,8 @@ SWITCH_RTOL = {np.complex64: 3e-6, np.complex128: 1e-9}
 # step's phase per step, 0.1 rad, the same accuracy target (step_size.py:63-67).
 CHI_PHASE_PER_STEP = 0.1
 
-# Lie splitting is all a plane wave needs: it has no linear step to split.
-pytestmark = pytest.mark.filterwarnings("ignore:splitting=Splitting.LIE")
+# A plane wave has no linear step to split: the splitting advice is not about it.
+pytestmark = pytest.mark.filterwarnings("ignore:splitting=Splitting.STRANG")
 
 
 def intensities():

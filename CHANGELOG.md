@@ -19,6 +19,16 @@ Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11
 
 ### Changed
 
+- **The default splitting is `Splitting.STRANG`** (breaking), on every solver:
+  `out_field` and `split_step` took `Splitting.LIE` in 6.0.1. The splitting
+  error falls as the step squared instead of the step, so **results change**
+  where a call names no splitting. A run whose half steps merge costs what a Lie
+  run does. **The others are slower**, the real-space terms applied twice a
+  step: a run with a callback, a Rabi coupling or a complex potential, `DDGPE`,
+  and a non-local run whose loss saturates or varies over the grid. Where such a
+  run is non-local it takes 3 transform pairs a step instead of 2.
+  `splitting=Splitting.LIE` gives the old results and cost back
+  ([Migration](docs/migration.md#from-601-to-610)).
 - **Ctrl-C stops a run without a callback after two steps at the least**, not one:
   `out_field` cuts a run by elapsed time, now after an even number of steps, so
   that a cut does not swap the axes of a step in passes of one axis.
@@ -238,6 +248,13 @@ Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11
 
 ### Fixed
 
+- **The time axis of `NLSE_3d` is periodic, as the transform takes it**: its step
+  is `window / NZ`, where 6.0.1 put a point on both ends of the window
+  (`window / (NZ - 1)`). Times and frequencies were off by one part in `NZ`:
+  **results of `NLSE_3d` change** by about that much.
+- **A potential broadcasts against a coupled pair as numpy does**: `(1, NY, NX)`
+  on a single pair, and `(3, 1, NY, NX)` under RK4 on a (2, 3) batch of them,
+  raised a `ValueError`.
 - **A transposed device array given as a potential or as a gridded `n2`, `alpha`
   or `Isat` is read in its logical order.** `V.T` on OpenCL was read as `V`,
   without an error, in 6.0.1 too: **results of such runs change**. Host arrays

@@ -165,12 +165,12 @@ def reference_rates(solver, field):
     if V is None:
         potential = absorbed = 0.0
     else:
-        V = solver._component_layout(V, A.shape)
+        V = solver._component_layout(V)
         potential = np.sum(weight * np.abs(np.real(V))) / total
         absorbed = np.sum(weight * np.abs(np.imag(V)))
     g = np.abs(solver._as_host_array(solver._constant("_g")))
     Isat = solver._component_layout(
-        solver._as_host_array(solver._constant("_Isat_conv")), A.shape
+        solver._as_host_array(solver._constant("_Isat_conv"))
     )
     saturated = np.sum(weight * weight / (1 + weight / Isat)) / total
     rates = {

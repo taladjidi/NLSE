@@ -34,6 +34,11 @@ AVAILABLE_BACKENDS = list_available_backends()
 # plane), 6.1e-9 in tests/solvers/test_callbacks.py (one float32 ulp, Yoshida, M3
 # Max); 0 on CPU, CL and the radial Hankel program. About three times the most.
 METAL_LAUNCH_ATOL = 2e-8
+# The same where its passes of one axis step the plane: a launch's inner steps
+# round otherwise than its ends. Measured at most 1.1e-7 in
+# tests/solvers/test_callbacks.py (one float32 ulp, 1 to 16 columns, M3 Max).
+# About three times the most.
+METAL_PASSES_ATOL = 3e-7
 LINE_STEPS = fa.FusedAxisPasses.line_steps  # before any test notes its launches
 # Of the cavity's dispersion, given to the exciton by the curved DDGPEs, unitless.
 EXCITON_SHARE = 0.5

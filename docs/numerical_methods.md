@@ -127,8 +127,8 @@ picks how the two are composed:
 
 | `splitting` | error | transform pairs |
 |---|---|---|
-| `Splitting.LIE` (default) | $\mathcal{O}(\delta z)$ | 1 |
-| `Splitting.STRANG` | $\mathcal{O}(\delta z^2)$ | 1 |
+| `Splitting.LIE` | $\mathcal{O}(\delta z)$ | 1 |
+| `Splitting.STRANG` (default) | $\mathcal{O}(\delta z^2)$ | 1 |
 | `Splitting.YOSHIDA` | $\mathcal{O}(\delta z^4)$ | 3 |
 
 With $L$ and $N$ as above, one step of length $\delta z$ applies, from right
@@ -151,7 +151,12 @@ S(\delta z)^n = e^{N\delta z/2}\,\left(e^{L\delta z}\,e^{N\delta z}\right)^{n-1}
 e^{L\delta z}\,e^{N\delta z/2}
 $$
 
-one real-space pass more than Lie takes over the whole run.
+one real-space pass more than Lie takes over the whole run. The halves stay
+apart in a run with a callback, a Rabi coupling or a complex potential, in
+`DDGPE`, and in a non-local run whose loss saturates or varies over the grid:
+each step then applies the real-space terms twice. Where `nl_length` is above
+0, each application also smooths the intensity, which takes a transform pair:
+3 pairs a step then, where Lie takes 2.
 
 **Lie or Strang suit a `complex64` field, Yoshida a `complex128` one**, and
 the solver warns when the splitting does not suit the field's precision. The

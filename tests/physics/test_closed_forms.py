@@ -572,9 +572,9 @@ def test_rk4_left_to_choose_its_step_diffracts_at_the_closed_form_rate(backend):
     )
 
 
-def test_a_pulse_disperses_as_the_chirped_gaussian(backend):
-    """A pulse disperses as the chirped Gaussian of the documented equation."""
-    simu = NLSE_3d(
+def pulse_solver(backend, L):
+    """An NLSE_3d with dispersion alone, on a window of PULSE_WINDOW in time."""
+    return NLSE_3d(
         alpha=0,
         energy=1,
         window=[WINDOW, PULSE_WINDOW],
@@ -582,12 +582,17 @@ def test_a_pulse_disperses_as_the_chirped_gaussian(backend):
         D0=PULSE_D0,
         vg=PULSE_VG,
         V=None,
-        L=1e-2,
+        L=L,
         NX=PULSE_N,
         NY=PULSE_N,
         NZ=PULSE_NZ,
         backend=backend,
     )
+
+
+def test_a_pulse_disperses_as_the_chirped_gaussian(backend):
+    """A pulse disperses as the chirped Gaussian of the documented equation."""
+    simu = pulse_solver(backend, L=1e-2)
     field = np.exp(-(simu.TT**2) / PULSE_DURATION**2).astype(np.complex64)
     z = PULSE_DISTANCE * PULSE_DURATION**2 / (2 * abs(PULSE_D0))
     out = as_numpy(
@@ -601,6 +606,26 @@ def test_a_pulse_disperses_as_the_chirped_gaussian(backend):
         rtol=0,
         atol=PULSE_ATOL,
         err_msg=f"{backend}: the pulse is not the chirped Gaussian D0 gives",
+    )
+
+
+def test_a_periodic_wave_in_time_only_turns_its_phase(backend):
+    """One period over the time window only turns its phase, as D0 gives."""
+    Omega = 2 * np.pi / PULSE_WINDOW
+    z = 2 / (PULSE_D0 * Omega**2)  # one radian
+    simu = pulse_solver(backend, L=z)
+    assert simu.delta_T == pytest.approx(PULSE_WINDOW / PULSE_NZ)
+    field = np.exp(1j * Omega * simu.TT).astype(np.complex64)
+    out = as_numpy(
+        simu,
+        simu.out_field(field, z, verbose=False, plot=False, normalize=False),
+    )
+    np.testing.assert_allclose(
+        out,
+        field * np.exp(1j),
+        rtol=0,
+        atol=PULSE_ATOL,
+        err_msg=f"{backend}: the periodic wave does not only turn its phase",
     )
 
 
