@@ -19,6 +19,9 @@ Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11
 
 ### Changed
 
+- **Ctrl-C stops a run after two steps at the least**, not one: `out_field` cuts a
+  run by elapsed time, now after an even number of steps, so that a step in passes
+  of one axis gives the same bits wherever the clock cuts it.
 - **The CPU's blocked step frees its increment when a run ends**, as the step of a
   power-of-two grid does: one `complex64` field (128 MiB at 4000²) no longer stays
   held after it.
@@ -221,10 +224,6 @@ Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11
 
 ### Fixed
 
-- **Two identical non-local runs give identical bits**: `out_field` cuts a run by
-  elapsed time, now after an even number of steps, so that passes of one axis
-  keep their order; an odd cut moved a `complex64` field by about 1e-6 of its
-  peak. Ctrl-C waits for two steps at least.
 - **A transposed device array given as a potential or as a gridded `n2`, `alpha`
   or `Isat` is read in its logical order.** `V.T` on OpenCL was read as `V`,
   without an error, in 6.0.1 too: **results of such runs change**. Host arrays
