@@ -15,7 +15,7 @@ BUILD_OPTIONS = ("-cl-mad-enable",)
 
 
 class OpenCLPasses(FusedAxisPasses):
-    """line_pass and col_pass on a queue's device.
+    """The fused-axis passes on a queue's device.
 
     Args:
         queue (cl.CommandQueue): The queue they launch on.
@@ -41,14 +41,14 @@ class OpenCLPasses(FusedAxisPasses):
         return cl.Kernel(program, name)
 
     def _launch(self, name: str, kernel: cl.Kernel, groups: tuple, args: tuple) -> None:
-        """Launch groups of ``_shapes[name]``; a None argument is a null buffer."""
+        """Launch groups of ``_shape_of(name)``; a None argument is a null buffer."""
         # Two threads' arguments must not mix on one cl.Kernel.
         with LAUNCH_LOCK:
             if kernel not in self._typed:
                 # Untyped scalars cost a launch 130-150 us on Apple.
                 kernel.set_scalar_arg_dtypes([_scalar_dtype(a) for a in args])
                 self._typed.add(kernel)
-            threads = self._shapes[name].threads
+            threads = self._shape_of(name).threads
             kernel(
                 self._queue,
                 (groups[0] * threads, groups[1]),

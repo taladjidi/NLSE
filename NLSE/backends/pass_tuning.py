@@ -38,6 +38,7 @@ from .steady_step import (
     StepKind,
     VolumePasses,
 )
+from .tuning_cache import TUNE_STEPS, WARMUP_STEPS
 
 if TYPE_CHECKING:
     from .fused_axis import FusedAxisDevice
@@ -48,10 +49,8 @@ SLOTS = (16, 8, 4, 2)
 # "8" timed CUDA's non-local columns while they spilled registers, and a pair with a
 # Rabi coupling as one without.
 CACHE_VERSION = "9"
-# Launches before timing a candidate, steps while timing it, and rounds over all
-# of them, every other one in reverse order so a drifting load favours none.
-WARMUP_STEPS = 2
-TUNE_STEPS = 20
+# Rounds over all the candidates, every other one in reverse order so a drifting
+# load favours none.
 TUNE_ROUNDS = 2
 # Seconds a timing of the race between shapes lasts at least: a line's step is a few us,
 # and the launch and wait around it tens (M3 Max, OpenCL).

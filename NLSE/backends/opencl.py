@@ -142,12 +142,14 @@ class OpenCLFusedAxis(FusedAxisDevice):
 
     def spread(self, array: Any, shape: tuple, axes: int) -> Any:
         """Return a map broadcast over a field's batch, or None where it cannot be."""
-        if array.shape[-axes:] != shape[-axes:]:
-            return None
         try:
-            return self.backend.broadcast_field(array, shape[:-axes], axes)
+            if array.shape[-axes:] == shape[-axes:]:
+                return self.backend.broadcast_field(array, shape[:-axes], axes)
+            # pyopencl has no broadcast: a row or a column, small, goes by the host
+            spread = np.broadcast_to(self.backend.to_numpy(array), shape)
         except ValueError:
             return None
+        return self.upload(np.ascontiguousarray(spread))
 
     def built(self, shape: PassShape) -> OpenCLPasses:
         """Return a shape's passes, made once a backend."""

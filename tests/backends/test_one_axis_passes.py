@@ -18,6 +18,7 @@ from helpers import (
     gaussian_beam,
     make,
     noted_kernel,
+    relative_l2,
 )
 from NLSE import (
     CNLSE,
@@ -128,11 +129,6 @@ VOLUME_CASES = (
     "a well a member",
     "a medium on the grid",
 )
-
-
-def relative_l2(got, expected):
-    """Relative L2 distance."""
-    return np.linalg.norm(got - expected) / np.linalg.norm(expected)
 
 
 def built(device, shape):

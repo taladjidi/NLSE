@@ -1,30 +1,7 @@
-// The fused-axis split step, complex64, for CUDA and OpenCL C, in passes from real
-// space to real space, each adding an increment IFFT((P - 1)/N FFT(A)) to the field
-// (NLSE._steps_by_increment). A 1D step is one line_pass, whose launch takes many, the
-// line kept on the chip. A 2D one is two passes (col_pass, then line_pass or a coupled
-// pair's pair_pass; or polariton_col, then polariton_pass), or n of them are n + 1
-// passes of one axis each (axis_line and axis_col in turn). Stockham FFTs, E_ points
-// per thread in registers,
-// natural order in and out. templating.fused_axis_source prepends the dialect's
-// words, nonlinear_step.cuh and chi_medium.h's device functions, and defines
-// the kernel to build, COLUMN_ (1: a column pass, 0: a line's), PAIR_ (1:
-// pair_pass) and POLARITON_ (1: polariton_col or polariton_pass), and
-// N_, E_, C_ (columns a group), STAGES_ (a STAGE per radix, each at most E_),
-// EACH_SLOT_ (SLOT(0) to SLOT(E_ - 1)), EACH_HALF_ (to SLOT(E_ / 2 - 1)),
-// PAD_SHIFT_ (a float of padding every 2**PAD_SHIFT_ of a line's plane, 0 for none),
-// SPAD_ (floats of a padded plane), PLANES_ (2: re and im exchanged at once, 1: in
-// turn through one plane), MIN_GROUPS_ (CUDA's launch bound), and for
-// line_pass and pair_pass PART_ (1: a grid's lines), for line_pass MEDIUM_ and
-// KERR_CONSTANTS_, for every pass with a medium, pairs too, HAS_V_ (1: its launch has
-// a potential, 0: none, and V's pointers are null), HAS_LOSS_ (0: alpha is 0 for every
-// member) and HAS_SAT_ (0: Isat is infinite for every one), for the pairs' PAIR_CONSTANTS_
-// (floats a pair's row holds), and for polariton_pass OPENS_ (1: the one that opens a
-// run). AXIS_ picks a pass of one axis (templating.AxisPass), _col where COLUMN_, else
-// _line, of a MEDIUM_: AXIS_STEP is axis_pass; a non-local step is AXIS_INTENSITY,
-// AXIS_SMOOTH on the other axis, then AXIS_NONLOCAL, a coupled pair's own where PAIR_.
-// Their parts are in or out by IN_, NL_, OUT_ and AGAIN_.
-// The inlined functions take the stage's shape as constant arguments, which fold.
-
+// Fused-axis split step, complex64, CUDA and OpenCL C: passes real space to real space,
+// each adding IFFT((P - 1)/N FFT(A)) to the field, Stockham, natural order in and out.
+// templating.fused_axis_source adds the dialect and PassShape.defines; AXIS_ is one of
+// AXIS_STEP, _INTENSITY, _SMOOTH, _NONLOCAL, _RK4. Constant stage shapes fold.
 #define T_ (N_ / E_)
 
 INLINE float2 cmul(float2 a, float2 b) { return make_float2(a.x*b.x - a.y*b.y, a.x*b.y + a.y*b.x); }
@@ -276,13 +253,10 @@ INLINE void pair_join(const struct Pair *pair, float2 *a1, float2 *a2, const flo
   if (dz2 != 0.f) pair_medium(pair, a1, a2, dz2, p);
 }
 
-// Line l of each component of a coupled pair, a member's `rows` lines of the first ahead
-// of the second's, per group of 2 T_ threads: each half of the group transforms one, as
-// line_pass with an increment P, then the halves trade half their points and step both
-// components there. P and W hold a component's N_ values after the other's. A line of its
-// own (PART_ 0) takes `steps` sub-steps, the halves trading back after each: joins holds
-// (dz, dz2) a join_row, rotations `members` rotations a join_row, or null; opens takes the
-// opening join first.
+// Pair line l, 2 T_ threads a group, a half each component; `rows` lines a member of the
+// first component precede the second's; P and W too. PART_ 0 takes `steps` sub-steps:
+// joins (dz, dz2) a join_row, rotations `members` a join_row, or null; opens takes the
+// first join first.
 PASS(2 * T_) pair_pass(
     GLOBAL const float2 *src, GLOBAL float2 *dst, GLOBAL const float2 *RESTRICT tw,
     GLOBAL const float2 *RESTRICT P, GLOBAL const float2 *RESTRICT part, GLOBAL const float2 *RESTRICT W,
@@ -448,14 +422,10 @@ PASS(T_) polariton_pass(
 
 #else
 #if !PAIR_
-// The real-space step of one point, idx its potential's, by medium: Kerr
-// (nonlinear_step.cuh; alpha, g and Isat arguments, a sweep's rows of
-// KERR_CONSTANTS_, or maps on the grid) or a chi(I) table (chi_medium.h). V is real,
-// read where HAS_V_; the launch passes null otherwise. MEDIUM_PARAMS are its arguments, of
-// which medium_at makes the medium along a transform: transform `lane` of unit `unit`,
-// a unit a line of `size` = N_ points (lane 0), or a grid. v0 is V's index at its first
-// point. Unit u takes the sweep's row u / units_per_member, each map's unit u % its
-// units, or table u / units_per_table of points nodes (kernels/chi.py).
+// Real-space step of a point, Kerr (nonlinear_step.cuh) or chi(I) (chi_medium.h).
+// MEDIUM_PARAMS make the medium of transform `lane` of unit `unit` (a line of `size` =
+// N_ points, lane 0, or a grid; v0 its first V index). Unit u takes sweep row
+// u / units_per_member, map unit u % its units, or table u / units_per_table.
 #if HAS_V_
 #define V_AT(idx) medium->V[idx]
 #else
@@ -911,14 +881,10 @@ PASS(C_ * T_) nonlocal_pass(
 #endif
 
 #else
-// A line of N_ points per group of T_ threads: [N(pre_dz)] [FFT] [+ FFT(part)] [x P]
-// [IFFT] [+ line read] [N(dz)]; a zero dz or null part skips its part, a null P both
-// transforms. P an increment: its IFFT adds to the line read. PART_: col_pass's output
-// x W joins. V line l % v_lines. src may be dst: a group reads its line before it writes.
-// A chi(I) medium raises *peak to the largest |A|^2 it read. One build per medium and
-// PART_: a kernel holding two cost 1-6% at 1024^2 and 2048 (RTX 3050, CUDA).
-// A line of its own (PART_ 0) takes `steps` sub-steps after N(pre_dz): P holds each of the
-// `subs` increments after the other, dzs a join_row's length, null for none.
+// A line per T_ threads: [N(pre_dz)] [FFT] [+ FFT(part)] [x P] [IFFT] [+ line] [N(dz)];
+// zero dz, null part or null P skip. P an increment; V line l % v_lines; src may be dst.
+// chi(I) raises *peak to |A|^2 read. PART_ 0: `steps` sub-steps of `subs` increments.
+// A kernel holding two media or PART_s cost 1-6% at 1024^2 and 2048 (RTX 3050, CUDA).
 PASS(T_) line_pass(
     GLOBAL const float2 *src, GLOBAL float2 *dst, GLOBAL const float2 *RESTRICT tw,
     GLOBAL const float2 *RESTRICT P, GLOBAL const float2 *RESTRICT part, GLOBAL const float2 *RESTRICT W,

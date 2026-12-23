@@ -551,7 +551,7 @@ def test_a_line_s_launch_takes_a_run_s_steps(kind, device, monkeypatch):
 
 def launch_small_groups(passes, name, *call, launch):
     """Stand for a driver that takes no group of over SMALL_GROUP threads."""
-    if passes._shapes[name].threads > SMALL_GROUP:
+    if passes._shape_of(name).threads > SMALL_GROUP:
         raise RuntimeError("INVALID_WORK_GROUP_SIZE")
     launch(passes, name, *call)
 
