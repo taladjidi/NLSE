@@ -22,6 +22,60 @@ real-space terms twice, and take 3 transform pairs instead of 2 where
 error often allows, or `splitting=Splitting.LIE`, which gives the old results
 and cost back.
 
+### `NLSE_3d`'s time axis leaves its end point out
+
+The time axis is periodic, as the transform takes it and as `X` and `Y` already
+were: `delta_T` is `window[-1] / NZ`, where 6.0.1 took `window[-1] / (NZ - 1)`
+and put a point on both ends. Times, frequencies and results move by about one
+part in `NZ`. A field saved from 6.0.1 is on the old axis: build it again from
+`simu.TT`. `T` is `float32`, as `X` and `Y` are.
+
+### The default step has another length
+
+- **On a fine grid it may be up to 2.5 times longer**: the limit is the closed
+  form of the splitting's instability, 2.5 rad a step for the linear phase at
+  the grid's shortest wave plus the interaction's at the field's peak. Past
+  0.93 rad of peak nonlinear phase a step it is shorter.
+- **With a Rabi coupling it is shorter**, since the limit counts `omega`: a
+  `DDGPE` run at a detuning of 5.11 and a coupling of 7.75 /ps goes from 0.176
+  to 0.070 ps, so it takes 2.5 times the steps.
+
+Pass `delta_z` to `out_field` to keep the step of 6.0.1.
+
+### Three more results change
+
+- **Lossy coupled runs** (`CNLSE`, `CNLSE_1d`, `DDGPE`) move towards the exact
+  ones: Strang and Yoshida now converge at their order with loss
+  ([Loss and the order of a splitting](numerical_methods.md#loss-and-the-order-of-a-splitting)).
+- **A transposed device array** given as `V`, or as a gridded `n2`, `alpha` or
+  `Isat`, is read as it prints. On OpenCL 6.0.1 read `V.T` as `V`, without an
+  error. Host arrays were never affected.
+- **What a callback assigns to `nl_length`, `omega` or the propagator** applies
+  from the next step on, on every backend.
+
+### A failed Metal run raises `DeviceError`
+
+**This one raises.** `NLSE.backends.DeviceError` replaces a wrong field returned
+without a word. It is not a `RuntimeError`: name it in the `except`.
+
+### Import `matplotlib.pyplot` yourself
+
+**This one may raise** `AttributeError`. `import NLSE` no longer loads pyplot
+nor `matplotlib.style`, which it loads at the first plot: a script that used
+them without importing them has to.
+
+### Subclasses of `CNLSE`
+
+`CNLSE` no longer sets `_lie_step_is_strang_body = False`, so a Strang run
+merges its touching half steps. A subclass whose real-space step does not
+compose, two half steps not being one step, sets it to `False`, as `DDGPE` does.
+
+### Each grid is measured once more
+
+`cpu_blocking.json` goes to version 11, `cuda_tuning.json` to 9 and
+`metal_tuning.json` to 7, and `cl_tuning.json` is new: the first run of each
+grid times its steps again, once a machine.
+
 ## From 5.0.0 to 6.0.0
 
 The [changelog](changelog.md) lists all that 6.0.0 changes; this section
@@ -202,7 +256,7 @@ calls that raised now run:
 - **numba is no longer a dependency.** `NUMBA_NUM_THREADS` no longer caps the
   CPU step; `NLSE_CPU_THREADS` sizes its pool
   ([environment variables](environment.md)).
-- **`cpu_blocking.json` is at version 11** (5.0.0 wrote version 3), so a
+- **`cpu_blocking.json` is at version 10** (5.0.0 wrote version 3), so a
   file written before is measured again, once. The other cache files are new;
   [Environment variables](environment.md#cache-files) lists them all.
 

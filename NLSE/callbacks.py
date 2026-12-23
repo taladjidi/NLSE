@@ -105,7 +105,7 @@ def sample(
         A (np.ndarray): The current field.
         z (float): The current propagation distance.
         i (int): Step number.
-        save_every (int): Number of propagation steps between each step.
+        save_every (int): Steps between two samples.
         E_samples (np.ndarray): Array to store the samples.
     """
     if i % save_every == 0:
@@ -132,7 +132,7 @@ def norm(
         A (np.ndarray): The current field.
         z (float): The current propagation distance.
         i (int): Step number.
-        save_every (int): Number of propagation steps between each step.
+        save_every (int): Steps between two samples.
         norms (np.ndarray): Array to store the norms.
     """
     if i % save_every == 0:

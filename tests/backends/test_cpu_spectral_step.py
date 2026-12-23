@@ -54,7 +54,6 @@ POTENTIAL = 5e-3  # of the solver tests' white noise, inside the step limits
 # As EPS_BOUND, against the unblocked run: measured 4 to 10, and to 130 in a
 # potential, which complex64 reads at its own width (so does the unblocked step).
 SOLVER_EPS_BOUND = 400
-BATCH = 3
 THREADS = 2  # the step the solver tests' tuning names
 # Round-off over runs of CUT_RUNS steps each: the norm of a lossless beam after
 # CUT_STEPS. A field that left and came back whole at each run lost 2e-8 of it

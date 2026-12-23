@@ -26,6 +26,8 @@ from NLSE.solvers.propagator import _increment_factors
 from NLSE.utils import get_blocking_cache_path
 from scipy.constants import c, epsilon_0
 
+from .test_cpu_spectral_step import unit_phases
+
 NY, NX = 48, 40  # a grid no tested block divides, rows and columns told apart
 # (rows, threads): one row on one thread, blocks dividing neither axis over an
 # uneven share, blocks of a power of two, and one block of the whole field.
@@ -209,11 +211,6 @@ CONTROLS = {
     "busy at the start": (2.0, 1.0, False),
     "busy at the end": (1.0, 2.0, False),
 }
-
-
-def unit_phases(rng, n):
-    """Return ``n`` complex numbers of modulus 1 and random phase."""
-    return np.exp(2j * np.pi * rng.random(n))
 
 
 def problem(dtype, potential):

@@ -53,7 +53,7 @@ Using easy to extend object-oriented classes, users can readily input experiment
 $$i\partial_t\psi = -\frac{1}{2m}\nabla^2\psi + V\psi + g|\psi|^2\psi.$$
 
 To take advantage of the computing power of modern Graphics Processing Units (GPUs) for Fast Fourier Transforms (FFTs), the main workhorse of this code is the [`CuPy`](https://cupy.dev/) [@cupy_learningsys2017]  package that maps [`NumPy`](https://numpy.org/) functionalities onto the GPU using NVIDIA's [`CUDA`](https://developer.nvidia.com/cuda-downloads) API.
-It also heavily uses just-in-time compilation using [`Numba`](https://numba.pydata.org/) [@lam2015numba] to optimize performance while having an easily maintainable Python codebase.
+The CPU backend runs native C++ kernels, vectorized and threaded, with FFTW for the transforms.
 Compared to naive NumPy-based CPU implementations, this package provides a 100 to 10000 times speedup for typical sizes \autoref{fig:bench}.
 While optimized for the use with GPU, NLSE also provides a performant CPU fallback layer.
 
@@ -71,8 +71,7 @@ This code was initially developed in @aladjidiFullOpticalControl2023 and used as
 
 # Reproducibility
 
-The code used to generate the figures can be found in the [`examples`](https://github.com/Quantum-Optics-LKB/NLSE/tree/main/examples) folder of the repository with the [`fig2_turbulence.py`](https://github.com/Quantum-Optics-LKB/NLSE/blob/main/examples/fig2_turbulence.py) and [`benchmarks.py`](https://github.com/Quantum-Optics-LKB/NLSE/blob/main/examples/benchmarks.py) scripts. 
-Note that you will need Julia installed to run the `JuliaGPE.jl` script.
+The code used to generate the figures can be found in the [`examples`](https://github.com/Quantum-Optics-LKB/NLSE/tree/main/examples) folder of the repository with the [`fig2_turbulence.py`](https://github.com/Quantum-Optics-LKB/NLSE/blob/main/examples/fig2_turbulence.py) and [`benchmarks.py`](https://github.com/Quantum-Optics-LKB/NLSE/blob/main/examples/benchmarks.py) scripts.
 
 # Acknowledgements
 

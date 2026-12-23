@@ -29,10 +29,8 @@ def turn_on(
     """Turn on the pump more or less adiabatically.
 
     Args:
-        F_laser_t (np.ndarray): self.F_pump_t as defined in class ggpe,
-            np.ones(int(self.t_max // self.dt), dtype=np.complex64)
-        time (np.ndarray): array with the value of the time at each discretized
-            step
+        F_laser_t (np.ndarray): temporal envelope, filled in place
+        time (np.ndarray): time of each step in ps
         t_up (int, optional): time taken to reach the maximum intensity (=F).
             Defaults to 10.
     """
@@ -92,7 +90,7 @@ def main():
     )
 
     time = np.arange(0, T + DELTA_Z, step=DELTA_Z, dtype=np.float32)
-    save_every = 1  # np.argwhere(time == 1)[0][0]
+    save_every = 1
     steps = round(T / DELTA_Z)
     sample1 = np.zeros(steps // save_every, dtype=np.float32)
     sample2 = np.zeros(steps // save_every, dtype=np.float32)
@@ -126,7 +124,7 @@ def main():
         plot=True,
         callback=callback,
         callback_args=callback_args,
-        delta_z=DELTA_Z,  # need to be adjusted automatically,
+        delta_z=DELTA_Z,
     )
 
     _, ax = plt.subplots(num="pump and field norm sum", layout="constrained")
