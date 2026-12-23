@@ -37,7 +37,7 @@ def sample_norm(simu, A, z, i, save_every, zs, norms):
         norms (list): Appended with the sum of the squared modulus.
     """
     if i % save_every == 0:
-        A_host = simu._as_host_array(A)
+        A_host = simu.to_numpy(A)
         zs.append(z)
         norms.append((A_host.real**2 + A_host.imag**2).sum())
 

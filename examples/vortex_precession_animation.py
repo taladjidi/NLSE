@@ -68,7 +68,7 @@ def callback_samples(sim, A, z, i):
     """Keep a copy of the field every SAVE_EVERY steps."""
     if i % SAVE_EVERY == 0:
         # Through the host conversion: on a GPU backend A is a device array.
-        E_samples.append(sim._as_host_array(A).copy())
+        E_samples.append(sim.to_numpy(A))
 
 
 # The run takes the steps between two frames in one launch.
