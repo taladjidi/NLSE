@@ -7627,6 +7627,22 @@ unresolved. Lie at 1024² and 2048² and a pair at 1024² change by less than 1 
 **`--prec-div=false` on the passes — rejected.** RK4 2048² takes 9.999 ms instead of 8.489
 (before the bound above), a Lie step and a pair change by less than their spread.
 
+**The field in tiles in memory between the passes — rejected** (2026-12-23). The column
+pass takes twice the line pass's time (0.950 against 0.483 ms at 2048² above), so a
+prototype stored the field in H x W tiles, W the column pass's columns, for each pass to
+read whole cache lines. Of 27 variants (six tiles from 2 x 4 to 8 x 4, 8 or 16 points a
+thread), the four fastest of a first timing were raced against row-major, 7 interleaved
+rounds of 400 steps, median [min, max], Lie, `complex64`, 2048² (RTX 3050, CuPy 14.2.0):
+
+| layout | ms a step |
+|---|---|
+| row-major (deployed) | **0.674** [0.650, 0.784] |
+| tiles of 2 x 4 | 0.851 [0.820, 0.878] |
+| tiles of 4 x 2 | 0.966 [0.823, 1.024] |
+| tiles of 4 x 4 | 1.327 [1.234, 1.385] |
+
+Fields within 4.3e-6 of the deployed one's. 1024² and 4096² were not timed.
+
 ### Many steps of a line in one launch (2026-12-22)
 
 **A 1D run takes up to 64 linear sub-steps a launch on CUPY and OpenCL —
