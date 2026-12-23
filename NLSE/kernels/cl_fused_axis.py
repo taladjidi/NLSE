@@ -15,7 +15,7 @@ BUILD_OPTIONS = ("-cl-mad-enable",)
 
 
 class OpenCLPasses(FusedAxisPasses):
-    """line_pass and col_pass on a queue's device.
+    """The fused-axis passes on a queue's device.
 
     Args:
         queue (cl.CommandQueue): The queue they launch on.
