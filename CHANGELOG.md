@@ -269,11 +269,12 @@ Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11
   `DDGPE` counts it too: its default step goes from 0.176 to 0.070 ps at a
   detuning of 5.11 and a coupling of 7.75 /ps. A run with a negative `delta_z`
   counts its loss as gain.
-- **A batch of `DDGPE` runs with one `detuning` a member keeps its phase on
-  MLX.** The pump's frequency went to the device as float32: the members were
-  1.7 and 2.3 mrad off after 20 ps, growing with time, in 6.0.1 too; **results
-  of such runs change**.
-- **Assigning `detuning` to a built `DDGPE` takes effect**: it was ignored.
+- **A batch of `DDGPE` runs with one `detuning` or one `omega` a member keeps
+  its phase on MLX.** The pump's frequency went to the device as float32: the
+  members were 1.7 and 2.3 mrad off after 20 ps, growing with time, in 6.0.1
+  too; **results of such runs change**.
+- **Assigning `detuning` to a built `DDGPE` takes effect**: it was ignored;
+  during a run it raises.
 - **A linear operator given as one row or one column is broadcast over the
   grid**: it raised on the CPU, and gave a field 22 to 32 % off on OpenCL and
   2 % off on MLX.

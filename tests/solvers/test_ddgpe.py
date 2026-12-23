@@ -791,6 +791,45 @@ def test_an_assigned_detuning_is_the_run_s() -> None:
     np.testing.assert_array_equal(*out)
 
 
+def assign_detuning(simu, A, z, i, value) -> None:
+    """Assign a detuning to the solver that is running."""
+    simu.detuning = value
+
+
+def test_a_run_refuses_an_assigned_detuning() -> None:
+    """A callback's assignment raises and leaves the pump's frequency alone."""
+    first, second = MEMBER_DETUNINGS
+    simu = make_solver(n=DETUNING_GRID, detuning=first)
+    omega_pump = simu.omega_pump
+    field = np.ones((2, DETUNING_GRID, DETUNING_GRID), dtype=PRECISION_COMPLEX)
+    zero_r = np.zeros((DETUNING_GRID, DETUNING_GRID), dtype=PRECISION_COMPLEX)
+    zero_t = np.zeros(round(T / DETUNING_DZ), dtype=PRECISION_COMPLEX)
+    with pytest.raises(RuntimeError, match="between runs"):
+        simu.out_field(
+            field,
+            T,
+            None,
+            delta_z=DETUNING_DZ,
+            verbose=False,
+            callback=assign_detuning,
+            callback_args=[(zero_r, zero_t, zero_r, zero_t), (second,)],
+        )
+    assert simu.detuning == first
+    assert simu.omega_pump == omega_pump
+    simu.detuning = second
+    assert simu.detuning == second
+
+
+def test_an_edited_detuning_rebuilds_without_omega_pump() -> None:
+    """``from_dict`` derives omega_pump from detuning where the key is gone."""
+    second = MEMBER_DETUNINGS[1]
+    parameters = make_solver(n=DETUNING_GRID).to_dict()
+    parameters["detuning"] = second
+    del parameters["omega_pump"]
+    built = make_solver(n=DETUNING_GRID, detuning=second)
+    assert DDGPE.from_dict(parameters).omega_pump == built.omega_pump
+
+
 def run_uniform(backend: str, omega: Any, field: np.ndarray) -> np.ndarray:
     """Run an undriven, interacting field on backend; return it on the host.
 

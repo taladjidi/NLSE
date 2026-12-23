@@ -418,12 +418,19 @@ class DDGPE(CNLSE):
 
         Assigned, it sets ``omega_pump`` from ``omega_exc``, ``omega_cav`` and
         ``omega`` as they are then; a later change of those leaves the pump's
-        frequency where it is.
+        frequency where it is. A run refuses the assignment. ``to_dict`` saves
+        ``omega_pump`` beside it: remove that key to rebuild from an edited
+        ``detuning``.
         """
         return self._detuning
 
     @detuning.setter
     def detuning(self, value: Any) -> None:
+        if self._in_run():
+            raise RuntimeError(
+                "a run reads the pump's frequency when it builds its propagator: "
+                "assign detuning between runs"
+            )
         self._detuning = value
         omega_lp = (self.omega_exc + self.omega_cav) / 2 - 0.5 * np.sqrt(
             (self.omega_exc - self.omega_cav) ** 2 + self.omega**2
