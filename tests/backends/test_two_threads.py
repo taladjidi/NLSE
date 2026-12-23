@@ -95,6 +95,38 @@ if case == "passes":
     assert opened and all(opened), f"the passes did not serve: {opened}"
 """
 
+# In a child Python too: only a process's first run can show it, and it aborts.
+FIRST_RUN = """
+import sys
+import threading
+
+import numpy as np
+from NLSE import NLSE
+from NLSE.backends import get_backend
+
+N, STEPS, STEP = 64, 3, 1e-4
+
+
+def run_into(results):
+    simu = NLSE(alpha=20.0, power=1.05, window=4e-3, n2=-1.6e-9, V=None,
+                L=STEPS * STEP, NX=N, NY=N, backend=sys.argv[1])
+    x = np.linspace(-1, 1, N)
+    beam = np.exp(-(x**2 + x[:, None] ** 2) * 8).astype(np.complex64)
+    results.append(simu.out_field(beam, STEPS * STEP, STEP, verbose=False))
+
+
+# Loaded by one thread and first used by another, as when several start at once.
+get_backend(sys.argv[1]).kernels
+results = []
+thread = threading.Thread(target=run_into, args=(results,))
+thread.start()
+thread.join()
+assert results, "the thread raised"
+run_into(results)
+error = np.abs(results[0] - results[1]).max()
+assert error <= 1e-6 * np.abs(results[1]).max(), f"off by {error}"
+"""
+
 
 @pytest.mark.untraced
 @pytest.mark.parametrize("name", list_available_backends())
@@ -122,6 +154,16 @@ def test_two_threads_share_one_backend(case, dtype, name):
         capture_output=True,
         text=True,
         cwd=Path(helpers.__file__).parent,  # where the child finds helpers too
+    )
+    assert child.returncode == 0, child.stderr[-2000:]
+
+
+@pytest.mark.untraced
+@pytest.mark.parametrize("name", list_available_backends())
+def test_kernels_loaded_by_one_thread_run_first_in_another(name):
+    """A thread may be the first to run on kernels that another one loaded."""
+    child = subprocess.run(
+        [sys.executable, "-c", FIRST_RUN, name], capture_output=True, text=True
     )
     assert child.returncode == 0, child.stderr[-2000:]
 

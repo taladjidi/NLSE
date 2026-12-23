@@ -974,8 +974,9 @@ _MOMENTS_THREADS = moments.group_size(1024)
 # one constant (max_constant_array_size in MLX's custom_kernel.cpp), which the
 # kernel's device pointers cannot take.
 _DEVICE_INPUT_SIZE = 8
-# What an absent weight is passed as: a device buffer the kernel never reads.
-_UNREAD = mx.zeros(_DEVICE_INPUT_SIZE, dtype=mx.float32)
+# What an absent weight is passed as: a device buffer the kernel never reads. From
+# numpy, so it holds its values: only the importing thread could evaluate mx.zeros.
+_UNREAD = mx.array(np.zeros(_DEVICE_INPUT_SIZE, dtype=np.float32))
 
 
 def _device_input(x: mx.array) -> mx.array:

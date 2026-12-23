@@ -39,9 +39,13 @@ a run in another thread. OpenCL and MLX interleave the runs' launches.
 Every backend cuts a run into calls of about 0.1 s (0.5 s on the CPU), so Ctrl-C
 stops it between two calls. Without a callback each call takes an even number of
 steps, but for the last: a step in passes of one axis begins each call on the
-lines, and a cut after an odd number would swap the axes. Where the clock cuts a
-run can still change its field at round-off, with `Splitting.YOSHIDA` on MLX for
-one.
+lines, and a cut after an odd number would swap the axes.
+
+Where the clock cuts a run can still change its field at round-off: with
+`Splitting.YOSHIDA` on MLX, and on the CPU for an uncoupled 2D field on a grid of
+powers of two (5e-7 of the peak over 60 steps at 256x256 in `complex64`). Two
+identical runs may then differ, by more where the propagation itself amplifies
+round-off. With `NLSE_CPU_BLOCKING=0` the CPU gives the same field each time.
 
 With a callback a call is one step, unless every callback says how many it can
 skip ([`steps_ahead`](callbacks.md#skipping-steps-steps_ahead)). An excitation of
