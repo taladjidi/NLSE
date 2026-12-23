@@ -483,6 +483,33 @@ def test_the_one_axis_passes_raced_run_a_field_of_zeros(kind, batch, device):
     assert body.steps == (1 if scheme is Scheme.RK4 else 2)
 
 
+def tables_read(launch, points):
+    """Return the arrays of shape (points,) a launch reads, nested partials' too."""
+    args = (*launch.args, *launch.keywords.values())
+    # a line's run holds its factors inside
+    args = [a.P if isinstance(a, fa.LineRun) else a for a in args]
+    found = [a for a in args if getattr(a, "shape", None) == (points,)]
+    for nested in (a for a in args if isinstance(a, functools.partial)):
+        found += tables_read(nested, points)
+    return found
+
+
+@pytest.mark.parametrize("axis", ["line", "column"])
+@pytest.mark.parametrize("kind", [GRID, PER_AXIS, NONLOCAL_PAIR, RK4], ids=str)
+def test_the_shapes_of_a_length_raced_read_one_table(kind, axis, device):
+    """Their times differ by the shapes, not by the addresses of their tables."""
+    steady = SteadyStep(device, kind)
+    passes = AXIS_PASSES[kind.scheme] if kind.per_axis else FusedPasses
+    launch = getattr(passes(steady), axis)
+    lines = kind.stepped.lines
+    shapes = [PassShape(N, slots, lines, pad_shift=0) for slots in (8, 16)]
+    first, second = (
+        tables_read(launch(device.built(shape)), N * lines) for shape in shapes
+    )
+    assert first
+    assert all(a is b for a, b in zip(first, second, strict=True))
+
+
 @pytest.mark.parametrize("batch", [(), (LINES,)], ids=["one", "a batch"])
 def test_the_passes_of_a_volume_raced_run_a_field_of_zeros(batch, device):
     """A pass along each axis, and what a run repeats, within their buffers."""

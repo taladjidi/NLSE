@@ -115,6 +115,7 @@ class SteadyStep:
             kind (StepKind): What to step.
         """
         self.device, self.kind = device, kind
+        self._tables: dict[int, Any] = {}
         self.field = self.zeros(kind.shape)
         self.V = None
         if kind.potential:
@@ -152,6 +153,19 @@ class SteadyStep:
     def real_zeros(self, shape: tuple) -> Any:
         """Return a float32 array of zeros."""
         return self.device.backend.allocate_real_field(shape, np.float32)
+
+    def factors(self, points: int) -> Any:
+        """Return an axis's factors, zeros: one table a length, kept.
+
+        The shapes raced read the same one: a CUDA line's time can move by 15 % with the
+        address of its table alone.
+
+        Args:
+            points (int): The axis's length, times the lines a pass steps together.
+        """
+        if points not in self._tables:
+            self._tables[points] = self.zeros((points,))
+        return self._tables[points]
 
     def increment(self) -> Any:
         """Return an increment on the grid, a pair's of its two components."""
@@ -327,7 +341,7 @@ class FusedPasses:
 
     def _factors(self, n: int) -> Any:
         """Return an increment's factor of an axis of length n, per component."""
-        return self._steady.zeros((n * self._steady.kind.stepped.lines,))
+        return self._steady.factors(n * self._steady.kind.stepped.lines)
 
     def _line_run(self, n: int) -> fa.LineRun:
         """Return the step on lines of length n: its joins, then the closing one's."""
@@ -463,7 +477,7 @@ class AxisPasses:
 
     def _along(self, passes: Any, *, column: bool) -> Callable[[], None]:
         """Return the launch of a step along an axis: the first where ``column``."""
-        steady, P = self._steady, self._steady.zeros((passes.n,))
+        steady, P = self._steady, self._steady.factors(passes.n)
         return functools.partial(
             passes.axis_pass,
             steady.field,
@@ -501,7 +515,7 @@ class VolumePasses(AxisPasses):
         Args:
             middle (fa.FusedAxisPasses): Its passes.
         """
-        slabs, P = self._slabs, self._steady.zeros((middle.n,))
+        slabs, P = self._slabs, self._steady.factors(middle.n)
         return functools.partial(
             middle.axis_pass, slabs, slabs, self._bare, column=True, after=P
         )
@@ -540,7 +554,7 @@ class NonlocalPasses(AxisPasses):
     def _along(self, passes: Any, *, column: bool) -> Callable[[], None]:
         """Return an axis's launch, as ``AxisPasses`` does."""
         steady, smoothing = self._steady, self._smoothing
-        field, P = steady.field, steady.zeros((passes.n * steady.kind.stepped.lines,))
+        field, P = steady.field, steady.factors(passes.n * steady.kind.stepped.lines)
         if self._pair:
             intensity, nonlinear = passes.pair_intensity_pass, passes.pair_nonlocal_pass
         else:
@@ -579,7 +593,7 @@ class Rk4Passes(AxisPasses):
             passes.rk4_pass,
             steady.rk4_fields,
             steady.medium,
-            steady.zeros((passes.n,)),
+            steady.factors(passes.n),
             column=bool(stage % fa.PASS_AXES),
             stage=stage,
             dz=TUNE_DZ,
