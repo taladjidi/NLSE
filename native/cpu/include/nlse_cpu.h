@@ -46,7 +46,7 @@ NLSE_CPU_API double nlse_cpu_loss_solved_limit(void);
 /* Elements per task of each streaming kernel, SPAN until set; the best
    depends on the machine, so the caller measures it. Setting 0 elements or an
    unknown kernel returns -1 and changes nothing; any other value returns 0.
-   An unknown kernel's grain reads 0. Results do not depend on it. */
+   The getter is for tests; an unknown kernel reads 0. No result depends on it. */
 #define NLSE_CPU_GRAIN_PROPAGATOR 0 /* apply_propagator */
 #define NLSE_CPU_GRAIN_SQUARE_MOD 1 /* square_mod */
 #define NLSE_CPU_GRAIN_RABI 2 /* rabi_coupling, reservoir_step */

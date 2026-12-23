@@ -268,7 +268,7 @@ int radial_multiply(R *field, size_t rows, size_t nodes, const R *packed, const 
             }
             return status;
         } catch (const std::exception &) {
-            return NLSE_CPU_NO_THREADS;  // the scratch could not grow
+            return NLSE_CPU_NO_MEMORY;  // the scratch could not grow
         }
     }
 }
