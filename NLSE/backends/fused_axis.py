@@ -661,6 +661,9 @@ AXIS_STEPPERS: dict[Scheme, type[OneAxisStepper]] = {
 def _uniform_decay(medium: Any) -> bool:
     """Whether N(dz) scales a grid's intensity as a whole, so N(a) N(b) is N(a + b).
 
+    ``NLSE._decays_uniformly`` asks the same of a whole run, coupled ones too, before
+    its steps are chosen; here each member may have its own answer.
+
     Args:
         medium (KerrMedium or GridKerrMedium): Its constants on the host; maps on the
             device are not read, and taken not to.

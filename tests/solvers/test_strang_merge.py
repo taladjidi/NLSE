@@ -474,6 +474,15 @@ def test_a_coupled_merge_declines_where_it_is_not_exact(omega, V2, merges):
     assert solver._merges_strang_halves(Splitting.STRANG) is merges
 
 
+@pytest.mark.parametrize("I_sat2,merges", [(np.inf, True), (1e6, False)])
+def test_a_coupled_non_local_merge_reads_the_second_loss(I_sat2, merges):
+    """One component's saturable loss reshapes the intensity both smooth."""
+    solver = build("CPU", cls=CNLSE, nl_length=NL_LENGTH, Isat=np.inf)
+    solver.alpha2, solver.I_sat2 = 20, I_sat2
+    solver._precompute_step_constants(solver.V, np.complex64)
+    assert solver._merges_strang_halves(Splitting.STRANG) is merges
+
+
 def run_rk4(backend_name, splitting):
     """Return an RK4 run of the solver's own step, asked for this splitting."""
     solver = build(backend_name)

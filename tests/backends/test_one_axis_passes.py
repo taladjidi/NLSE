@@ -206,9 +206,15 @@ def case_of(case, backend, nl_length=0.0):
             changes = {"NY": 4 * N}
         case "a sweep":
             changes = {"n2": PHYSICS["n2"] * factor, "alpha": PHYSICS["alpha"] * factor}
-        case "a medium on the grid" | "a medium on the grid a member":
+        case (
+            "a medium on the grid"
+            | "a medium on the grid a member"
+            | "a lossless medium on the grid"
+        ):
             ramp = np.linspace(0.5, 1.5, N * N).reshape(N, N)
             changes = {"n2": PHYSICS["n2"] * ramp * factor}
+            if "lossless" in case:
+                changes["alpha"] = 0.0
         case "a chi table" | "a chi table a member":
             changes = {"alpha": 0.0, "n2": 0.0, "Isat": np.inf}
         case _:
@@ -452,7 +458,9 @@ def test_a_medium_reads_the_smoothed_intensity(n, slots, tile, column, backend):
 
 @pytest.mark.filterwarnings("ignore:splitting=Splitting.YOSHIDA on a complex64")
 @pytest.mark.parametrize("splitting", list(Splitting))
-@pytest.mark.parametrize("case", ("unsaturated", *KERR_CASES))
+@pytest.mark.parametrize(
+    "case", ("unsaturated", "a lossless medium on the grid", *KERR_CASES)
+)
 def test_a_non_local_medium_gives_the_library_s_field(
     case, splitting, backend, runs, monkeypatch
 ):
