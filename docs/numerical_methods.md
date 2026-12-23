@@ -168,7 +168,7 @@ nonlinear step either side of the linear one, for the same transform pair;
 consecutive steps of one launch also merge their touching half steps into one
 real-space pass where the two compose exactly. They do not across a callback,
 with a complex potential, with a Rabi coupling, in `DDGPE`, or with a non-local
-response, unless CUPY's or OpenCL's own passes step it without loss. Yoshida
+response whose loss saturates or varies over the grid. Yoshida
 composes three Strang sub-steps, the middle one backwards. It is only worth it
 with a
 `complex128` field: in `complex64`, round-off accumulating over steps sets the

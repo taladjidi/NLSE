@@ -36,6 +36,9 @@ Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11
   potential merges its touching half steps**, as the scalar solvers do: same
   results to round-off, 22 and 24 % less a step on the CPU at 1024² and 2048²
   (M3 Max, `complex64`).
+- **A non-local Strang run without a callback merges its touching half steps**
+  where its loss, if any, neither saturates nor varies over the grid, scalar or
+  coupled: one smoothing of the intensity a step instead of two.
 - **A lossy step takes less time and is nearer the exact one.** Its decay comes
   from a series, not an iteration, on every backend: at 1024², `complex64`,
   0.710 to 0.639 ms an `NLSE` step on the CPU and 0.113 to 0.105 on OpenCL (M3
