@@ -170,6 +170,8 @@ sphinx_gallery_conf = {
     # one animation of the tutorial notebook).
     "matplotlib_animations": (True, "html5"),
     "thumbnail_size": (400, 280),
+    # A block that ends in legend() or suptitle() would print the object returned.
+    "ignore_repr_types": r"matplotlib",
 }
 
 # dollarmath is what makes $...$ and $$...$$ work in markdown *and* in the
