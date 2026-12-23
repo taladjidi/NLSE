@@ -10,6 +10,7 @@ from .nlse import (
     XY_MM_LABELS,
     panels,
     per_member,
+    periodic_axis,
     plot_panel,
     show_if_possible,
 )
@@ -116,10 +117,7 @@ class NLSE_3d(NLSE):
         self.NZ = NZ
         self.window_t = window[-1]
         self.power = self.energy / self.window_t
-        self.T, self.delta_T = np.linspace(
-            -self.window_t / 2, self.window_t / 2, self.NZ, retstep=True
-        )
-        self.omega = 2 * np.pi * np.fft.fftfreq(self.NZ, self.delta_T)
+        self.T, self.delta_T, self.omega = periodic_axis(self.window_t, self.NZ)
         self.D0 = D0
         self.vg = vg
         self.XX, self.YY, self.TT = np.meshgrid(self.X, self.Y, self.T)
