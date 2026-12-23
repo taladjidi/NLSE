@@ -188,6 +188,8 @@ RADIAL_SPREAD = {Method.SPLIT_STEP: 1.6, Method.RK4: 2.2}
 NON_SMOOTH_N = 170
 # What a tuned grid may run with: a candidate, not the default.
 TUNED = (16, 2)
+# The pacer's own, saved before the runs fixture pins it to whole segments.
+PACED = progress.Pacer.next
 # Gaussian diffraction, as test_closed_forms.py runs it: w(zR) = sqrt(2) w0,
 # in a medium longer than zR, 0.16 m, so in one segment.
 DIFFRACTION_N, DIFFRACTION_WINDOW, DIFFRACTION_WAIST = 256, 4e-3, 200e-6
@@ -331,6 +333,7 @@ def runs(monkeypatch):
     )
     monkeypatch.setattr(metal_tuning, "hankel_product", native_product)
     monkeypatch.setattr(metal_tuning, "rk4_setting", split_setting)
+    monkeypatch.setattr(metal_tuning, "nonlocal_setting", split_setting)
     monkeypatch.setattr(progress.Pacer, "next", whole_segment)
     metal_tuning.forget_contexts()
     calls = []
@@ -347,7 +350,7 @@ def native_product(nodes, rows, *, non_local):
 
 
 def split_setting(grid, batch):
-    """``metal_tuning.rk4_setting`` pinned to the split step's, as then pinned."""
+    """``rk4_setting`` or ``nonlocal_setting`` pinned to the split step's, as then pinned."""
     return metal_tuning.setting(grid, batch)
 
 
@@ -596,28 +599,46 @@ def test_rk4_keeps_the_tuned_operator_at_a_new_step(runs, monkeypatch, operator)
 
 
 @pytest.mark.parametrize(
-    ("method", "nl_length", "races"),
+    ("method", "nl_length", "tuner"),
     [
-        (Method.SPLIT_STEP, 0.0, 0),
-        (Method.RK4, NL_LENGTH, 0),
-        (Method.RK4, 0.0, 1),
+        (Method.SPLIT_STEP, 0.0, None),
+        (Method.SPLIT_STEP, NL_LENGTH, "nonlocal_setting"),
+        (Method.RK4, NL_LENGTH, None),
+        (Method.RK4, 0.0, "rk4_setting"),
     ],
-    ids=["split", "non-local RK4", "local RK4"],
+    ids=["split", "non-local split", "non-local RK4", "local RK4"],
 )
-def test_a_local_rk4_run_alone_asks_for_the_operator(
-    runs, monkeypatch, method, nl_length, races
+def test_a_run_asks_for_its_own_tuner_alone(
+    runs, monkeypatch, method, nl_length, tuner
 ):
-    """No other run on fused columns starts the race, or pays for it."""
+    """No other run on fused columns starts a race, or pays for it."""
     tuned = metal_tuning.Setting(*TUNED)
     monkeypatch.setattr(metal_tuning, "setting", lambda grid, batch: tuned)
-    asked = []
-    pinned = functools.partial(full_operator, asked)
-    monkeypatch.setattr(metal_tuning, "rk4_setting", pinned)
+    asked = {"rk4_setting": [], "nonlocal_setting": []}
+    for name, grids in asked.items():
+        pinned = functools.partial(full_operator, grids)
+        monkeypatch.setattr(metal_tuning, name, pinned)
     propagate(
         "MLX", Splitting.LIE, well, np.complex64, method=method, nl_length=nl_length
     )
     assert len(runs) == 1
-    assert len(asked) == races
+    assert [name for name in asked if asked[name]] == ([tuner] if tuner else [])
+    if tuner is not None:
+        assert len(asked[tuner]) == 1
+
+
+@pytest.mark.parametrize("splitting", [Splitting.LIE, Splitting.STRANG])
+def test_a_non_local_run_cut_by_its_pacer_keeps_every_bit(splitting, runs, monkeypatch):
+    """Native non-local runs of the pacer's floor give the bits of one run."""
+    tuned = metal_tuning.Setting(*TUNED)
+    monkeypatch.setattr(metal_tuning, "setting", lambda grid, batch: tuned)
+    whole = propagate("MLX", splitting, well, np.complex64, nl_length=NL_LENGTH)
+    runs.clear()
+    monkeypatch.setattr(progress.Pacer, "next", PACED)
+    monkeypatch.setattr(mlx_backend.MLXBackend, "run_seconds", 0.0)
+    cut = propagate("MLX", splitting, well, np.complex64, nl_length=NL_LENGTH)
+    assert len(runs) == STEPS // 2
+    np.testing.assert_array_equal(cut, whole)
 
 
 @pytest.mark.parametrize("method", list(METHODS))

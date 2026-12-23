@@ -353,8 +353,8 @@ class Propagation:
             and steps.method is not Method.RK4
             and solver._merges_strang_halves(steps.splitting)
         )
-        # A run's own, from FIRST_RUN_STEPS: the first chance to stop comes a
-        # step in, whatever the last run timed.
+        # A run's own, from FIRST_RUN_STEPS: the first chance to stop comes two
+        # steps in, whatever the last run timed.
         self._pacer = progress.Pacer(solver._backend.run_seconds)
         # The position is a compensated sum: a plain one drifts past
         # STEP_ROUNDOFF within 1e4 steps and the run then takes a sliver more.

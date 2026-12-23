@@ -194,21 +194,17 @@ def nonlinear_reference(
 ) -> np.ndarray:
     """Return one nonlinear application in complex128: kernels.cl's model.
 
-    The solved arm for ``|2 alpha dz| <= 0.1``, the frozen one past it; alpha,
-    g and inv_isat may be grids, all of one arm. ``intensity`` is what the
-    interaction reads; None is ``|field|^2``.
+    The solved arm where ``|2 alpha dz| <= 0.1``, the frozen one past it, point by
+    point; alpha, g and inv_isat may be grids. ``intensity`` is what the interaction
+    reads; None is ``|field|^2``.
     """
     a = field.astype(np.complex128)
     intensity = np.abs(a) ** 2 if intensity is None else intensity
     sat = 1 / (1 + inv_isat * intensity)
     u = 2 * alpha * dz
-    if np.all(alpha == 0):
-        P, decay = sat, 1.0
-    elif np.all(np.abs(u) <= 0.1):
-        P = loss_saturation(sat, u)
-        decay = np.sqrt(1 - P * u)
-    else:
-        P, decay = sat, np.exp(-alpha * sat * dz)
+    solved = np.abs(u) <= 0.1
+    P = np.where(solved, loss_saturation(sat, u), sat)
+    decay = np.where(solved, np.sqrt(1 - P * u), np.exp(-alpha * sat * dz))
     v = np.zeros_like(intensity) if potential is None else potential
     phase = dz * (g * intensity * P + np.real(v))
     decay = decay * np.exp(-dz * np.imag(v))
@@ -2033,25 +2029,47 @@ FUSED_SPLITTINGS = {
     "strang": ((), (1.0,), 0.5, -0.5),
     "strang halves": ((0.5,), (0.5,), 0.0, 0.0),
     "yoshida": ((), (1.3, -0.8, 0.9), 0.4, -0.4),
+    "yoshida halves": ((0.7, -0.4, 0.5), (0.6, -0.4, 0.4), 0.0, 0.0),
 }
-# id: (potential kind, alpha, grid medium, non-local response).
+# id: (potential kind, alpha, grid medium, non-local response, inv_isat).
 FUSED_FORMS = {
-    "kerr": (PotentialKind.NONE, 0.0, False, 0),
-    "real V, loss": (PotentialKind.REAL, LOSS_ALPHA, False, 0),
-    "complex V": (PotentialKind.COMPLEX, 0.0, False, 0),
-    "frozen loss": (PotentialKind.NONE, FROZEN_U / NL_DZ, False, 0),
-    "grid medium, real V": (PotentialKind.REAL, LOSS_ALPHA, True, 0),
-    "non-local, loss": (PotentialKind.NONE, LOSS_ALPHA, False, 1),
+    "kerr": (PotentialKind.NONE, 0.0, False, 0, NL_INV_ISAT),
+    "real V, loss": (PotentialKind.REAL, LOSS_ALPHA, False, 0, NL_INV_ISAT),
+    "complex V": (PotentialKind.COMPLEX, 0.0, False, 0, NL_INV_ISAT),
+    "frozen loss": (PotentialKind.NONE, FROZEN_U / NL_DZ, False, 0, NL_INV_ISAT),
+    "grid medium, real V": (PotentialKind.REAL, LOSS_ALPHA, True, 0, NL_INV_ISAT),
+    "non-local": (PotentialKind.NONE, 0.0, False, 1, NL_INV_ISAT),
+    "non-local, loss": (PotentialKind.NONE, LOSS_ALPHA, False, 1, NL_INV_ISAT),
+    "non-local, complex V": (PotentialKind.COMPLEX, 0.0, False, 1, NL_INV_ISAT),
+    "non-local, grid medium, real V": (
+        PotentialKind.REAL,
+        LOSS_ALPHA,
+        True,
+        1,
+        NL_INV_ISAT,
+    ),
+    "non-local, uniform loss": (PotentialKind.NONE, LOSS_ALPHA, False, 1, 0.0),
+    "non-local, grid loss": (PotentialKind.NONE, FROZEN_U / NL_DZ, True, 1, 0.0),
 }
+
+
+# A non-local length's three passes, on lines and on columns: the steps alternate.
+NONLOCAL_LINES = ["lines", "columns", "lines"]
+NONLOCAL_COLUMNS = ["columns", "lines", "columns"]
 
 
 def assert_fused(step, field, params) -> None:
-    """Every transform of params' run is a fused pass, its potential left out: a profile binds no map."""
+    """Every pass of params' run is fused, but a local or coupled run's other lengths.
+
+    Its potential is left out: a profile binds no map.
+    """
     bare = metal_step.RunParams.from_buffer_copy(params)
     bare.potential = PotentialKind.NONE
     _, kinds, _ = step.profile(bare, field, PROFILE_CAPACITY)
     names = {metal_step.PASS_NAMES[kind] for kind in kinds}
-    assert {"columns", "lines"} <= names <= {"columns", "lines", "nonlinear", "rest"}
+    smooths_in_passes = params.nonlocal_response and not params.coupled
+    others = {"rest"} if smooths_in_passes else {"nonlinear", "rest"}
+    assert {"columns", "lines"} <= names <= {"columns", "lines"} | others
 
 
 @pytest.mark.parametrize(("ny", "nx", "columns"), FUSED_GRIDS)
@@ -2108,7 +2126,7 @@ def nonlinear_length(a, dz, *, response, **medium) -> np.ndarray:
 @pytest.mark.parametrize("form", FUSED_FORMS)
 def test_a_fused_run_matches_numpy(form, splitting):
     """Each member against complex128: its own g and medium, the lengths in order."""
-    kind, alpha, grid_medium, nonlocal_response = FUSED_FORMS[form]
+    kind, alpha, grid_medium, nonlocal_response, inv_isat = FUSED_FORMS[form]
     before, after, open_dz, close_dz = FUSED_SPLITTINGS[splitting]
     rng = np.random.default_rng(22)
     fields = np.stack([random_field(m) for m in range(BATCH)])
@@ -2122,7 +2140,7 @@ def test_a_fused_run_matches_numpy(form, splitting):
     try:
         response = fill_response(step) if nonlocal_response else None
         step.members()[...] = np.stack(
-            [np.full(BATCH, alpha), gs, np.full(BATCH, NL_INV_ISAT)], 1
+            [np.full(BATCH, alpha), gs, np.full(BATCH, inv_isat)], 1
         )
         if grid_medium:
             alphas *= rng.random(alphas.shape, dtype=np.float32)
@@ -2151,6 +2169,7 @@ def test_a_fused_run_matches_numpy(form, splitting):
             potential=None if kind == PotentialKind.NONE else potential[m],
             alpha=alphas[m],
             g=gs[m],
+            inv_isat=inv_isat,
         )
         propagators = [np.outer(rows, columns) for rows, columns in factors]
         expected = split_reference(fields[m], propagators, params, turn)
@@ -2178,12 +2197,21 @@ def test_a_fused_batch_steps_each_member_bitwise_as_a_lone_plane():
 
 
 @pytest.mark.parametrize(
-    ("nonlocal_response", "passes"),
-    [(0, ["columns", "lines"]), (1, ["columns", "lines", "nonlinear"])],
-    ids=["local", "non-local"],
+    ("nonlocal_response", "before", "open_dz", "opening", "passes"),
+    [
+        (0, (), NL_DZ / 2, ["nonlinear"], ["columns", "lines"]),
+        (1, (), NL_DZ / 2, NONLOCAL_LINES, NONLOCAL_COLUMNS + NONLOCAL_LINES),
+        (1, (NL_DZ / 2,), 0.0, NONLOCAL_LINES, NONLOCAL_COLUMNS + NONLOCAL_LINES),
+    ],
+    ids=["local", "non-local", "non-local halves"],
 )
-def test_a_fused_step_is_two_passes_and_steps_as_unprofiled(nonlocal_response, passes):
-    """Strang merged: its halves alone run a nonlinear pass; no kernel is filled."""
+def test_a_fused_step_is_its_passes_and_steps_as_unprofiled(
+    nonlocal_response, before, open_dz, opening, passes
+):
+    """Strang merged or as halves that meet: 2 passes a step, 3 non-local ones.
+
+    No kernel is filled.
+    """
     field = random_field()
     step = MetalStep((NY, NX), fused_columns=FUSED_COLUMNS)
     try:
@@ -2192,8 +2220,9 @@ def test_a_fused_step_is_two_passes_and_steps_as_unprofiled(nonlocal_response, p
         step.members()[...] = (0.0, NL_G, NL_INV_ISAT)
         params = run_params(
             PROFILED_STEPS,
-            after=(NL_DZ,),
-            open_dz=NL_DZ / 2,
+            after=(NL_DZ / 2,) if before else (NL_DZ,),
+            before=before,
+            open_dz=open_dz,
             nonlocal_response=nonlocal_response,
             serial=metal_step.new_serial(),
         )
@@ -2201,7 +2230,9 @@ def test_a_fused_step_is_two_passes_and_steps_as_unprofiled(nonlocal_response, p
         made = step.context_bytes()
         _, kinds, profiled = step.profile(params, field, PROFILE_CAPACITY)
         names = [metal_step.PASS_NAMES[kind] for kind in kinds if kind != REST]
-        assert names == ["nonlinear", *passes * PROFILED_STEPS]
+        steps = passes * PROFILED_STEPS
+        count = PROFILED_STEPS * (3 if nonlocal_response else 2)
+        assert names == opening + steps[:count]
         np.testing.assert_array_equal(profiled, run_on(step, field, params)[0])
         assert step.context_bytes() == made
         assert step.transform_uploads()[1] == [-1, -1, -1]
@@ -2277,6 +2308,31 @@ def fill_axes(step) -> np.ndarray:
     step.rows()[...] = along_y / along_y.size
     step.columns()[...] = along_x / along_x.size
     return np.add.outer(along_y, along_x)
+
+
+@pytest.mark.parametrize("n_steps", [1, 2])
+@pytest.mark.parametrize(("ny", "nx", "columns"), AXES_GRIDS)
+def test_a_fused_nonlocal_run_matches_numpy_on_every_group(ny, nx, columns, n_steps):
+    """Catches a half spectrum misplaced by either axis, whole or cut into calls."""
+    fields = random_fields((BATCH, ny, nx))
+    step = MetalStep((ny, nx), fused_columns=columns, batch=BATCH)
+    try:
+        response = fill_response(step, (ny, nx))
+        step.members()[...] = (LOSS_ALPHA, NL_G, NL_INV_ISAT)
+        propagator = fill_factors(step, member_factors((ny, nx), 1, 33))
+        params = run_params(
+            n_steps, before=(NL_DZ,), after=(NL_DZ / 2,), nonlocal_response=1
+        )
+        runs = [run_on(step, fields, params), run_in_calls(step, fields, params, 1)]
+        assert_fused(step, fields, params)
+    finally:
+        step.close()
+    turn = functools.partial(nonlinear_length, response=response, alpha=LOSS_ALPHA)
+    bound = n_steps * (2 * NONLOCAL_TOL + FUSED_TOL)
+    for m in range(BATCH):
+        expected = split_reference(fields[m], [propagator], params, turn)
+        for out in runs:
+            assert relative_error(out[m], expected) <= bound
 
 
 @pytest.mark.parametrize("form", AXES_FORMS)

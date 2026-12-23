@@ -96,18 +96,27 @@ constexpr NS::UInteger COMPLEX_V2_SLOT = 13;
 // on, and its MediumParams at MEDIUM_SLOT.
 constexpr NS::UInteger MEDIUM_FIRST_SLOT = 14;
 constexpr NS::UInteger MEDIUM_SLOT = 22;
-// A plane's passes of one axis, column_pass, line_pass, rk4_column and rk4_line (fused_axis.metal):
-// their function constants, buffers, and the lengths they transform.
+// A plane's passes of one axis (fused_axis.metal): their function constants, buffers, and the
+// lengths they transform.
 constexpr uint32_t AXIS_POINTS_CONSTANT = 6;
 constexpr uint32_t AXIS_COLUMNS_CONSTANT = 7;
 constexpr uint32_t LINE_LENGTHS_CONSTANT = 8;
 constexpr uint32_t LOSSLESS_CONSTANT = 9;
 constexpr uint32_t RK4_STAGE_CONSTANT = 10;
-constexpr uint32_t SPLIT_PASS = UINT32_MAX;  // AxisKey's stage of a pass that is not RK4's
+constexpr uint32_t PASS_END_CONSTANT = 11;
+// What else a non-local step's pass does: intensity_pass ends a linear sub-step, nonlocal_pass begins one
+// (LINEAR) or transforms |A|^2 again for a second length (INTENSITY).
+constexpr uint32_t PASS_END_NONE = 0;
+constexpr uint32_t PASS_END_LINEAR = 1;
+constexpr uint32_t PASS_END_INTENSITY = 2;
+constexpr int PASS_ENDS = 3;
+constexpr int PLANE_AXES = 2;  // lines (0) and columns (1)
 constexpr uint32_t AXIS_TWIDDLE_SLOT = 6;
 constexpr uint32_t AXIS_FACTOR_SLOT = 7;  // the rows, or the lines' factors; line_factors' columns
 constexpr uint32_t AXIS_OFFSETS_SLOT = 8;  // line_factors' alone
 constexpr uint32_t AXIS_PARAMS_SLOT = 9;
+constexpr uint32_t RESPONSE_SLOT = 8;   // smooth_pass' alone
+constexpr uint32_t SPECTRUM_SLOT = 10;  // the non-local passes' alone: half_spectrum
 constexpr uint32_t AXIS_RADIX = 16;       // points of a line a thread holds
 constexpr uint32_t AXIS_SPLIT_RADIX = 8;  // and where its group's exchange is split
 constexpr uint32_t AXIS_MIN_POINTS = 32;    // two stages, the first of 2 points
@@ -127,11 +136,16 @@ constexpr Macro SHADER_MACROS[] = {
     {"LOSSLESS_CONSTANT", LOSSLESS_CONSTANT},
     {"RK4_STAGE_CONSTANT", RK4_STAGE_CONSTANT},
     {"RK4_LAST", RK4_LAST},
+    {"PASS_END_CONSTANT", PASS_END_CONSTANT},
+    {"PASS_END_LINEAR", PASS_END_LINEAR},
+    {"PASS_END_INTENSITY", PASS_END_INTENSITY},
     {"RK4_PASS_SLOT", RK4_PASS_SLOT},
     {"AXIS_TWIDDLE_SLOT", AXIS_TWIDDLE_SLOT},
     {"AXIS_FACTOR_SLOT", AXIS_FACTOR_SLOT},
     {"AXIS_OFFSETS_SLOT", AXIS_OFFSETS_SLOT},
     {"AXIS_PARAMS_SLOT", AXIS_PARAMS_SLOT},
+    {"RESPONSE_SLOT", RESPONSE_SLOT},
+    {"SPECTRUM_SLOT", SPECTRUM_SLOT},
     {"AXIS_RADIX", AXIS_RADIX},
     {"AXIS_SPLIT_RADIX", AXIS_SPLIT_RADIX},
     {"AXIS_WHOLE_POINTS", AXIS_MAX_POINTS},
@@ -179,6 +193,14 @@ struct AxisParams {  // matches fused_axis.metal
     uint32_t ny;
     uint32_t nx;
     uint32_t factors;
+    float scale;
+};
+
+struct NonlocalParams {  // matches fused_axis.metal
+    uint32_t ny;
+    uint32_t nx;
+    uint32_t row;
+    uint32_t spectrum;
     float scale;
 };
 
@@ -301,9 +323,13 @@ struct Interaction {
 static std::mutex medium_mutex;
 static Interaction medium_interactions[INTERACTION_KERNELS][NONLOCAL_KINDS][POTENTIAL_KINDS];
 
-// What a fused pass' pipeline is specialised by: columns a column_pass' group, 0 for a line_pass,
-// whose potential, grid medium, losses and count are those of the lengths it takes. An RK4 pass has
-// the run's potential and medium on either axis, and its stage.
+// The passes of one axis: a linear sub-step's, RK4's, and the three of a non-local step.
+enum class AxisKind { LINEAR, RK4, INTENSITY, SMOOTH, NONLOCAL };
+constexpr int AXIS_KINDS = 5;
+
+// What a fused pass' pipeline is specialised by: columns a group of columns, 0 for one of a line. A
+// line_pass has the potential, grid medium, losses and count of the lengths it takes, an RK4 or
+// nonlocal_pass the run's on either axis. part is the RK4 stage a pass ends, or a non-local one's PASS_END_*.
 struct AxisKey {
     uint32_t points;
     uint32_t columns;
@@ -311,7 +337,8 @@ struct AxisKey {
     bool medium;
     uint32_t lengths;
     bool lossless;
-    uint32_t stage = SPLIT_PASS;
+    AxisKind kind = AxisKind::LINEAR;
+    uint32_t part = 0;
     auto operator<=>(const AxisKey&) const = default;
 };
 
@@ -380,6 +407,10 @@ struct nlse_metal_step {
     MTL::ComputePipelineState* column_pass = nullptr;
     MTL::ComputePipelineState* line_pass[MAX_APPLICATIONS + 1] = {};
     MTL::ComputePipelineState* rk4_pass[RK4_PASSES] = {};
+    // The non-local step's, by kind, axis and PASS_END_*, set by ensure_nonlocal_passes; and the transform of
+    // |A|^2 along one axis they pass on, half of it, made on the first run that takes them.
+    MTL::ComputePipelineState* nonlocal_pass[AXIS_KINDS][PLANE_AXES][PASS_ENDS] = {};
+    MTL::Buffer* half_spectrum = nullptr;
     std::string error;
     Profile* profile = nullptr;  // set during nlse_metal_profile alone: each pass its own command buffer
     Interaction medium;  // the run's GRID_MEDIUM interaction, set by ensure_medium where it binds a medium
@@ -519,12 +550,19 @@ static uint32_t axis_threads(uint32_t points, uint32_t columns) {
     return held / (held > AXIS_MAX_POINTS ? AXIS_SPLIT_RADIX : AXIS_RADIX);
 }
 
-// The kernel key specialises: the split step's or RK4's, of its columns or of its lines.
+// The kernel key specialises.
 static const char* axis_kernel(const AxisKey& key) {
-    if (key.stage == SPLIT_PASS) {
-        return key.columns > 0 ? "column_pass" : "line_pass";
-    } else {
-        return key.columns > 0 ? "rk4_column" : "rk4_line";
+    switch (key.kind) {
+        case AxisKind::RK4:
+            return key.columns > 0 ? "rk4_column" : "rk4_line";
+        case AxisKind::INTENSITY:
+            return "intensity_pass";
+        case AxisKind::SMOOTH:
+            return "smooth_pass";
+        case AxisKind::NONLOCAL:
+            return "nonlocal_pass";
+        default:  // LINEAR
+            return key.columns > 0 ? "column_pass" : "line_pass";
     }
 }
 
@@ -543,7 +581,8 @@ static MTL::ComputePipelineState* make_axis_pipeline(const Shared* made, const A
     values->setConstantValue(&key.columns, MTL::DataTypeUInt, AXIS_COLUMNS_CONSTANT);
     values->setConstantValue(&key.lengths, MTL::DataTypeUInt, LINE_LENGTHS_CONSTANT);
     values->setConstantValue(&key.lossless, MTL::DataTypeBool, LOSSLESS_CONSTANT);
-    values->setConstantValue(&key.stage, MTL::DataTypeUInt, RK4_STAGE_CONSTANT);
+    values->setConstantValue(&key.part, MTL::DataTypeUInt, RK4_STAGE_CONSTANT);
+    values->setConstantValue(&key.part, MTL::DataTypeUInt, PASS_END_CONSTANT);
     MTL::Function* function =
         made->library->newFunction(NS::String::string(name, NS::UTF8StringEncoding), values, &ns_error);
     values->release();
@@ -949,6 +988,7 @@ static void release(nlse_metal_step* s) {
         }
     }
     s->smoothed->release();
+    s->half_spectrum->release();
     s->spectrum->release();
     s->response->release();
     s->members->release();  // a message to nil where allocation failed: a no-op
@@ -1099,7 +1139,7 @@ extern "C" long long nlse_metal_context_bytes(const nlse_metal_step* s) {
         for (int j = 0; j < RK4_BUFFERS; ++j) {
             bytes += s->rk4[j] ? (long long)s->rk4[j]->length() : 0;
         }
-        for (const MTL::Buffer* b : {s->coupling, s->response, s->smoothed, s->spectrum}) {
+        for (const MTL::Buffer* b : {s->coupling, s->response, s->smoothed, s->half_spectrum, s->spectrum}) {
             bytes += b ? (long long)b->length() : 0;
         }
         for (const VkFFTApplication* app : {s->vkfft, s->smoothing, s->convolution}) {
@@ -1659,10 +1699,33 @@ static bool lines_interact(const nlse_metal_step* s, const nlse_metal_run_params
     return fuses(s, p) && p.coupled == 0 && p.chi == 0 && p.nonlocal_response == 0;
 }
 
+// Whether p's steps run as the non-local passes, on |A|^2 transformed along one axis.
+static bool smooths_in_passes(const nlse_metal_step* s, const nlse_metal_run_params& p) {
+    return p.n_steps > 0 && fuses(s, p) && p.coupled == 0 && p.nonlocal_response == 1;
+}
+
 static MTL::Buffer* axis_table(uint32_t points) {
     std::lock_guard<std::mutex> guard(axis_mutex);
     return axis_twiddles.at(points);  // ensure_fused or ensure_rk4_passes made it
 }
+
+// Dispatches the encoder's pass of one axis on groups of lines, or of fused_columns columns, of every member.
+static void dispatch_axis(const nlse_metal_step* s, MTL::ComputeCommandEncoder* enc, bool on_columns,
+                          uint32_t groups) {
+    const uint32_t points = on_columns ? s->ny : s->nx;
+    const uint32_t width = on_columns ? s->fused_columns : 1;
+    enc->setBuffer(axis_table(points), 0, AXIS_TWIDDLE_SLOT);
+    enc->setThreadgroupMemoryLength(std::min(points * width, AXIS_MAX_POINTS) * COMPLEX64_BYTES, 0);
+    enc->dispatchThreadgroups(MTL::Size(groups, s->batch, 1), MTL::Size(axis_threads(points, width), 1, 1));
+}
+
+// The groups of a pass that transforms every column, or every line, of a field.
+static uint32_t field_groups(const nlse_metal_step* s, bool on_columns) {
+    return on_columns ? s->nx / s->fused_columns : s->ny;
+}
+
+// The profile's kind of a pass of one axis.
+static int axis_pass_kind(bool on_columns) { return on_columns ? NLSE_METAL_PASS_COLUMNS : NLSE_METAL_PASS_LINES; }
 
 // Whether the RK4 pass that ends stage transforms columns: stages 1 and 3 end on them, 0, 2, 4 and
 // RK4_LAST on lines.
@@ -1672,9 +1735,6 @@ static bool rk4_on_columns(uint32_t stage) { return stage == 1 || stage == 3; }
 static void encode_rk4_pass(nlse_metal_step* s, MTL::ComputeCommandEncoder*& enc, const nlse_metal_run_params& p,
                             uint32_t stage) {
     const bool on_columns = rk4_on_columns(stage);
-    const uint32_t points = on_columns ? s->ny : s->nx;
-    const uint32_t width = on_columns ? s->fused_columns : 1;
-    const uint32_t groups = on_columns ? s->nx / width : s->ny;
     const int factors = on_columns ? NLSE_METAL_LINEAR_ROWS : NLSE_METAL_LINEAR_COLUMNS;
     const uint32_t size = member_points(s);
     const AxisParams params{s->ny, s->nx, 1u, 1.0f};  // the factors carry 1 / points
@@ -1691,12 +1751,10 @@ static void encode_rk4_pass(nlse_metal_step* s, MTL::ComputeCommandEncoder*& enc
     for (int b = 0; b < RK4_BUFFERS; ++b) {
         enc->setBuffer(s->rk4[b], 0, RK4_PASS_SLOT + b);
     }
-    enc->setBuffer(axis_table(points), 0, AXIS_TWIDDLE_SLOT);
     enc->setBuffer(linear_buffer(s, p, factors, 0), 0, AXIS_FACTOR_SLOT);
     enc->setBytes(&params, sizeof params, AXIS_PARAMS_SLOT);
-    enc->setThreadgroupMemoryLength(std::min(points * width, AXIS_MAX_POINTS) * COMPLEX64_BYTES, 0);
-    enc->dispatchThreadgroups(MTL::Size(groups, s->batch, 1), MTL::Size(axis_threads(points, width), 1, 1));
-    pass_end(s, enc, on_columns ? NLSE_METAL_PASS_COLUMNS : NLSE_METAL_PASS_LINES);
+    dispatch_axis(s, enc, on_columns, field_groups(s, on_columns));
+    pass_end(s, enc, axis_pass_kind(on_columns));
 }
 
 // Sub-step j's column pass, every member's: A += IFFTy((R - 1) FFTy A).
@@ -1705,12 +1763,9 @@ static void encode_columns(const nlse_metal_step* s, MTL::ComputeCommandEncoder*
     const AxisParams params{s->ny, s->nx, factor_planes(p), (float)s->nx};  // the rows carry 1 / (ny nx)
     enc->setComputePipelineState(s->column_pass);
     enc->setBuffer(s->field, 0, 0);
-    enc->setBuffer(axis_table(s->ny), 0, AXIS_TWIDDLE_SLOT);
     enc->setBuffer(linear_buffer(s, p, NLSE_METAL_LINEAR_ROWS, j), 0, AXIS_FACTOR_SLOT);
     enc->setBytes(&params, sizeof params, AXIS_PARAMS_SLOT);
-    enc->setThreadgroupMemoryLength(std::min(s->ny * s->fused_columns, AXIS_MAX_POINTS) * COMPLEX64_BYTES, 0);
-    enc->dispatchThreadgroups(MTL::Size(s->nx / s->fused_columns, s->batch, 1),
-                              MTL::Size(axis_threads(s->ny, s->fused_columns), 1, 1));
+    dispatch_axis(s, enc, true, field_groups(s, true));
 }
 
 // Sub-step j's line pass, every member's: A += IFFTx((C - 1) FFTx A), then the pending lengths,
@@ -1734,11 +1789,9 @@ static void encode_lines(const nlse_metal_step* s, MTL::ComputeCommandEncoder* e
         enc->setBuffer(s->members, 0, 4);
     }
     enc->setBytes(&lengths, sizeof lengths, 2);
-    enc->setBuffer(axis_table(s->nx), 0, AXIS_TWIDDLE_SLOT);
     enc->setBuffer(s->lines[j], 0, AXIS_FACTOR_SLOT);
     enc->setBytes(&params, sizeof params, AXIS_PARAMS_SLOT);
-    enc->setThreadgroupMemoryLength((NS::UInteger)s->nx * COMPLEX64_BYTES, 0);
-    enc->dispatchThreadgroups(MTL::Size(s->ny, s->batch, 1), MTL::Size(axis_threads(s->nx, 0), 1, 1));
+    dispatch_axis(s, enc, false, field_groups(s, false));
 }
 
 // Every sub-step's line factors, ahead of p's steps.
@@ -1847,6 +1900,149 @@ static Pending line_lengths(const nlse_metal_run_params& p, int step, int j) {
     lengths.add(p.after[j], false);
     lengths.add(next_length(p, step, j), true);
     return lengths;
+}
+
+// Whether p's loss scales a member's |A|^2 as a whole, so that N(a) then N(b) is N(a + b) on one smoothing: no
+// Im V, and alpha 0 or without saturation. Exact while |2 alpha dz| of the summed length is under
+// NLSE_LOSS_SOLVED_LIMIT, as a solver's is (LOSS_PER_STEP_LIMIT).
+static bool uniform_decay(const nlse_metal_step* s, const nlse_metal_run_params& p) {
+    const float* values = (const float*)s->members->contents();
+    const bool saturates = p.maps[NLSE_METAL_MAP_INV_ISAT] != nullptr;
+    bool uniform = p.potential != NLSE_METAL_POTENTIAL_COMPLEX && p.maps[NLSE_METAL_MAP_ALPHA] == nullptr;
+    for (size_t m = 0; m < s->batch; ++m) {
+        const float* row = values + m * MEMBER_VALUES;  // alpha, g, inv_isat
+        uniform = uniform && (row[0] == 0.0f || (!saturates && row[2] == 0.0f));
+    }
+    return uniform;
+}
+
+// A pass of the non-local step: its axis, sub-step j of the factors it reads and the length it takes.
+struct NonlocalPass {
+    AxisKind kind;
+    bool on_columns;
+    uint32_t part;  // PASS_END_*
+    int j;
+    float dz;
+};
+
+// The passes of an interval, at most one intensity_pass and a smooth_pass and nonlocal_pass a length.
+struct Interval {
+    NonlocalPass passes[1 + 2 * MAX_APPLICATIONS];
+    int count = 0;
+    void add(const NonlocalPass& pass) { passes[count++] = pass; }
+};
+
+// The last interval of p, one more than its linear sub-steps.
+static int last_interval(const nlse_metal_run_params& p) { return p.n_steps * p.n_linear; }
+
+// The lengths of interval k of p, those between linear sub-steps k - 1 and k: in one where merges.
+static Pending interval_lengths(const nlse_metal_run_params& p, int k, bool merges) {
+    Pending lengths;
+    if (k == 0) {
+        lengths.add(p.open, true);
+        lengths.add(p.before[0], true);
+    } else {
+        lengths = line_lengths(p, (k - 1) / p.n_linear, (k - 1) % p.n_linear);
+    }
+    if (merges && lengths.count > 1) {
+        const double sum = (double)lengths.dz[0] + (double)lengths.dz[1];
+        lengths = Pending();
+        lengths.add(sum, true);
+    }
+    return lengths;
+}
+
+// Interval k of p on lines (k even) or columns: it ends sub-step k - 1 on that axis, takes its lengths and
+// begins sub-step k, whose other axis interval k + 1 takes: a sub-step's two increments commute.
+static Interval interval(const nlse_metal_run_params& p, int k, bool merges) {
+    const bool on_columns = k % PLANE_AXES == 1;
+    const bool ends = k > 0, begins = k < last_interval(p);
+    const int before = ends ? (k - 1) % p.n_linear : 0, after = k % p.n_linear;
+    const Pending lengths = interval_lengths(p, k, merges);
+    Interval made;
+    if (lengths.count > 0) {
+        made.add({AxisKind::INTENSITY, on_columns, ends ? PASS_END_LINEAR : PASS_END_NONE, before, 0.0f});
+    } else if (ends) {
+        made.add({AxisKind::LINEAR, on_columns, PASS_END_NONE, before, 0.0f});
+    }
+    for (uint32_t n = 0; n < lengths.count; ++n) {
+        const uint32_t last = begins ? PASS_END_LINEAR : PASS_END_NONE;
+        const uint32_t part = n + 1 < lengths.count ? PASS_END_INTENSITY : last;
+        made.add({AxisKind::SMOOTH, !on_columns, PASS_END_NONE, 0, 0.0f});
+        made.add({AxisKind::NONLOCAL, on_columns, part, after, lengths.dz[n]});
+    }
+    if (lengths.count == 0 && begins) {
+        made.add({AxisKind::LINEAR, on_columns, PASS_END_NONE, after, 0.0f});
+    }
+    return made;
+}
+
+// The half spectrum of an interval on columns, or on lines: ny / 2 + 1 rows of nx, or ny rows of nx / 2 + 1
+// points filled up to a whole group of columns.
+static NonlocalParams nonlocal_params(const nlse_metal_step* s, bool on_columns) {
+    const uint32_t row = on_columns ? s->nx : s->nx / SPECTRUM_HALVES + s->fused_columns;
+    const uint32_t rows = on_columns ? s->ny / SPECTRUM_HALVES + 1 : s->ny;
+    // the rows carry 1 / (ny nx), the lines 1 / nx
+    return NonlocalParams{s->ny, s->nx, row, rows * row, on_columns ? (float)s->nx : 1.0f};
+}
+
+// S smoothed along the axis its transform is not of: that of the lines, or of the columns.
+static void encode_smooth_pass(const nlse_metal_step* s, MTL::ComputeCommandEncoder* enc, bool on_columns) {
+    const NonlocalParams params = nonlocal_params(s, !on_columns);
+    enc->setBuffer(s->half_spectrum, 0, SPECTRUM_SLOT);
+    enc->setBuffer(s->response, 0, RESPONSE_SLOT);
+    enc->setBytes(&params, sizeof params, AXIS_PARAMS_SLOT);
+    dispatch_axis(s, enc, on_columns, on_columns ? params.row / s->fused_columns : s->ny / SPECTRUM_HALVES + 1);
+}
+
+// The interval's first pass, or one of its lengths: the field with |A|^2's half spectrum.
+static void encode_field_pass(const nlse_metal_step* s, MTL::ComputeCommandEncoder* enc,
+                              const nlse_metal_run_params& p, const NonlocalPass& pass) {
+    const uint32_t size = member_points(s);
+    const NonlocalParams params = nonlocal_params(s, pass.on_columns);
+    const NlParams length{{pass.dz, 0.0f},
+                          1u,
+                          size,
+                          map_stride(s, p, NLSE_METAL_MAP_POTENTIAL, size),
+                          inner_points(s),
+                          padded_row(s),
+                          0u};
+    bind_interaction(s, enc, p);
+    enc->setBytes(&length, sizeof length, 2);
+    enc->setBuffer(pass.on_columns ? linear_buffer(s, p, NLSE_METAL_LINEAR_ROWS, pass.j) : s->lines[pass.j], 0,
+                   AXIS_FACTOR_SLOT);
+    enc->setBytes(&params, sizeof params, AXIS_PARAMS_SLOT);
+    enc->setBuffer(s->half_spectrum, 0, SPECTRUM_SLOT);
+    dispatch_axis(s, enc, pass.on_columns, field_groups(s, pass.on_columns));
+}
+
+static void encode_nonlocal_pass(nlse_metal_step* s, MTL::ComputeCommandEncoder*& enc,
+                                 const nlse_metal_run_params& p, const NonlocalPass& pass) {
+    if (pass.kind == AxisKind::LINEAR && pass.on_columns) {
+        encode_columns(s, enc, p, pass.j);
+    } else if (pass.kind == AxisKind::LINEAR) {
+        encode_lines(s, enc, p, Pending(), pass.j);
+    } else {
+        enc->setComputePipelineState(s->nonlocal_pass[(int)pass.kind][pass.on_columns][pass.part]);
+        if (pass.kind == AxisKind::SMOOTH) {
+            encode_smooth_pass(s, enc, pass.on_columns);
+        } else {
+            encode_field_pass(s, enc, p, pass);
+        }
+    }
+    pass_end(s, enc, axis_pass_kind(pass.on_columns));
+}
+
+// p's steps as the non-local passes.
+static void encode_nonlocal_steps(nlse_metal_step* s, MTL::ComputeCommandEncoder*& enc,
+                                  const nlse_metal_run_params& p) {
+    const bool merges = uniform_decay(s, p);
+    for (int k = 0; k <= last_interval(p); ++k) {
+        const Interval made = interval(p, k, merges);
+        for (int n = 0; n < made.count; ++n) {
+            encode_nonlocal_pass(s, enc, p, made.passes[n]);
+        }
+    }
 }
 
 // A whole step whose line passes take every length after them (lines_interact);
@@ -2343,12 +2539,55 @@ static int ensure_rk4_passes(nlse_metal_step* s, const nlse_metal_run_params& p)
         for (uint32_t stage = 0; stage < RK4_PASSES; ++stage) {
             const bool on_columns = rk4_on_columns(stage);
             s->rk4_pass[stage] = axis_pipeline(s, AxisKey{on_columns ? s->ny : s->nx, on_columns ? s->fused_columns : 0,
-                                                          p.potential, medium_bound(p), 0, true, stage});
+                                                          p.potential, medium_bound(p), 0, true, AxisKind::RK4, stage});
             if (s->rk4_pass[stage] == nullptr) {
                 return 1;
             }
         }
         return 0;
+    }
+}
+
+// Sets s->nonlocal_pass to the pipelines interval k of p takes: 0, or 1 with s->error set. axis_mutex held.
+static int ensure_interval(nlse_metal_step* s, const nlse_metal_run_params& p, int k) {
+    const Interval made = interval(p, k, uniform_decay(s, p));
+    for (int n = 0; n < made.count; ++n) {
+        const NonlocalPass& pass = made.passes[n];
+        if (pass.kind == AxisKind::LINEAR) {
+            continue;  // ensure_fused made it
+        }
+        AxisKey key{pass.on_columns ? s->ny : s->nx, pass.on_columns ? s->fused_columns : 0,
+                    NLSE_METAL_POTENTIAL_NONE, false, 0, true, pass.kind, pass.part};
+        if (pass.kind == AxisKind::NONLOCAL) {
+            key.potential = p.potential;
+            key.medium = medium_bound(p);
+            key.lossless = lossless(s, p);
+        }
+        MTL::ComputePipelineState*& pipe = s->nonlocal_pass[(int)pass.kind][pass.on_columns][pass.part];
+        pipe = axis_pipeline(s, key);
+        if (pipe == nullptr) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+// The non-local passes' buffer and pipelines, past ensure_fused's: 0, or 1 with s->error set. Past its first
+// interval p repeats every two of its steps' sub-steps, until its last.
+static int ensure_nonlocal_passes(nlse_metal_step* s, const nlse_metal_run_params& p) {
+    const size_t points = std::max(nonlocal_params(s, false).spectrum, nonlocal_params(s, true).spectrum);
+    s->half_spectrum = s->half_spectrum ? s->half_spectrum : new_zeroed(s, s->batch * points * COMPLEX64_BYTES);
+    if (s->half_spectrum == nullptr) {
+        s->error = "non-local: buffer allocation failed";
+        return 1;
+    } else {
+        std::lock_guard<std::mutex> guard(axis_mutex);
+        const int last = last_interval(p);
+        int status = ensure_interval(s, p, last);
+        for (int k = 0; k < std::min(last, PLANE_AXES * p.n_linear + 1) && status == 0; ++k) {
+            status = ensure_interval(s, p, k);
+        }
+        return status;
     }
 }
 
@@ -2392,7 +2631,9 @@ static int encode_steps(nlse_metal_step* s, MTL::ComputeCommandEncoder*& enc, co
 
 // What p's steps read beyond their propagators, built on their first run: 0, or 1 with s->error set.
 static int ensure_program(nlse_metal_step* s, const nlse_metal_run_params& p) {
-    if (p.nonlocal_response == 1 && ensure_smoothing(s) != 0) {
+    if (smooths_in_passes(s, p)) {
+        return ensure_fused(s, p) != 0 ? 1 : ensure_nonlocal_passes(s, p);
+    } else if (p.nonlocal_response == 1 && ensure_smoothing(s) != 0) {
         return 1;
     } else if (medium_bound(p) && ensure_medium(s, p) != 0) {
         return 1;
@@ -2415,9 +2656,16 @@ static int run_program(nlse_metal_step* s, const nlse_metal_run_params& p) {
         if (p.n_steps > 0 && fuses(s, p)) {
             encode_line_factors(s, enc, p);
         }
-        const int status = p.method == NLSE_METAL_METHOD_RK4           ? encode_rk4(s, enc, p)
-                           : p.n_steps > 0 && lines_interact(s, p) ? encode_fused_steps(s, enc, p)
-                                                                       : encode_steps(s, enc, p);
+        int status = 0;
+        if (p.method == NLSE_METAL_METHOD_RK4) {
+            status = encode_rk4(s, enc, p);
+        } else if (smooths_in_passes(s, p)) {
+            encode_nonlocal_steps(s, enc, p);
+        } else if (p.n_steps > 0 && lines_interact(s, p)) {
+            status = encode_fused_steps(s, enc, p);
+        } else {
+            status = encode_steps(s, enc, p);
+        }
         close_pass(s, enc);
         return status;
     }
@@ -2437,6 +2685,8 @@ extern "C" int nlse_metal_prepare(nlse_metal_step* s, const nlse_metal_run_param
             if (!why.empty()) {
                 s->error = why;
                 return 1;
+            } else if (smooths_in_passes(s, *p)) {
+                return ensure_program(s, *p);
             } else if (p->nonlocal_response == 1 && ensure_smoothing(s) != 0) {
                 return 1;
             } else if (medium_bound(*p) && ensure_medium(s, *p) != 0) {

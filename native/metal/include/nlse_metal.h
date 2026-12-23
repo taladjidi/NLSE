@@ -211,9 +211,10 @@ NLSE_METAL_API long long nlse_metal_context_bytes(const nlse_metal_step* step);
 #define NLSE_METAL_PASS_ADD 5          // an owed increment alone (increment_add)
 #define NLSE_METAL_PASS_REST 6         // the rest: a kernel fill, RK4's load, the last encoder
 #define NLSE_METAL_PASS_COLUMNS 7      // a fused step's columns: transform, multiply, inverse, add;
-                                      // or an AXES RK4 stage's end and the next one's opening on them
+                                      // or an AXES RK4 stage's end and the next one's opening on
+                                      // them; or a non-local length's intensity, smoothing or step
 #define NLSE_METAL_PASS_LINES 8        // its lines, the same, with the pending lengths it takes;
-                                      // or an AXES RK4 stage's end and the next one's opening on them
+                                      // or either of the others above, on them
 // Runs params as nlse_metal_encode does on values (values_bytes, at least the context's field),
 // copied to a buffer and a queue of its own, each pass in its own command buffer, waited on:
 // seconds[k] is pass k's GPUEndTime - GPUStartTime, kinds[k] its NLSE_METAL_PASS_*. Profiling
