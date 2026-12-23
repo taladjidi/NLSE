@@ -19,7 +19,7 @@ _KERNELS: dict = {}
 
 
 class FusedAxisKernels(FusedAxisPasses):
-    """The passes on the current device, a line pass's tile its own (``_shapes``).
+    """The passes on the current device, a line pass's tile its own (``_shape_of``).
 
     Args:
         shape (PassShape): The length, and how a block shares it out.

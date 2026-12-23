@@ -476,6 +476,28 @@ def turns(n: int) -> np.ndarray:
     return np.exp(-2j * np.pi * np.arange(n) / n).astype(np.complex64)
 
 
+def group_shape(shape: PassShape, name: str) -> PassShape:
+    """Return the shape of kernel ``name``'s groups.
+
+    Args:
+        shape (PassShape): The length, and how a group shares it out.
+        name (str): The kernel.
+
+    Returns:
+        PassShape: ``shape``, its tile the lines of the kernel's group.
+    """
+    match name:
+        case "pair_pass":
+            return shape._replace(tile=Stepped.PAIR.lines)
+        case "polariton_pass":
+            return shape._replace(tile=Stepped.POLARITON.lines)
+        case _ if name == "line_pass" or name.endswith("_line"):
+            # a line's group holds its own lines, whatever the columns' tile
+            return shape._replace(tile=Stepped.FIELD.lines)
+        case _:
+            return shape
+
+
 class FusedAxisPasses(abc.ABC):
     """The line and column passes for lines or columns of one length and shape.
 
@@ -490,20 +512,14 @@ class FusedAxisPasses(abc.ABC):
     def __init__(self, shape: PassShape, tw: Any) -> None:
         self.shape, self.n, self.tw = shape, shape.n, tw
         self._built: dict = {}
+        self._shapes: dict[str, PassShape] = {}
         self._building = threading.Lock()
 
     def _shape_of(self, name: str) -> PassShape:
-        """Return the shape of kernel ``name``'s groups."""
-        match name:
-            case "pair_pass":
-                return self.shape._replace(tile=Stepped.PAIR.lines)
-            case "polariton_pass":
-                return self.shape._replace(tile=Stepped.POLARITON.lines)
-            case _ if name == "line_pass" or name.endswith("_line"):
-                # a line's group holds its own lines, whatever the columns' tile
-                return self.shape._replace(tile=Stepped.FIELD.lines)
-            case _:
-                return self.shape
+        """Return the shape of kernel ``name``'s groups, held: every launch asks."""
+        if name not in self._shapes:
+            self._shapes[name] = group_shape(self.shape, name)
+        return self._shapes[name]
 
     @abc.abstractmethod
     def _build(self, name: str, defines: dict) -> Any:
