@@ -6,7 +6,7 @@ One launch a step's field to the bit, a pair's closed form, and the launch's len
 import numpy as np
 import pytest
 from helpers import note_launches
-from NLSE import NLSE_1d, Splitting
+from NLSE import NLSE_1d, Splitting, progress
 from NLSE.backends.backend import Backend
 from NLSE.kernels import fused_axis as fa
 from NLSE.solvers.chi_medium import ChiTable
@@ -172,8 +172,9 @@ def test_callbacks_cut_a_run_of_lines_and_keep_its_field(
             field, z, delta_z=DZ, splitting=splitting, verbose=False, **given
         )
         outs.append(gpu.to_numpy(out))
-    # a run's first step is always looked at, and its last
-    seldom = [0, *range(LOOK_EVERY - 1, LONG_RUN, LOOK_EVERY), LONG_RUN - 1]
+    # the pacer's probe ends in a look, and the run's last step
+    probed = progress.FIRST_RUN_STEPS - 1
+    seldom = [probed, *range(LOOK_EVERY - 1, LONG_RUN, LOOK_EVERY), LONG_RUN - 1]
     assert seen == (list(range(LONG_RUN)) if callback is look else seldom)
     assert max(launched) == 1 if callback is look else max(launched) > 1
     if splitting is Splitting.LIE:
