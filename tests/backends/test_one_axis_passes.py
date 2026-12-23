@@ -106,12 +106,10 @@ SMOOTHED = 60e-6  # m, the non-local response's length: 5 points of the grid
 RIPPLE = 0.6  # of the mean, the modulation of the intensity the passes smooth
 PAIR_MODE = (-3, 4)  # a pair's second component's
 PAIR_AMPLITUDE = 0.6 * AMPLITUDE  # V/m, its plane wave's
+PAIR_SMOOTHED = 2 * SMOOTHED  # m, a pair's: at SMOOTHED it changes some fields by 2e-4
 # Of n2: a pair's cross indices, unlike each other so that one read as the other shows.
 CROSS, CROSS_BACK = 0.7, 0.3
 RABI = 2e3  # rad/m, a pair's Rabi frequency: 0.2 rad a step
-# A pair's run against the backend's own transforms: FFT_PATH_RTOL of
-# test_fused_axis_pairs, whose local pairs the same kernels step.
-PAIR_RTOL = 5e-6
 STEPPERS = (fused_axis.OneAxisStepper, fused_axis.Rk4Stepper)
 RK4 = {"method": Method.RK4}
 VOLUME = (64, 128, 256)  # points along y, x and t: no two axes alike
@@ -572,7 +570,7 @@ def test_a_pair_reads_both_smoothed_intensities(n, slots, tile, column, backend)
     assert relative_l2(xp.to_numpy(field), expected) < PASS_RTOL
 
 
-def pair_of(case, backend, nl_length=SMOOTHED):
+def pair_of(case, backend, nl_length=PAIR_SMOOTHED):
     """Return a case's CNLSE, no two constants alike, and its field."""
     members = MEMBERS[:, None] if case == "a sweep" else 1.0
     n2 = PHYSICS["n2"]
@@ -633,9 +631,9 @@ def test_a_non_local_pair_gives_the_library_s_field(
     library, _ = pair_of(case, backend)
     monkeypatch.setattr(type(library._backend), "open_segment", decline)
     expected = stepped(library, field, splitting=splitting)
-    assert relative_l2(out, expected) < PAIR_RTOL
+    assert relative_l2(out, expected) < RUN_RTOL
     unsmoothed = stepped(local, field, splitting=splitting)
-    assert relative_l2(unsmoothed, expected) > 100 * PAIR_RTOL
+    assert relative_l2(unsmoothed, expected) > 100 * RUN_RTOL
 
 
 @pytest.mark.parametrize("splitting", [Splitting.LIE, Splitting.STRANG])
@@ -673,7 +671,7 @@ def test_a_non_local_pair_of_plane_waves_turns_by_its_closed_form(
     )
     out = stepped(simu, field, z, splitting=splitting, normalize=False)
     assert runs == [STEPS], "the passes did not step it"
-    assert relative_l2(out, expected) < PAIR_RTOL
+    assert relative_l2(out, expected) < RUN_RTOL
 
 
 @pytest.mark.parametrize("case", ["wells", "Rabi"])
@@ -688,7 +686,7 @@ def test_a_non_local_pair_s_run_cut_by_callbacks_keeps_the_field(
         simu, field = pair_of(case, backend)
         outs.append(stepped(simu, field, z, splitting=splitting, **options))
     assert len(runs) > STEPS
-    assert relative_l2(*outs) < PAIR_RTOL
+    assert relative_l2(*outs) < RUN_RTOL
 
 
 def test_a_callback_s_new_length_reaches_a_pair_s_passes(backend, runs, monkeypatch):
@@ -700,7 +698,7 @@ def test_a_callback_s_new_length_reaches_a_pair_s_passes(backend, runs, monkeypa
     with monkeypatch.context() as patched:
         patched.setattr(type(library._backend), "open_segment", decline)
         expected = stepped(library, field, callback=widened)
-    assert relative_l2(out, expected) < PAIR_RTOL
+    assert relative_l2(out, expected) < RUN_RTOL
     kept, _ = pair_of("wells", backend)
     assert relative_l2(out, stepped(kept, field)) > 1e-3
 

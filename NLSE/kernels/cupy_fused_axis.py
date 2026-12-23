@@ -12,8 +12,8 @@ NVRTC_OPTIONS = ("-std=c++17",)
 # col_pass blocks an SM is asked to hold at once, where their shared memory fits
 COLUMN_BLOCKS_PER_SM = 2
 # Those that keep three lines of a thread's points at once: at 2 blocks rk4_col's
-# threads get 128 registers and spill some 500 bytes (RTX 3050). pair_nonlocal_col's
-# spill is not measured yet.
+# threads get 128 registers and spill some 500 bytes, pair_nonlocal_col's 64 and 400 on
+# 4 columns of 1024, a step 22% longer (RTX 3050).
 WIDE_COLUMNS = ("rk4_col", "pair_nonlocal_col")
 WIDE_COLUMN_BLOCKS_PER_SM = 1
 _KERNELS: dict = {}
