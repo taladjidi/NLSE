@@ -218,3 +218,31 @@ def test_a_scalar_potential_in_a_step_by_hand_writes_its_phase(cls, form):
     propagator = simu._build_propagator(np.complex64, DELTA_Z)
     out = simu.split_step(A, A_sq, V, propagator, simu._build_fft_plan(A), DELTA_Z)
     assert np.angle(out) == pytest.approx(np.full(shape, PHASE), abs=TOLERANCE)
+
+
+def rk4_step(simu, field):
+    """Return ``field`` after one RK4 step by hand, at its own dtype."""
+    backend = simu._backend
+    A = backend.from_numpy(field.copy())
+    propagator = simu._dispersion_on_device(field.dtype)
+    plans = simu._build_fft_plan(A)
+    out = simu.split_step_RK4(A, None, propagator, plans, DELTA_Z)
+    return np.asarray(backend.to_numpy(out))
+
+
+@pytest.mark.parametrize(
+    ("batch", "dtype"),
+    [((COMPONENTS,), np.complex64), ((), np.complex128)],
+    ids=["batch", "complex128"],
+)
+def test_an_rk4_step_after_a_run_of_another_field_is_a_fresh_solvers(
+    backend, batch, dtype
+):
+    """The run's scratch buffers do not serve a field of another shape or width."""
+    if dtype == np.complex128 and backend != "CPU":
+        pytest.skip("complex128 is checked on the CPU")
+    simu = solver(backend, n2=N2)
+    run(simu, np.ones((N, N), dtype=np.complex64), method=Method.RK4)
+    field = np.ones((*batch, N, N), dtype=dtype)
+    expected = rk4_step(solver(backend, n2=N2), field)
+    np.testing.assert_array_equal(rk4_step(simu, field), expected)
