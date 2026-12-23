@@ -207,6 +207,16 @@ static void full_barrier(MTL::CommandBuffer* cb, Order& o) {
     cb->encodeWait(o.event, o.value);
 }
 
+// input's values as the library binds them, from its buffer's start: a view past it is refused.
+static void* bound(const mx::array& input, const char* what) {
+    if (input.offset() != 0) {
+        throw std::runtime_error(std::string(what) + " starts " + std::to_string(input.offset()) +
+                                 " values into its buffer");
+    } else {
+        return const_cast<void*>(input.buffer().ptr());
+    }
+}
+
 class NativeRun : public mx::Primitive {
    public:
     NativeRun(mx::Stream stream, nlse_metal_step* step, const nlse_metal_run_params& params,
@@ -237,32 +247,21 @@ class NativeRun : public mx::Primitive {
         nlse_metal_run_params p = params_;
         p.drive_rates = rates_.empty() ? nullptr : rates_.data();
         for (size_t i = 0; i < slots_.size(); ++i) {
-            p.linear[slots_[i].first][slots_[i].second] = const_cast<void*>(inputs[i + 1].buffer().ptr());
+            p.linear[slots_[i].first][slots_[i].second] = bound(inputs[i + 1], "a linear factor");
         }
         for (size_t i = 0; i < map_kinds_.size(); ++i) {
-            const mx::array& map = inputs[1 + slots_.size() + i];
-            if (map.offset() != 0) {  // the library binds a map from its buffer's start
-                throw std::runtime_error("a map starts " + std::to_string(map.offset()) + " values into its buffer");
-            } else {
-                p.maps[map_kinds_[i]] = const_cast<void*>(map.buffer().ptr());
-            }
+            p.maps[map_kinds_[i]] = bound(inputs[1 + slots_.size() + i], "a map");
         }
-        if (hankel_) {  // past the maps; the library binds each from its buffer's start
+        if (hankel_) {  // past the maps
             const size_t first = 1 + slots_.size() + map_kinds_.size();
-            for (size_t k = 0; k < HANKEL_ARRAYS; ++k) {
-                if (inputs[first + k].offset() != 0) {
-                    throw std::runtime_error("a Hankel array starts " + std::to_string(inputs[first + k].offset()) +
-                                             " values into its buffer");
-                }
-            }
-            p.hankel_matrix = const_cast<void*>(inputs[first].buffer().ptr());
-            p.hankel_scale = const_cast<void*>(inputs[first + 1].buffer().ptr());
+            p.hankel_matrix = bound(inputs[first], "a Hankel array");
+            p.hankel_scale = bound(inputs[first + 1], "a Hankel array");
         }
         if (chi) {
             const size_t first = inputs.size() - CHI_ARRAYS;
             outputs[1].set_data(mx::allocator::malloc(outputs[1].nbytes()));
-            p.chi_table = const_cast<void*>(inputs[first].buffer().ptr());
-            p.chi_below = const_cast<void*>(inputs[first + 1].buffer().ptr());
+            p.chi_table = bound(inputs[first], "the chi table");
+            p.chi_below = bound(inputs[first + 1], "chi below");
             p.chi_peak = outputs[1].buffer().ptr();
         }
         // Everything that can refuse does so here, before anything is encoded: past this,
