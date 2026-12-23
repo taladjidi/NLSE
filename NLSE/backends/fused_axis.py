@@ -680,14 +680,20 @@ AXIS_STEPPERS: dict[Scheme, type[OneAxisStepper]] = {
 def _steps_twice(segment: Segment, medium: Any, scheme: Scheme) -> bool:
     """Whether two steps meet in N(a) then N(b), as the steppers' ``_join`` has them.
 
-    Where a Rabi rotation stands between the two, or N(b) smooths an intensity whose
-    profile N(a) changed; never in a Lie step, which has one N.
+    Where a Rabi rotation or a drive's kick stands between the two, or N(b) smooths an
+    intensity whose profile N(a) changed; never in a Lie step, which has one N. The
+    library's non-local step takes two for a whole batch where one member's loss and
+    another's saturation meet (``NLSE._decays_uniformly``): it is timed with one there.
     """
     if scheme is Scheme.RK4 or not all(NONLINEAR_SHARES[segment.splitting]):
         return False
-    pair = segment.coupling
-    turned = pair is not None and bool(np.any(pair.omega))
-    return turned or (scheme is Scheme.NONLOCAL and not _uniform_decay(medium))
+    parted = _turned(segment) or segment.drive is not None
+    return parted or (scheme is Scheme.NONLOCAL and not _uniform_decay(medium))
+
+
+def _turned(segment: Segment) -> bool:
+    """Whether a segment's steps rotate a pair by its Rabi coupling."""
+    return segment.coupling is not None and bool(np.any(segment.coupling.omega))
 
 
 def _uniform_decay(medium: Any) -> bool:
@@ -1122,6 +1128,7 @@ def _fused_axis_args(segment: Segment, device: FusedAxisDevice) -> tuple | None:
         scheme=scheme,
         per_axis=by_axis is not None,
         twice=_steps_twice(segment, medium, scheme),
+        turned=_turned(segment),
     )
     served = device.passes(kind)
     if served is None:

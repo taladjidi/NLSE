@@ -76,9 +76,10 @@ Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11
   library's step.
 - **CUPY and OpenCL choose their steps with one tuner**: CUPY now races the
   fused-axis passes against cuFFT's step on grids and coupled pairs too.
-- **An RK4 step on CUPY no longer spills registers**: a column kernel that spills
-  more than 64 bytes a thread is compiled again for one block a multiprocessor. 1.49 to 1.29 ms a step at 1024² and
-  8.48 to 6.46 at 2048²; 4096² is unresolved (RTX 3050, `complex64`) ([A pass an
+- **An RK4 step on CUPY spills fewer registers**: a column kernel that spills more
+  than 64 bytes a thread is compiled again for one block a multiprocessor, and the
+  build that spills less is kept. 1.49 to 1.29 ms a step at 1024² and 8.48 to 6.46
+  at 2048²; 4096² is unresolved (RTX 3050, `complex64`) ([A pass an
   axis, and no potential to test
   for](docs/optimization-log.md#a-pass-an-axis-and-no-potential-to-test-for-2026-12-22)).
 - **A run with a potential no longer copies it back to the host**, real or

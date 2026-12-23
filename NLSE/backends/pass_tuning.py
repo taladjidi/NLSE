@@ -62,8 +62,8 @@ TUNE_SECONDS = 5e-3
 FINAL_SECONDS = 0.1
 FINAL_SHARE = 0.95
 # s to wait for another process's measurement: three times the longest of a grid
-# (20 s, OpenCL on an RTX 3050 with the driver's build cache empty).
-LOCK_WAIT = 60.0
+# (at most 69 s, RK4 at 4096² in OpenCL on an RTX 3050, the driver's cache empty).
+LOCK_WAIT = 200.0
 
 # Choices settled in this process, by cache directory and key: measured, even
 # uncached or forced, or read from the cache, once a process.
@@ -162,12 +162,13 @@ def _cache_key(kind: StepKind, device: "FusedAxisDevice") -> str:
     The axes tell a plane of lines from a batch of lines of the same shape;
     " V" a run with a potential, which reads it every step; ``stepped`` the
     passes; " fused" the library's step raced, where it has two; ``scheme`` the
-    step; " per axis" a race the one-axis passes are in; " twice" two N a step.
+    step; " per axis" a race the one-axis passes are in; " twice" two N a step;
+    " turned" a Rabi rotation after N.
     """
     words = (" V" if kind.potential else "") + kind.stepped.value
     words += " fused" if kind.fused else ""
     words += kind.scheme.value + (" per axis" if kind.per_axis else "")
-    words += " twice" if kind.twice else ""
+    words += (" twice" if kind.twice else "") + (" turned" if kind.turned else "")
     return f"{'x'.join(map(str, kind.shape))} {kind.axes}D{words} {device.identity()}"
 
 
