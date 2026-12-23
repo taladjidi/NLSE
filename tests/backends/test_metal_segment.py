@@ -331,6 +331,7 @@ def runs(monkeypatch):
     )
     monkeypatch.setattr(metal_tuning, "hankel_product", native_product)
     monkeypatch.setattr(metal_tuning, "rk4_setting", split_setting)
+    monkeypatch.setattr(metal_tuning, "nonlocal_setting", split_setting)
     monkeypatch.setattr(progress.Pacer, "next", whole_segment)
     metal_tuning.forget_contexts()
     calls = []
@@ -347,7 +348,7 @@ def native_product(nodes, rows, *, non_local):
 
 
 def split_setting(grid, batch):
-    """``metal_tuning.rk4_setting`` pinned to the split step's, as then pinned."""
+    """``rk4_setting`` or ``nonlocal_setting`` pinned to the split step's, as then pinned."""
     return metal_tuning.setting(grid, batch)
 
 
@@ -596,28 +597,32 @@ def test_rk4_keeps_the_tuned_operator_at_a_new_step(runs, monkeypatch, operator)
 
 
 @pytest.mark.parametrize(
-    ("method", "nl_length", "races"),
+    ("method", "nl_length", "tuner"),
     [
-        (Method.SPLIT_STEP, 0.0, 0),
-        (Method.RK4, NL_LENGTH, 0),
-        (Method.RK4, 0.0, 1),
+        (Method.SPLIT_STEP, 0.0, None),
+        (Method.SPLIT_STEP, NL_LENGTH, "nonlocal_setting"),
+        (Method.RK4, NL_LENGTH, None),
+        (Method.RK4, 0.0, "rk4_setting"),
     ],
-    ids=["split", "non-local RK4", "local RK4"],
+    ids=["split", "non-local split", "non-local RK4", "local RK4"],
 )
-def test_a_local_rk4_run_alone_asks_for_the_operator(
-    runs, monkeypatch, method, nl_length, races
+def test_a_run_asks_for_its_own_tuner_alone(
+    runs, monkeypatch, method, nl_length, tuner
 ):
-    """No other run on fused columns starts the race, or pays for it."""
+    """No other run on fused columns starts a race, or pays for it."""
     tuned = metal_tuning.Setting(*TUNED)
     monkeypatch.setattr(metal_tuning, "setting", lambda grid, batch: tuned)
-    asked = []
-    pinned = functools.partial(full_operator, asked)
-    monkeypatch.setattr(metal_tuning, "rk4_setting", pinned)
+    asked = {"rk4_setting": [], "nonlocal_setting": []}
+    for name, grids in asked.items():
+        pinned = functools.partial(full_operator, grids)
+        monkeypatch.setattr(metal_tuning, name, pinned)
     propagate(
         "MLX", Splitting.LIE, well, np.complex64, method=method, nl_length=nl_length
     )
     assert len(runs) == 1
-    assert len(asked) == races
+    assert [name for name in asked if asked[name]] == ([tuner] if tuner else [])
+    if tuner is not None:
+        assert len(asked[tuner]) == 1
 
 
 @pytest.mark.parametrize("method", list(METHODS))

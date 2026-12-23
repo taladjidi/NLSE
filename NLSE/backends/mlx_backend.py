@@ -283,10 +283,10 @@ class MLXBackend(Backend):
                 is not metal_tuning.Product.NATIVE
             ):
                 return None
-            per_axis = native[0].propagator == metal_step.PROPAGATOR_AXES
             step = metal_tuning.tuned_step(
-                context, rows, hankel=hankel, per_axis=per_axis
+                context, rows, hankel=hankel, choose=_own_setting(native[0])
             )
+            per_axis = native[0].propagator == metal_step.PROPAGATOR_AXES
             if per_axis and step.fused_columns == 0:  # the full operator is faster
                 native = _native_params(segment, per_axis=False)
                 if native is None:
@@ -578,6 +578,27 @@ def _bindings(linear: tuple, params: Any, coupled: bool, shape: tuple) -> list:
             grid = mx.array(sub.propagator).reshape(shape)
             bindings.append((metal_step.LINEAR_GRID, j, grid))
     return [(kind, j, array.astype(mx.complex64)) for kind, j, array in bindings]
+
+
+def _own_setting(params: Any) -> Callable | None:
+    """Return what measures the setting of a run with columns of its own, or None.
+
+    Args:
+        params (metal_step.RunParams): The run, from ``_native_params``.
+    """
+    from ..kernels import metal_step
+    from . import metal_tuning
+
+    if params.propagator == metal_step.PROPAGATOR_AXES:
+        return metal_tuning.rk4_setting
+    elif (  # step.cpp's smooths_in_passes
+        params.propagator == metal_step.PROPAGATOR_SEPARABLE
+        and params.nonlocal_response
+        and not params.coupled
+    ):
+        return metal_tuning.nonlocal_setting
+    else:
+        return None
 
 
 def _native_params(segment: Segment, *, per_axis: bool = True) -> tuple | None:
