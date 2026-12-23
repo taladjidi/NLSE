@@ -238,6 +238,13 @@ Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11
 
 ### Fixed
 
+- **The time axis of `NLSE_3d` is periodic, as the transform takes it**: its step
+  is `window / NZ`, where 6.0.1 put a point on both ends of the window
+  (`window / (NZ - 1)`). Times and frequencies were off by one part in `NZ`:
+  **results of `NLSE_3d` change** by about that much.
+- **A potential broadcasts against a coupled pair as numpy does**: `(1, NY, NX)`
+  on a single pair, and `(3, 1, NY, NX)` under RK4 on a (2, 3) batch of them,
+  raised a `ValueError`.
 - **A transposed device array given as a potential or as a gridded `n2`, `alpha`
   or `Isat` is read in its logical order.** `V.T` on OpenCL was read as `V`,
   without an error, in 6.0.1 too: **results of such runs change**. Host arrays
