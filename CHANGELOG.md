@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Added
+
+- **A gallery page holds a fluid in a ring of light** (`examples/trapped_fluid.py`):
+  a hollow D1 beam round a flat-top D2 beam, its Thomas-Fermi profile, and the
+  fluid's time against z.
+
 ### Changed
 
 - **`plot=True` figures follow the style in force.** Their width is a multiple of

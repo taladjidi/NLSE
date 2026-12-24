@@ -1,6 +1,6 @@
 """The fluid's sound speed in the vapour, from the change of its index.
 
-For ``nonlinear_phase_front.py``, and the trapped-fluid page to come.
+For ``nonlinear_phase_front.py`` and ``trapped_fluid.py``.
 """
 
 import dataclasses
