@@ -81,6 +81,9 @@ SQUARE_MOD_EPS = 1
 # rounding of the product. Measured at most 0.43 on an M3 Max (neon and scalar;
 # not measured on a Ryzen 3 4100).
 PROPAGATOR_EPS = 1
+# A broadcast factor against numpy's product and transform pair, as a share of
+# the largest expected value: some ten float32 roundings (6e-8 each).
+SPREAD_RTOL = 1e-6
 # alpha of the solved branch per width: the series' error is u**4 of P, which
 # enters the phase and the loss times dz and u, and this test is of the
 # rounding: u = 0.03 in float32, 1e-4 in float64.
@@ -699,6 +702,30 @@ def test_the_rk4_updates_are_their_sums(restore_isa, dtype):
         assert np.array_equal(acc.view(np.uint8), out.view(np.uint8)), isa
         copied = cpu.rk4_axpy(np.empty_like(k), k, 0.0, k)
         assert np.array_equal(copied.view(np.uint8), k.view(np.uint8)), isa
+
+
+@pytest.mark.parametrize("shape", [(2, 1, 8, 16), (1, 2, 1, 8, 16), ()])
+def test_a_factor_spreads_over_a_field_as_numpy_s_does(shape):
+    """A factor that broadcasts is taken as numpy takes it, another grid refused."""
+    rng = np.random.default_rng(1)
+    field_shape = (1, 2, 3, 8, 16)
+    field = np.exp(1j * rng.uniform(0, 2 * np.pi, field_shape)).astype(np.complex64)
+    phase = rng.uniform(0, 2 * np.pi, shape)
+    factor = np.asarray(np.exp(1j * phase), dtype=np.complex64)
+    got = cpu.apply_propagator(field.copy(), factor)
+    expected = field * factor
+    atol = SPREAD_RTOL * np.abs(expected).max()
+    np.testing.assert_allclose(got, expected, rtol=0, atol=atol)
+    plan = get_backend("CPU").build_fft(field_shape, (-2, -1), field.dtype)[0]
+    got = cpu.linear_increment_step(field.copy(), factor, plan)
+    expected = field + np.fft.ifft2(factor * np.fft.fft2(field))
+    atol = SPREAD_RTOL * np.abs(expected).max()
+    np.testing.assert_allclose(got, expected, rtol=0, atol=atol)
+    other = np.ones((2, 1, 8, 8), dtype=np.complex64)
+    with pytest.raises(ValueError, match="does not broadcast"):
+        cpu.apply_propagator(field.copy(), other)
+    with pytest.raises(ValueError, match="does not broadcast"):
+        cpu.linear_increment_step(field.copy(), other, plan)
 
 
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
