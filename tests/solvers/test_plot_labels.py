@@ -204,3 +204,15 @@ def test_the_fourier_panel_is_not_drawn_in_a_rainbow_map():
     """A rainbow map ranks hues, not values."""
     draw(nlse(), 1)
     assert plt.gcf().axes[2].images[0].get_cmap().name != "nipy_spectral"
+
+
+def test_ddgpe_plots_its_window_in_micrometres():
+    """A window in um is drawn in um: the axes end at X's ends and say so."""
+    simu = ddgpe()
+    _, _, labels = draw(simu, 2)
+    extents = [a.images[0].get_extent() for a in plt.gcf().axes if a.images]
+    window = [simu.X.min(), simu.X.max(), simu.Y.min(), simu.Y.max()]
+    assert len(extents) == 4
+    for extent in extents:
+        np.testing.assert_allclose(extent, window)
+    assert {"x (µm)", "y (µm)"} <= set(labels)

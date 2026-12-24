@@ -10,6 +10,14 @@
 - **The gallery's figures follow Nature's rules**, checked at the build
   (`docs/figure_rules.py`).
 
+### Fixed
+
+- `DDGPE.plot_field` draws its window, which is in µm, in µm: the axes read 1000
+  times too large, labelled mm.
+- `DDGPE` with a one-value `omega` or `detuning` given as an array of ones'
+  shape, such as `(1, 1, 1, 1)`, no longer raises `ValueError` on the CPU for a
+  batch: the CPU kernels spread the propagator over the field, as numpy does.
+
 ## 6.1.0 — 2026-12-24
 
 Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11
