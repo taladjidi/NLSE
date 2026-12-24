@@ -4,9 +4,9 @@ Vortex lattices that melt in a held fluid
 
 Each vortex of a fluid of light moves with the flow of all the others. On a square
 lattice whose charges alternate, plus next to minus, these flows cancel at every
-site, and the lattice can stay. Give the same charge to small patches of neighbours
-instead and their flows add up: the patches turn, shear each other, and the lattice
-melts.
+site: the lattice is at rest, though not stably. Give the same charge to small patches
+of neighbours instead and their flows add up: the patches turn, shear each other, and
+the lattice melts.
 
 The page launches such lattices in the fluid of :doc:`trapped_fluid`, which its ring
 keeps flat and in place long enough to watch them. All have the same sites, 60 µm
@@ -78,7 +78,7 @@ CORE_REACH = 150e-6  # m, the core's integral ends here: tanh is 1 to 2e-6
 CORE_STEP = 0.1e-6  # m, the step of the core's integral
 RHO_FLOOR = 1e-12  # m, the least distance divided by, at a vortex's own point
 
-# of the positions: the fluid contracts by a few percent, the order is its best over them
+# of the positions: the fluid contracts by about 2 %, the order is its best over them
 SCALES = np.linspace(0.95, 1.05, 41)
 RANDOM_DRAWS = 20  # permutations of the charges, for the order at random
 RANDOM_SEED = 0  # of those permutations
@@ -219,20 +219,21 @@ def imprinted(positions, charges):
 #
 # Charges :math:`q` that repeat every :math:`2md`, for patches of :math:`m` vortices
 # a side and a spacing :math:`d`, scatter into a Bragg peak at
-# :math:`\mathbf{G} = (\pi/md)(1, \pm 1)`. The order is its height,
-# :math:`|\sum q\,e^{-i\mathbf{G}\cdot\mathbf{r}}| / N`. A perfect lattice has
+# :math:`\mathbf{G} = (\pi/md)(1, \pm 1)`. The order is its height over the number
+# :math:`N` of vortices, :math:`|\sum q\,e^{-i\mathbf{G}\cdot\mathbf{r}}| / N`, the
+# mean of the two diagonals. A perfect lattice has
 # :math:`(m \sin(\pi/2m))^{-2}`, that is 1, 0.5 and 0.44, and the disorder lowers it
-# by a Debye-Waller factor. The held fluid contracts by a few percent along the cell
-# and takes the lattice with it, so the peak is looked for over a small range of
-# scales. The same charges dealt at random over the same vortices give the level of
-# chance.
+# by a Debye-Waller factor. The held fluid contracts by about 2 % along the cell and
+# takes the lattice with it, so the peak is looked for over a small range of scales.
+# The same charges dealt at random over the same vortices give the level of chance.
 #
-# The larger the patch, the faster the flow at its edge: 0.41, 0.81 and 1.22 times
-# the speed of sound for the three lattices. The last one has to radiate.
+# The larger the patch, the faster the flow at its edge. At the entrance it is about
+# 0.4, 0.8 and 1.2 times the speed of sound for the three lattices, from the first
+# harmonic of their vorticity. The last one has to radiate.
 
 
-def order(positions, charges, patch):
-    """Return the lattice's order, the charges' Bragg peak over their number.
+def order_at_scales(positions, charges, patch):
+    """Return the charges' Bragg peak over their number, at each scale.
 
     Args:
         positions (ndarray): ``(n, 2)`` positions in m.
@@ -240,14 +241,28 @@ def order(positions, charges, patch):
         patch (int): The arrangement's patch.
 
     Returns:
-        float: ``|sum q exp(-i s G.r)| / n``, mean over the two diagonal ``G``,
-        the largest over the scales ``s`` of SCALES.
+        ndarray: ``|sum q exp(-i s G.r)| / n``, mean over the two diagonal ``G``,
+        at the scales ``s`` of SCALES.
     """
     wave = np.pi / (patch * SPACING)
     diagonals = np.array([[wave, wave], [wave, -wave]])
     phases = SCALES[:, None, None] * (positions @ diagonals.T)
     peaks = np.abs(charges @ np.exp(-IMAGINARY * phases))
-    return peaks.mean(axis=1).max() / max(len(charges), 1)
+    return peaks.mean(axis=1) / max(len(charges), 1)
+
+
+def order(positions, charges, patch):
+    """Return the lattice's order, its Bragg peak at the best scale.
+
+    Args:
+        positions (ndarray): ``(n, 2)`` positions in m.
+        charges (ndarray): ``(n,)`` charges.
+        patch (int): The arrangement's patch.
+
+    Returns:
+        float: The largest of ``order_at_scales``.
+    """
+    return order_at_scales(positions, charges, patch).max()
 
 
 def launched_order(patch):
@@ -300,8 +315,9 @@ def flow_mach(patch, square):
 #
 # The flow splits into a part that turns, the vortices', and a part that spreads,
 # the sound's: the incompressible and the compressible energy. Both are read in a
-# disc of 0.8 mm with a soft edge. That edge alone counts as a little sound: 1 to 4 %
-# at the entrance, where there is none.
+# disc of radius 0.8 mm with a soft edge. At the entrance, where there is no sound yet,
+# the share of sound already reads 1 to 4 %, from the overlapping cores and the disc's
+# edge.
 
 
 @functools.cache
@@ -365,10 +381,10 @@ def spectra(field):
 # ---------------
 #
 # Point vortices have a closed form, one vortex's spectrum times the interference of
-# all their positions (`Bradley and Anderson <https://arxiv.org/abs/1204.1103>`_). It
-# falls as :math:`k^{-1}` outside the cores and as :math:`k^{-3}` inside them. It takes
-# an unbounded plane and cores that do not touch, so it stops holding at the scale of
-# the disc.
+# all their positions (`Bradley and Anderson <https://arxiv.org/abs/1204.1103>`_). One
+# vortex's spectrum falls as :math:`k^{-1}` outside the core. Inside it, it falls as
+# :math:`k^{-3}`, and so does the sum, wherever the vortices are. The form takes an
+# unbounded plane, so it stops holding at the scale of the disc.
 
 
 @functools.cache
@@ -435,8 +451,8 @@ def shares(positions, charges):
 # The reads
 # ---------
 #
-# The field is read every 3.1 mm. Only these numbers are kept, with three spectra
-# and four maps a run.
+# The field is read every 3.1 mm. Each run keeps its vortices and energies at every
+# read, three spectra and four maps.
 
 
 def read_lattice(field, read):
@@ -826,5 +842,9 @@ for n, patch in enumerate(PATCHES):
             off,
             len(charges),
         )
+for run in runs[0]:  # the lattice that lasts has a scale: it must be in the range
+    best = SCALES[order_at_scales(*at_station(run, STATIONS), PATCHES[0]).argmax()]
+    print(f"patch {PATCHES[0]}: spacing at the exit {1 / best:.3f} of the launched one")
+    assert SCALES[0] < best < SCALES[-1], best
 left = statistics["order"][:, :, -1].mean(axis=1)
 assert left[1] < left[0], left
