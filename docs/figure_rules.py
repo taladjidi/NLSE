@@ -29,6 +29,9 @@ SIZE_TOLERANCE = 0.5  # mm
 TEXT_SIZES = (5, 7)  # points, smallest and largest
 LETTER_SIZE = 8  # points, a panel letter, bold
 STROKES = (0.25, 1)  # points, thinnest and widest
+# Each draw lays the panels out again; those of a fixed aspect stop within 0.1 pixel
+# after 5 (matplotlib 3.11), and a label can leave the page on the second.
+DRAWS = 6
 # Maps that rank hues, not lightness, or set red against green.
 REFUSED_MAPS = {
     "Accent",
@@ -192,7 +195,8 @@ def problems(fig):
     Returns:
         list of str: Empty for a figure that keeps the rules.
     """
-    fig.canvas.draw()
+    for _ in range(DRAWS):
+        fig.canvas.draw()
     checks = (size_problems, text_problems, stroke_problems, panel_problems)
     return list(dict.fromkeys(line for check in checks for line in check(fig)))
 
@@ -232,7 +236,7 @@ def main(arguments):
     broken = False
     for number in plt.get_fignums():
         fig = plt.figure(number)
-        # The check draws first: images of a fixed aspect settle in two layouts.
+        # The check draws first, so what is saved is the settled layout it read.
         found = problems(fig)
         fig.savefig(out / f"{script.stem}_{number}.png")
         broken = broken or bool(found)
