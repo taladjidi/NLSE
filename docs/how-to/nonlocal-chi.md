@@ -185,6 +185,7 @@ and what a slab costs:
 
 [A gallery page](../auto_examples/trapped_fluid) holds a fluid inside a ring of
 the second beam.
+[Another](../auto_examples/prethermal_fluid) puts noise on that fluid and reads its coherence along the cell.
 
 ## Timings
 
