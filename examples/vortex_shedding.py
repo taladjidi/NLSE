@@ -1180,7 +1180,7 @@ fig, axs = plt.subplots(
     figsize=(_figures.TWO_COLUMNS, 3.7),
     sharex=True,
     sharey=True,
-    layout="constrained",
+    layout="compressed",
 )
 for row, side in enumerate(frames):
     for col, k in enumerate(K_PICKS):
