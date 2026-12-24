@@ -218,7 +218,7 @@ neither gets the same physics with less round-off
 - On the coupled solvers, a batched parameter that does not broadcast
   against the batch raises `ValueError` before any step: an `n2` of shape
   `(3, 1, 1, 1)` against a `(2, N, N)` field, or a flat `(count,)` `omega`.
-  A batch is `(count, 1, 1, 1)`.
+  A batch is `(count, 1, 1, 1)`, on `CNLSE_1d` `(count, 1, 1)`.
 
 ### The medium broadcasts against the grid
 

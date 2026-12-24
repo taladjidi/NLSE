@@ -9,6 +9,8 @@
 - `DDGPE` with a one-value `omega` or `detuning` given as an array of ones'
   shape, such as `(1, 1, 1, 1)`, no longer raises `ValueError` on the CPU for a
   batch: the CPU kernels spread the propagator over the field, as numpy does.
+- `CNLSE_1d` refusing a batched parameter names the shape it takes, `(count, 1, 1)`,
+  not `CNLSE`'s `(count, 1, 1, 1)`, which it refuses too.
 
 ## 6.1.0 — 2026-12-24
 
