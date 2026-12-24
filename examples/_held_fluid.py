@@ -19,6 +19,7 @@ from NLSE import CNLSE, NonlocalChi, Splitting
 from PhaseUtils.vortices import detect_vortices
 from scipy.constants import c, epsilon_0, zero_Celsius
 from scipy.integrate import cumulative_trapezoid
+from scipy.special import expit
 
 TEMPERATURE = 150 + zero_Celsius  # K, the cell's
 FLUID_DETUNING = -2e9  # Hz from D2 F=2 -> F'=3
@@ -33,7 +34,7 @@ RING_RADIUS = 1.33e-3  # m, the ring's crest, fitted on the radius
 RING_HALF = 0.175e-3  # m, the ring's half width, fitted on the radius
 RING_ORDER = 4  # of the ring field's super-Gaussian profile
 
-FLUID_RANGE = (1e3, 8e6)  # W/m^2, the table's fluid intensities
+FLUID_RANGE = (1e3, 3e7)  # W/m^2, the table's fluid intensities, past the noise's peaks
 RING_RANGE = (1e3, 1e7)  # W/m^2, the table's ring intensities
 POINTS_PER_DECADE = 8  # table nodes a decade of intensity
 VELOCITY_CLASSES = 33  # Doppler classes: 33, 65 and 129 agree to 4 digits; 0.9 GB
@@ -49,19 +50,22 @@ PIXEL = WINDOW / N_PTS  # m, the solver's periodic grid step
 CENTRE = N_PTS // 2  # the grid's point on the axis, along each side
 # m, one solve of the atoms: 0.5 mm slabs amplify 20 um waves from the noise
 SLAB = 0.25e-3
-SUBSTEP = SLAB / 3  # m, a split step
+SUBSTEP = (
+    SLAB / 12
+)  # m, a split step, under the solver's limit of 2.6e-5 m on this grid
 STEP_END = SUBSTEP / 2  # m, a step this near a z has reached it
 ATOMS_FACTOR = 4  # the atoms are solved on every ATOMS_FACTOR-th point
 REACH = 0.8 * RADIUS  # m, g1 and the vortices are read within it
 CORE = 15e-6  # m, the healing length
-VORTEX_BOX = 2 * CORE  # m, detect_vortices averages over it
+VORTEX_SMOOTHING = 2 * CORE  # m, half the side of the box detect_vortices averages over
 VORTEX_FLOOR = 0.1  # of the mean intensity, the least a vortex's box holds
 TWICE = 2  # the factor, the square and the halves of a side
 PAIR = 2  # coordinates of a point, and vortices of a dipole
 
-# alkalichi's commit as uv installed it: a repin redoes the runs.
-ALKALICHI_BUILD = (
-    importlib.metadata.distribution("alkalichi").read_text("direct_url.json") or ""
+# The commits uv installed: a repin redoes the runs.
+BUILDS = "".join(
+    importlib.metadata.distribution(name).read_text("direct_url.json") or ""
+    for name in ("alkalichi", "PhaseUtils")
 ).encode()
 
 
@@ -88,13 +92,13 @@ def transport(wall):
     """Return the transport of the vapour's atoms inside a wall.
 
     Args:
-        wall (float): The wall's radius in m.
+        wall (float): The wall's radius in m; math.inf for none, in a repeated
+            window.
 
     Returns:
         Transport: alkalichi's transport.
     """
-    # A wall, unlike math.inf: in a repeated window the atoms the ring pumped
-    # come back.
+    # math.inf repeats the window: the atoms the ring pumped come back.
     return default_transport(
         vapour(),
         wall,
@@ -188,7 +192,7 @@ def launch(r, ring_power, pixel, pattern=1.0):
     Returns:
         ndarray: Fluid and ring fields in V/m, complex64.
     """
-    fluid = pattern / np.sqrt(1 + np.exp((r - RADIUS) / (EDGE * RADIUS)))
+    fluid = pattern * np.sqrt(expit((RADIUS - r) / (EDGE * RADIUS)))
     ring = np.exp(-(((r - RING_RADIUS) / RING_HALF) ** RING_ORDER))
     beams = (at_power(fluid, POWER, pixel), at_power(ring, ring_power, pixel))
     return np.stack(beams).astype(np.complex64)
@@ -202,13 +206,13 @@ def run_context(*names):
             ``_fluid_time.py``.
 
     Returns:
-        bytes: alkalichi's build, then a digest of the files.
+        bytes: The builds of alkalichi and PhaseUtils, then a digest of the files.
     """
     paths = [
         OUTPUT_DIR.parent / name
         for name in ("_held_fluid.py", "_fluid_time.py", *names)
     ]
-    return ALKALICHI_BUILD + files_digest(paths)
+    return BUILDS + files_digest(paths)
 
 
 def crop(field, half):
@@ -237,7 +241,7 @@ def vortices(field):
     """
     found = detect_vortices(
         field,
-        VORTEX_BOX,
+        VORTEX_SMOOTHING,
         VORTEX_FLOOR,
         spacing=(PIXEL, PIXEL),
         origin=(-WINDOW / TWICE, -WINDOW / TWICE),
@@ -257,7 +261,7 @@ def wave_number():
     return TURN / vapour().wavelength["D2"]
 
 
-def sound_squared(level):
+def wave_sound_squared(level):
     """Return c_s^2 / c^2 of the 200 um waves at intensities.
 
     Args:
@@ -280,7 +284,7 @@ def fluid_time(level, z):
     Returns:
         ndarray: tau at each station.
     """
-    return wave_number() * cumulative_trapezoid(sound_squared(level), z, initial=0)
+    return wave_number() * cumulative_trapezoid(wave_sound_squared(level), z, initial=0)
 
 
 def marched(pattern, callback, kept):
