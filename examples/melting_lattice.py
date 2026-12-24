@@ -66,8 +66,14 @@ CORE_REACH = 150e-6  # m, the core's integral ends here: tanh is 1 to 2e-6
 CORE_STEP = 0.1e-6  # m, the step of the core's integral
 RHO_FLOOR = 1e-12  # m, the least distance divided by, at a vortex's own point
 
-# mean of |sum of N random signs| is sqrt(pi N / 4), for phases round the circle
-RANDOM_MEAN = np.pi / 4
+# of the positions: the fluid contracts by a few percent, the order is its best over them
+SCALES = np.linspace(0.95, 1.05, 41)
+RANDOM_DRAWS = 20  # permutations of the charges, for the order at random
+RANDOM_SEED = 0  # of those permutations
+# in units of 1 / sqrt(n), the spread of a random sum: the entrance's order
+ORDER_TOLERANCE = 3
+BACKGROUND_PERCENTILE = 98  # of |field|^2 in the disc: the fluid away from cores
+BACKGROUND_DISC = 0.5  # soft_disc above it, r < REACH, is where it is read
 # 16 / pi^2 of the flow, from the first harmonic of the patches' vorticity
 FLOW_FACTOR = 16 / np.pi**2
 IMAGINARY = np.complex64(1j)  # the imaginary unit
@@ -207,12 +213,14 @@ def order(positions, charges, patch):
         patch (int): The arrangement's patch.
 
     Returns:
-        float: ``|sum q exp(-i G.r)| / n``, mean over the two diagonal ``G``.
+        float: ``|sum q exp(-i s G.r)| / n``, mean over the two diagonal ``G``,
+        the largest over the scales ``s`` of SCALES.
     """
     wave = np.pi / (patch * SPACING)
     diagonals = np.array([[wave, wave], [wave, -wave]])
-    peaks = np.abs(charges @ np.exp(-IMAGINARY * (positions @ diagonals.T)))
-    return peaks.mean() / max(len(charges), 1)
+    phases = SCALES[:, None, None] * (positions @ diagonals.T)
+    peaks = np.abs(charges @ np.exp(-IMAGINARY * phases))
+    return peaks.mean(axis=1).max() / max(len(charges), 1)
 
 
 def launched_order(patch):
@@ -228,16 +236,22 @@ def launched_order(patch):
     return perfect * np.exp(-((np.pi * DISORDER / patch) ** TWICE))
 
 
-def random_order(count):
-    """Return the mean order of charges placed at random.
+def random_order(positions, charges, patch):
+    """Return the mean order of the same charges placed at random.
 
     Args:
-        count (int): The number of vortices.
+        positions (ndarray): ``(n, 2)`` positions in m.
+        charges (ndarray): ``(n,)`` charges.
+        patch (int): The arrangement's patch.
 
     Returns:
-        float: ``sqrt(pi / (4 count))``.
+        float: ``order`` over RANDOM_DRAWS permutations of the charges, mean.
     """
-    return np.sqrt(RANDOM_MEAN / count)
+    rng = np.random.default_rng(RANDOM_SEED)
+    draws = [
+        order(positions, rng.permutation(charges), patch) for _ in range(RANDOM_DRAWS)
+    ]
+    return np.mean(draws)
 
 
 def flow_mach(patch, square):
@@ -288,18 +302,31 @@ def energies(field):
     return ucc / (ucc + uii)
 
 
-def spectra(field, level):
+def background(square):
+    """Return the intensity of the fluid away from the vortices' cores.
+
+    Args:
+        square (ndarray): The field on the square of half side MAP_HALF.
+
+    Returns:
+        float: The BACKGROUND_PERCENTILE of ``|square|^2`` within REACH.
+    """
+    inside = soft_disc() > BACKGROUND_DISC
+    return np.percentile(np.abs(square[inside]) ** 2, BACKGROUND_PERCENTILE)
+
+
+def spectra(field):
     """Return the flow's energy spectra at WAVES.
 
     Args:
-        field (ndarray): The field on the grid, complex64, in V/m.
-        level (float): The fluid's mean intensity in W/m^2, the unit of density.
+        field (ndarray): The field on the grid, complex64, in V/m. Its
+            ``background`` is the unit of density.
 
     Returns:
         tuple: The incompressible and the compressible spectrum.
     """
-    amplitude = math.sqrt(level / TO_INTENSITY)
-    disc = crop(field, MAP_HALF) * soft_disc() / amplitude
+    square = crop(field, MAP_HALF)
+    disc = square * soft_disc() / np.sqrt(background(square))
     return comp_incomp_spectrum(WAVES, disc.astype(np.complex64), PIXEL)
 
 
@@ -389,7 +416,7 @@ def read_lattice(field, read):
     read["station"].append(np.full(len(charges), station))
     read["compressible"].append(energies(field))
     if station in SPECTRUM_STATIONS:
-        read["incompressible"].append(spectra(field, level)[0])
+        read["incompressible"].append(spectra(field)[0])
     if station in SHOWN_STATIONS:
         intensity = TO_INTENSITY * np.abs(crop(field, MAP_HALF)) ** 2 / level
         read["maps"].append(intensity.astype(np.float32))
@@ -490,13 +517,15 @@ def station_statistics(run, patch):
         patch (int): Its arrangement.
 
     Returns:
-        dict: ``order`` over the launched one, ``count``, ``dipoles`` and
-        ``clusters``, one value a station.
+        dict: ``order`` and ``random`` (the order at random) over the launched
+        one, ``count``, ``dipoles`` and ``clusters``, one value a station.
     """
     found = [at_station(run, n) for n in range(STATIONS + 1)]
     paired = np.array([shares(*vortices_there) for vortices_there in found])
     return {
         "order": np.array([order(p, q, patch) for p, q in found])
+        / launched_order(patch),
+        "random": np.array([random_order(p, q, patch) for p, q in found])
         / launched_order(patch),
         "count": np.array([len(q) for _, q in found]),
         "dipoles": paired[:, 0],
@@ -520,7 +549,7 @@ def stacked_statistics(runs):
     ]
     stacked = {
         name: np.array([[seed[name] for seed in per_seed] for per_seed in each])
-        for name in ("order", "count", "dipoles", "clusters")
+        for name in ("order", "random", "count", "dipoles", "clusters")
     }
     stacked["compressible"] = np.array(
         [[run["compressible"] for run in per_seed] for per_seed in runs]
@@ -577,7 +606,9 @@ def maps_figure(maps, z, tau):
         ax.set_title(rf"z = {z[n] * CM:.1f} cm, $\tau$ = {tau[n]:.1f}")
     for ax in axes[-1]:
         ax.set_xlabel("x (mm)")
-    fig.colorbar(shown, ax=axes, label="intensity / level", shrink=COLORBAR_SHRINK)
+    fig.colorbar(
+        shown, ax=axes, label="intensity over its mean", shrink=COLORBAR_SHRINK
+    )
     _figures.letter_panels(axes[:, 0])
 
 
@@ -627,7 +658,7 @@ def melting_handles():
     ]
     return [
         *arrangements,
-        Line2D([], [], color="gray", linestyle=":", label="(a) charges at random"),
+        Line2D([], [], color="black", linestyle=":", label="(a) charges at random"),
         Line2D([], [], color="black", label="(d) in dipoles"),
         Line2D([], [], color="black", linestyle="--", label="(d) in clusters"),
     ]
@@ -643,11 +674,11 @@ def melting_figure(tau, values):
     fig, axes = plt.subplots(*MELTING_PANELS, figsize=MELTING_FIGSIZE, sharex=True)
     order_ax, count_ax, energy_ax, pair_ax = axes.flat
     draw_series(order_ax, tau, values["order"])
-    for patch, counts in zip(PATCHES, values["count"], strict=True):
+    for n, per_seed in enumerate(values["random"]):
         order_ax.plot(
             tau,
-            random_order(counts.mean(axis=0)) / launched_order(patch),
-            color="gray",
+            per_seed.mean(axis=0),
+            color=f"C{n}",
             linestyle=":",
             linewidth=THIN,
         )
@@ -737,13 +768,24 @@ print(
 for n, patch in enumerate(PATCHES):
     print(f"patch {patch}: flow over sound {flow_mach(patch, entrance):.2f}")
     for m, seed in enumerate(SEEDS):
-        for name in ("order", "count", "compressible", "dipoles", "clusters"):
+        for name in (
+            "order",
+            "random",
+            "count",
+            "compressible",
+            "dipoles",
+            "clusters",
+        ):
             print(f"  seed {seed}, {name}: {np.round(statistics[name][n, m], 3)}")
 
 for n, patch in enumerate(PATCHES):
     for run in runs[n]:
         positions, charges = at_station(run, 0)
         off = abs(order(positions, charges, patch) - launched_order(patch))
-        assert off <= 3 / np.sqrt(len(charges)), (patch, off, len(charges))
+        assert off <= ORDER_TOLERANCE / np.sqrt(len(charges)), (
+            patch,
+            off,
+            len(charges),
+        )
 left = statistics["order"][:, :, -1].mean(axis=1)
 assert left[1] < left[0], left
