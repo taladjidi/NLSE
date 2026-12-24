@@ -23,29 +23,35 @@ SIDES = 2  # the change is read up and down
 RIPPLE_CENTRE = RIPPLE_N // 2  # the plane's centre pixel
 
 
-def sound_speed_squared(medium, intensity, pattern):
+def sound_speed_squared(medium, intensity, pattern, weight=1.0):
     """Return the fluid's sound speed squared, in units of c^2, for one pattern.
 
     It is minus the change of the index for a relative change of the intensity:
-    I dn/dI, with n - 1 = chi / 2, read on the pattern itself.
+    I dn/dI, with n - 1 = chi / 2, read on the pattern itself. The weight says
+    where on the plane it is read: in a beam, the sound speed where the weight is.
     In a Kerr medium, chi = -2 abs(n2) I, it is abs(n2) I.
 
     Args:
         medium (NonlocalMedium): The vapour on a periodic plane with no wall.
-        intensity (float): The intensity the pattern is added to, in W/m^2.
+        intensity (float or ndarray): The intensity the pattern is added to, in
+            W/m^2, a number or a map on the medium's plane.
         pattern (array): The relative change along x, between -1 and 1.
+        weight (float or ndarray): The weight of each point of the plane in the
+            read, a map; 1 by default.
     """
     more, less = (
         np.asarray(
             chi_map(
                 medium,
-                np.tile(intensity * (1 + change * pattern), (pattern.size, 1)),
+                np.ones((pattern.size, 1)) * intensity * (1 + change * pattern),
                 method="native",
             )[0]
         ).real
         for change in (RIPPLE, -RIPPLE)
     )
-    answer = np.mean((more - less) * pattern) / np.mean(pattern**2)
+    answer = np.mean(weight * (more - less) * pattern) / np.mean(
+        weight * np.ones((pattern.size, 1)) * pattern**2
+    )
     return -answer * CHI_TO_INDEX / (SIDES * RIPPLE)
 
 
