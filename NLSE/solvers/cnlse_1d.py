@@ -98,7 +98,7 @@ class CNLSE_1d(LineGrid, CNLSE):
             z (float): Propagation distance in m.
         """
         A_plot = self._to_plot_array(A_plot, 2)
-        fig, ax = panels(2, 2, (10, 10))
+        fig, ax = panels(2, 2)
         fig.suptitle(rf"Field at $z$ = {z:.2e} m")
         # plot amplitudes and phases
         for row, name in enumerate((r"\psi_1", r"\psi_2")):
@@ -106,12 +106,10 @@ class CNLSE_1d(LineGrid, CNLSE):
                 self.X * MM_PER_M, self._plot_density_scale * np.abs(A_plot[row]) ** 2
             )
             ax[row, 0].set_title(rf"$|{name}|^2$")
-            ax[row, 0].set_ylabel(
-                rf"Intensity $\frac{{\epsilon_0 c}}{{2}}|{name}|^2$ in W/cm$^2$"
-            )
+            ax[row, 0].set_ylabel(self._plot_density_label)
             ax[row, 1].plot(self.X * MM_PER_M, np.unwrap(np.angle(A_plot[row])))
             ax[row, 1].set_title(rf"$\mathrm{{arg}}({name})$")
-            ax[row, 1].set_ylabel(r"Phase in rad")
+            ax[row, 1].set_ylabel("Phase (rad)")
         for a in ax.flat:
-            a.set_xlabel("x in mm")
+            a.set_xlabel("x (mm)")
         show_if_possible()

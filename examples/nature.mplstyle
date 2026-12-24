@@ -1,0 +1,57 @@
+# The gallery's figures, in the sizes and type Nature's journals ask for:
+#   https://www.nature.com/documents/nature-final-artwork.pdf
+#   https://research-figure-guide.nature.com/figures/preparing-figures-our-specifications/
+# Loaded through _figures.STYLE, which has the widths and the panel letters.
+# Sub- and superscripts come out at 0.7 of the text: 4.9 pt, just under Nature's 5 pt.
+
+# 89 mm, one column; a tight bounding box would change the width
+figure.figsize: 3.504, 2.4
+figure.constrained_layout.use: True
+savefig.bbox: standard
+savefig.dpi: 300
+
+# text of 5 to 7 pt, kept as text in the file; no third font, so that matplotlib
+# warns where it finds neither. Greek letters are Arial's, not Symbol's.
+font.family: sans-serif
+font.sans-serif: Arial, Helvetica
+font.size: 7
+axes.labelsize: 7
+axes.titlesize: 7
+figure.titlesize: 7
+figure.labelsize: 7
+xtick.labelsize: 7
+ytick.labelsize: 7
+legend.fontsize: 6
+legend.title_fontsize: 6
+mathtext.fontset: custom
+mathtext.rm: sans
+mathtext.it: sans:italic
+mathtext.bf: sans:bold
+mathtext.cal: sans:italic
+pdf.fonttype: 42
+ps.fonttype: 42
+svg.fonttype: none
+
+# strokes of 0.25 to 1 pt
+lines.linewidth: 1
+lines.markersize: 4.5
+lines.markeredgewidth: 0.5
+patch.linewidth: 0.5
+axes.linewidth: 0.5
+xtick.major.width: 0.5
+ytick.major.width: 0.5
+xtick.minor.width: 0.25
+ytick.minor.width: 0.25
+xtick.major.size: 2.5
+ytick.major.size: 2.5
+xtick.minor.size: 1.5
+ytick.minor.size: 1.5
+
+# no gridlines, no boxes
+axes.grid: False
+legend.frameon: False
+
+# The group's cycle, its blue, green, red and purple shifted just enough for colour-blind
+# readers to tell the first five apart in any pair (OKLab difference of 9 or more under
+# simulated protanopia and deuteranopia; green against red was 2.9, blue against purple 1.7)
+axes.prop_cycle: cycler(color=['176ba4', 'tab:orange', '1a7e1a', 'e41f25', '9877cc', 'tab:brown', 'tab:pink', 'tab:gray', 'tab:olive', 'teal']) + cycler(markeredgecolor=['176ba4', 'tab:orange', '1a7e1a', 'e41f25', '9877cc', 'tab:brown', 'tab:pink', 'tab:gray', 'tab:olive', 'teal']) + cycler(markerfacecolor=['lightsteelblue', 'navajowhite', 'darkseagreen', 'lightcoral', 'violet', 'indianred', 'lavenderblush', 'lightgray', 'darkkhaki', 'darkturquoise'])

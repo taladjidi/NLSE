@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **`plot=True` figures follow the style in force.** Their width is a multiple of
+  `figure.figsize` (13.2 or 9.8 in by default, 15 or 10 before), units are in
+  parentheses, and the Fourier panel is drawn in `inferno`, not a rainbow map.
+- **The gallery's figures follow Nature's rules**, checked at the build
+  (`docs/figure_rules.py`).
+
 ## 6.1.0 — 2026-12-24
 
 Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11

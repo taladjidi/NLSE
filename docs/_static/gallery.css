@@ -1,0 +1,2 @@
+/* An animation is 300 dots per inch, wider than the page. */
+video { max-width: 100%; height: auto; }

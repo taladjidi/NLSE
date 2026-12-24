@@ -173,7 +173,7 @@ class NLSE_3d(NLSE):
             z (float): Propagation distance in m.
         """
         A_plot = self._to_plot_array(A_plot, 3)
-        fig, ax = panels(2, 2, (10, 10))
+        fig, ax = panels(2, 2)
         fig.suptitle(self._plot_title(z))
         ext_real = [
             np.min(self.X) * MM_PER_M,
@@ -194,7 +194,7 @@ class NLSE_3d(NLSE):
         # The field is (NY, NX, NZ): the xt plane holds a row, not a column.
         rho_xt = rho[self.NY // 2, :, :]
         phi_xt = phi[self.NY // 2, :, :]
-        time_labels = (r"$t$ ($\mu s$)", r"$x$ ($mm$)")
+        time_labels = ("$t$ (µs)", "$x$ (mm)")
         plot_panel(
             fig,
             ax[0, 0],

@@ -23,6 +23,8 @@ from pathlib import Path
 from docutils import nodes
 
 ROOT = Path(__file__).resolve().parent.parent
+# sphinx-gallery imports the figure scraper by name.
+sys.path.insert(0, str(ROOT / "docs"))
 
 # The benchmark examples read this and take a short sweep, so the gallery
 # can show the graph they draw without the build taking minutes on it.
@@ -160,7 +162,10 @@ sphinx_gallery_conf = {
     # sphinx-gallery's default pattern runs only plot_* files: every example
     # runs. The benchmark sweeps read NLSE_DOCS_BUILD and take a short range.
     "filename_pattern": r".*",
-    "ignore_pattern": r"_output\.py|_twa\.py",
+    "ignore_pattern": r"_output\.py|_twa\.py|_figures\.py",
+    # A figure that breaks Nature's rules fails the build. The name, not the
+    # function, or Sphinx cannot pickle the configuration.
+    "image_scrapers": ("figure_rules.checked_scraper",),
     "within_subsection_order": "FileNameSortKey",
     "download_all_examples": False,
     "remove_config_comments": True,
@@ -234,6 +239,7 @@ exclude_patterns = [
 html_theme = "sphinx_book_theme"
 html_title = f"NLSE {version}"
 html_static_path = ["_static"]
+html_css_files = ["gallery.css"]
 
 # MathJax is served from here, not from a CDN, and that is the point rather
 # than a detail: a <script> pointed at someone else's host runs whatever that

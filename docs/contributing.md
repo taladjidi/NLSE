@@ -249,10 +249,13 @@ the instructions it executes.
 - **Docstrings**: Google style (`Args:`, `Returns:`, `Raises:` sections), ruff's
   `google` convention plus `tests/test_docs.py` for numpy-style sections
 - **Type checking**: ty, on `NLSE/`, against the baseline in `ty-baseline.json`
-- **Examples**: they draw with the group's colour and marker cycle,
-  `NLSE/lkb.mplstyle`: each calls `matplotlib.style.use("NLSE.lkb")` after its
-  imports and gives data curves no colour of its own (`tests/test_docs.py`
-  checks the call)
+- **Examples**: they follow Nature's figure rules: each calls
+  `matplotlib.style.use(_figures.STYLE)` after its imports
+  (`examples/nature.mplstyle`: the group's colours and markers, Nature's type and
+  strokes), takes its width from `_figures` (89, 120, 136 or 183 mm), letters its
+  panels with `letter_panels`, and gives data curves no colour of its own. The
+  gallery build checks each figure (`docs/figure_rules.py`, also by hand:
+  `python docs/figure_rules.py examples/gpe.py OUTDIR`)
 - **Plots**: code in NLSE/, examples/, benchmarks/, docs/ and the notebooks draws on the
   Figure and Axes it made, never through pyplot's current figure (`tests/test_docs.py`)
 

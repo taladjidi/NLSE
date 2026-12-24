@@ -189,3 +189,18 @@ def test_a_figure_is_shown_where_it_can_be(monkeypatch):
         monkeypatch.setattr(plt, "get_backend", lambda n=name: n)
         assert show_if_possible() is True, f"{name} should show"
     assert len(shown) == 4
+
+
+def test_the_plot_width_follows_the_style():
+    """A style 89 mm wide gives a three-panel plot 183 mm wide."""
+    with matplotlib.rc_context({"figure.figsize": (3.504, 2.4)}):
+        draw(nlse(), 1)
+    assert plt.gcf().get_size_inches()[0] * 25.4 == pytest.approx(183, abs=0.5)
+    draw(nlse(), 1)
+    assert plt.gcf().get_size_inches()[0] == pytest.approx(6.4 * 183 / 89, abs=0.01)
+
+
+def test_the_fourier_panel_is_not_drawn_in_a_rainbow_map():
+    """A rainbow map ranks hues, not values."""
+    draw(nlse(), 1)
+    assert plt.gcf().axes[2].images[0].get_cmap().name != "nipy_spectral"

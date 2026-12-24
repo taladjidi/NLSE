@@ -91,7 +91,7 @@ class NLSE_radial(NLSE_1d):
     """
 
     UNITS: ClassVar[dict[str, Unit]] = {**NLSE_1d.UNITS, "power": "W"}
-    _AXIS_LABEL = "Radius r in mm"
+    _AXIS_LABEL = "Radius r (mm)"
 
     @in_units
     def __init__(

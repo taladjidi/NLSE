@@ -14,6 +14,9 @@ import matplotlib.style
 import numpy as np
 import pytest
 
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+
 # These tests read the tree as text, which pytest-testmon does not follow.
 pytestmark = pytest.mark.untraced
 
@@ -395,10 +398,11 @@ def test_example_figures_exist(path):
     assert not missing, f"{path.name} names figures that do not exist: {missing}"
 
 
-EXAMPLE_STYLE = 'matplotlib.style.use("NLSE.lkb")'
-# Every example but the helpers: the one that names the output directory, and
-# the one that holds what the two cosmological-particle pages share.
-HELPERS = {"_output.py", "_twa.py"}
+EXAMPLE_STYLE = "matplotlib.style.use(_figures.STYLE)"
+# Every example but the helpers: the one that names the output directory, the
+# one that holds what the two cosmological-particle pages share, and the one
+# that holds Nature's figure rules.
+HELPERS = {"_output.py", "_twa.py", "_figures.py"}
 STYLED_EXAMPLES = [path for path in EXAMPLES if path.name not in HELPERS]
 STYLE_KEYS = {"color", "markeredgecolor", "markerfacecolor"}
 STYLE_ENTRIES = 10  # the group's ten colours, NLSE/lkb.mplstyle
@@ -416,7 +420,7 @@ def test_the_group_style_loads():
 def test_examples_draw_with_the_group_style(path):
     """One cycle for the gallery: loaded from the package, never copied."""
     source = path.read_text(encoding="utf-8")
-    assert EXAMPLE_STYLE in source, f"{path.name} does not load NLSE.lkb"
+    assert EXAMPLE_STYLE in source, f"{path.name} does not load Nature's style"
     assert "prop_cycle=" not in source, f"{path.name} sets a cycle of its own"
 
 
@@ -443,6 +447,105 @@ def docs_script(path):
     module = module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+# ── Nature's figure rules ───────────────────────────────────────────────────
+FIGURE_RULES = docs_script(ROOT / "docs" / "figure_rules.py")
+FIGURES = docs_script(ROOT / "examples" / "_figures.py")
+FIGURE_HEIGHT = 2  # inches, of the two-panel figure the rules are tried on
+MM_PER_INCH = 25.4
+
+
+def test_the_nature_style_loads():
+    """The style beside the examples carries the group's cycle."""
+    with matplotlib.style.context(FIGURES.STYLE):
+        cycle = list(matplotlib.rcParams["axes.prop_cycle"])
+    assert len(cycle) == STYLE_ENTRIES
+    assert set(cycle[0]) == STYLE_KEYS
+
+
+@pytest.fixture
+def two_panels():
+    """A figure that keeps the rules but for its letters, and its axes."""
+    with matplotlib.style.context(FIGURES.STYLE):
+        fig, axes = plt.subplots(1, 2, figsize=(FIGURES.WIDE_COLUMN, FIGURE_HEIGHT))
+        image = axes[0].imshow(np.eye(4))
+        fig.colorbar(image, ax=axes[0])
+        axes[1].plot([0, 1], [0, 1], marker="o", label="curve")
+        axes[1].legend()
+        axes[1].set_xlabel("x (mm)")
+        yield fig, axes
+        plt.close(fig)
+
+
+def test_a_figure_that_keeps_the_rules_passes(two_panels):
+    """No line for a lettered figure in the style."""
+    fig, axes = two_panels
+    FIGURES.letter_panels(axes)
+    assert FIGURE_RULES.problems(fig) == []
+
+
+def unletter(fig, axes):
+    """Take the panel letters away."""
+    for ax in axes:
+        ax.set_title("", loc="left")
+
+
+def too_wide(fig, axes):
+    """Make the figure 100 mm wide."""
+    fig.set_size_inches(100 / MM_PER_INCH, FIGURE_HEIGHT)
+
+
+def too_high(fig, axes):
+    """Make the figure 180 mm high."""
+    fig.set_size_inches(FIGURES.WIDE_COLUMN, 180 / MM_PER_INCH)
+
+
+@pytest.mark.parametrize(
+    "fault,named",
+    [
+        (unletter, "letters"),
+        (too_wide, "mm wide"),
+        (too_high, "mm high"),
+        (lambda fig, axes: fig.text(0.5, 0.5, "note", fontsize=9), "9 pt"),
+        (lambda fig, axes: axes[1].plot([0, 1], [1, 0], linewidth=1.5), "stroke"),
+        (lambda fig, axes: axes[1].set_xlabel("x in mm"), "unit"),
+        (lambda fig, axes: axes[0].images[0].set_cmap("jet"), "colour map jet"),
+        (lambda fig, axes: axes[1].grid(True), "grid"),
+        (lambda fig, axes: fig.text(0.98, 0.5, "a long sentence"), "runs out"),
+    ],
+    ids=["letters", "width", "height", "text", "stroke", "unit", "map", "grid", "cut"],
+)
+def test_each_fault_in_a_figure_is_named(two_panels, fault, named):
+    """One fault, and a line that says which."""
+    fig, axes = two_panels
+    FIGURES.letter_panels(axes)
+    fault(fig, axes)
+    found = FIGURE_RULES.problems(fig)
+    assert any(named in line for line in found), found
+
+
+@pytest.mark.parametrize(
+    "label", ["x in mm", "Time in ps", "x / mm", "E [V]", r"Time in $\mu$s"]
+)
+def test_a_unit_outside_parentheses_is_found(label):
+    """Nature writes a unit in parentheses."""
+    assert FIGURE_RULES.LOOSE_UNIT.search(label)
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "x (mm)",
+        r"$r / \xi$",
+        "change in density",
+        "phase in the frame of the fluid",
+        "Intensity (W/cm$^2$)",
+    ],
+)
+def test_a_label_without_a_loose_unit_passes(label):
+    """Words after "in" and a ratio are not units."""
+    assert not FIGURE_RULES.LOOSE_UNIT.search(label)
 
 
 def test_performance_figures_are_current_and_shown():
@@ -1012,7 +1115,19 @@ def test_relative_links_resolve(path):
 
 # pyplot names that make or show a figure, or read or set defaults: all that
 # code here may call. Drawing goes through the Figure and Axes it made.
-PYPLOT_ALLOWED = {"subplots", "show", "close", "rc", "rcParams", "get_backend", "cm"}
+PYPLOT_ALLOWED = {
+    "subplots",
+    "show",
+    "close",
+    "rc",
+    "rcParams",
+    "get_backend",
+    "cm",
+    # docs/figure_rules.py visits the figures an example leaves open.
+    "figure",
+    "get_fignums",
+    "switch_backend",
+}
 PYPLOT_MODULES = ("matplotlib.pyplot", "matplotlib.pylab", "pylab")
 PYPLOT_ALIAS = "plt"  # the one name pyplot is imported under, so the gate sees it
 PLOTTING_DIRS = ("NLSE", "examples", "benchmarks", "docs")
