@@ -9,6 +9,9 @@
   fluid's time against z.
 - **A gallery page adds noise to that fluid** (`examples/prethermal_fluid.py`):
   its coherence, its vortex pairs and Bogoliubov's closed form along the cell.
+- **A gallery page launches vortex lattices into that fluid**
+  (`examples/melting_lattice.py`): their order, vortices and energy spectra as
+  they melt into turbulence.
 
 ### Changed
 
