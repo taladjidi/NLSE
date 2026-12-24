@@ -1,10 +1,12 @@
 """The vapour and the two beams of the pages on a fluid held by a ring of light.
 
-For ``trapped_fluid.py`` and the pages that launch into the same vapour.
+For ``trapped_fluid.py`` and the pages that launch into the same vapour, with
+the grid, march and reads of those that repeat the window.
 """
 
 import functools
 import importlib.metadata
+import math
 
 import _fluid_time
 import numpy as np
@@ -13,8 +15,10 @@ from alkalichi.ballistic import plane_grid
 from alkalichi.constants import CELL_RADIUS
 from alkalichi.nonlocal_chi import default_transport, two_beam_medium
 from alkalichi.pumping import build_pumping_table, build_two_beam_table
-from NLSE import CNLSE
+from NLSE import CNLSE, NonlocalChi, Splitting
+from PhaseUtils.vortices import detect_vortices
 from scipy.constants import c, epsilon_0, zero_Celsius
+from scipy.integrate import cumulative_trapezoid
 
 TEMPERATURE = 150 + zero_Celsius  # K, the cell's
 FLUID_DETUNING = -2e9  # Hz from D2 F=2 -> F'=3
@@ -36,6 +40,24 @@ VELOCITY_CLASSES = 33  # Doppler classes: 33, 65 and 129 agree to 4 digits; 0.9 
 
 TO_INTENSITY = c * epsilon_0 / 2  # W/m^2 per (V/m)^2
 TURN = 2 * np.pi  # rad
+
+# The grid of the pages that repeat the window (noise, vortices); the trap page
+# has its own grid and wall.
+WINDOW = 8e-3  # m, the transverse window, repeated: no wall
+N_PTS = 2048  # points a side: 3.9 um a point, the healing length is 15 um
+PIXEL = WINDOW / N_PTS  # m, the solver's periodic grid step
+CENTRE = N_PTS // 2  # the grid's point on the axis, along each side
+# m, one solve of the atoms: 0.5 mm slabs amplify 20 um waves from the noise
+SLAB = 0.25e-3
+SUBSTEP = SLAB / 3  # m, a split step
+STEP_END = SUBSTEP / 2  # m, a step this near a z has reached it
+ATOMS_FACTOR = 4  # the atoms are solved on every ATOMS_FACTOR-th point
+REACH = 0.8 * RADIUS  # m, g1 and the vortices are read within it
+CORE = 15e-6  # m, the healing length
+VORTEX_BOX = 2 * CORE  # m, detect_vortices averages over it
+VORTEX_FLOOR = 0.1  # of the mean intensity, the least a vortex's box holds
+TWICE = 2  # the factor, the square and the halves of a side
+PAIR = 2  # coordinates of a point, and vortices of a dipole
 
 # alkalichi's commit as uv installed it: a repin redoes the runs.
 ALKALICHI_BUILD = (
@@ -187,3 +209,106 @@ def run_context(*names):
         for name in ("_held_fluid.py", "_fluid_time.py", *names)
     ]
     return ALKALICHI_BUILD + files_digest(paths)
+
+
+def crop(field, half):
+    """Return the square of the grid of a given half side round the axis.
+
+    Args:
+        field (ndarray): A map on the grid.
+        half (float): Half the square's side in m.
+
+    Returns:
+        ndarray: The square, the axis at its centre.
+    """
+    points = math.ceil(half / PIXEL)
+    around = slice(CENTRE - points, CENTRE + points + 1)
+    return field[around, around]
+
+
+def vortices(field):
+    """Return the vortices of a field within REACH of the axis.
+
+    Args:
+        field (ndarray): The field on the grid, complex64.
+
+    Returns:
+        tuple: Positions ``(n, 2)`` in m and charges ``(n,)``.
+    """
+    found = detect_vortices(
+        field,
+        VORTEX_BOX,
+        VORTEX_FLOOR,
+        spacing=(PIXEL, PIXEL),
+        origin=(-WINDOW / TWICE, -WINDOW / TWICE),
+        periodic=True,
+    )
+    positions = np.reshape(found.positions, (-1, PAIR))
+    near = np.hypot(*positions.T) < REACH
+    return positions[near], np.asarray(found.charges)[near]
+
+
+def wave_number():
+    """Return the fluid's wave number.
+
+    Returns:
+        float: The wave number on the D2 line in rad/m.
+    """
+    return TURN / vapour().wavelength["D2"]
+
+
+def sound_squared(level):
+    """Return c_s^2 / c^2 of the 200 um waves at intensities.
+
+    Args:
+        level (ndarray): The fluid's intensities in W/m^2.
+
+    Returns:
+        ndarray: The sound speeds squared in units of c^2.
+    """
+    levels, squares = clock()
+    return np.interp(level, levels, squares[1])
+
+
+def fluid_time(level, z):
+    """Return the fluid's time ``tau = int k c_s^2 dz`` at each station.
+
+    Args:
+        level (ndarray): The fluid's intensity at each station in W/m^2.
+        z (ndarray): The stations' positions in m.
+
+    Returns:
+        ndarray: tau at each station.
+    """
+    return wave_number() * cumulative_trapezoid(sound_squared(level), z, initial=0)
+
+
+def marched(pattern, callback, kept):
+    """March the held fluid and its ring through the cell, in a repeated window.
+
+    Args:
+        pattern (ndarray): Multiplies the fluid's shape at the entrance, complex.
+        callback (callable): ``callback(simu, A, z, i, kept)``, called on the
+            entrance and after each step.
+        kept (dict): The callback's; ``kept["r"]`` is set here, each grid
+            point's distance from the axis in m.
+    """
+    simu = solver(WINDOW, N_PTS)
+    kept["r"] = np.hypot(simu.XX, simu.YY)
+    field = launch(kept["r"], RING_POWER, PIXEL, pattern)
+    callback(simu, field, 0.0, 0, kept)
+    NonlocalChi(
+        medium(WINDOW, N_PTS, math.inf),
+        slab_length=SLAB,
+        undersampling=ATOMS_FACTOR,
+        restriction="averaged",
+    ).out_field(
+        simu,
+        field,
+        L_CELL,
+        normalize=False,
+        delta_z=SUBSTEP,
+        splitting=Splitting.STRANG,
+        callback=callback,
+        callback_args=(kept,),
+    )

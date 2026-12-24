@@ -9,7 +9,6 @@ alkalichi is installed by ``uv sync --group alkalichi``.
 """
 
 import collections
-import math
 
 import _figures
 import _held_fluid
@@ -17,31 +16,30 @@ import matplotlib.pyplot as plt
 import matplotlib.style
 import numpy as np
 from _held_fluid import (
+    CENTRE,
     L_CELL,
-    RADIUS,
-    RING_POWER,
+    N_PTS,
+    PAIR,
+    PIXEL,
+    REACH,
+    STEP_END,
     TO_INTENSITY,
     TURN,
-    clock,
-    launch,
+    TWICE,
+    crop,
+    fluid_time,
+    marched,
+    sound_squared,
+    vortices,
+    wave_number,
 )
 from _output import VELOCITY_CHANGING_CROSS_SECTION, cache_path, cached_run
-from NLSE import NonlocalChi, Splitting
-from PhaseUtils.vortices import classify_vortices, detect_vortices
+from PhaseUtils.vortices import classify_vortices
 from scipy.integrate import cumulative_trapezoid
 from scipy.special import j0
 
 matplotlib.style.use(_figures.STYLE)
 
-WINDOW = 8e-3  # m, the transverse window, repeated: no wall
-N_PTS = 2048  # points a side: 3.9 um a point, the healing length is 15 um
-PIXEL = WINDOW / N_PTS  # m, the solver's periodic grid step
-CENTRE = N_PTS // 2  # the grid's point on the axis, along each side
-# m, one solve of the atoms: 0.5 mm slabs amplify 20 um waves from the noise
-SLAB = 0.25e-3
-SUBSTEP = SLAB / 3  # m, a split step
-STEP_END = SUBSTEP / 2  # m, a step this near a z has reached it
-ATOMS_FACTOR = 4  # the atoms are solved on every ATOMS_FACTOR-th point
 
 CORRELATION = 25e-6  # m, the noise's sigma, https://arxiv.org/abs/2203.07399
 # squares of the noise's rms over the field's, weakest first
@@ -51,14 +49,10 @@ STATIONS = 8  # the field is read at z = n L_CELL / STATIONS, n = 0..STATIONS
 STATION = L_CELL / STATIONS  # m, between two reads
 SHOWN_STATIONS = (0, 2, 4, 6, 8)  # stations of the light-cone figure
 
-REACH = 0.8 * RADIUS  # m, g1 and the vortices are read within it
 SEPARATIONS = np.arange(0, 2 * REACH, 2 * PIXEL)  # m, the edges of g1's bins
 MIDDLES = (SEPARATIONS[1:] + SEPARATIONS[:-1]) / 2  # m, the bins' centres
 FIT_FROM = 2 * CORRELATION  # m, the laws are fitted from here to the light cone
 G1_FLOOR = 1e-3  # g1 below this is not fitted: the finite grid's noise
-CORE = 15e-6  # m, the healing length
-VORTEX_BOX = 2 * CORE  # m, detect_vortices averages over it
-VORTEX_FLOOR = 0.1  # of the mean intensity, the least a vortex's box holds
 # Nelson and Kosterlitz, https://doi.org/10.1103/PhysRevLett.39.1201
 KT_EXPONENT = 0.25  # of g1 at the equilibrium transition
 MAP_HALF = 1.2e-3  # m, half the side of the exit maps kept
@@ -71,9 +65,7 @@ CHECK_TOLERANCE = 0.15  # of the closed form's 1 - g1
 RANDOM_DRAWS = 20  # placements of vortices at random
 RANDOM_SEED = 0  # of those placements
 
-TWICE = 2  # the factor, the square and the halves of a side
 IMAGINARY = 1j  # the imaginary unit
-PAIR = 2  # coordinates of a point, and vortices of a dipole
 UM = 1e6  # um per m
 MM = 1e3  # mm per m
 MAPS_FIGSIZE = (_figures.TWO_COLUMNS, 4.0)  # inches: two rows of three maps
@@ -122,21 +114,6 @@ def noise(variance, seed):
 # At each station the quiet run's phase is taken off, then g1 and vortices are read.
 
 
-def crop(field, half):
-    """Return the square of the grid of a given half side round the axis.
-
-    Args:
-        field (ndarray): A map on the grid.
-        half (float): Half the square's side in m.
-
-    Returns:
-        ndarray: The square, the axis at its centre.
-    """
-    points = math.ceil(half / PIXEL)
-    around = slice(CENTRE - points, CENTRE + points + 1)
-    return field[around, around]
-
-
 def lens(cut, r):
     """Return the quiet run's phase on the grid, from its cut along a radius.
 
@@ -176,28 +153,6 @@ def coherence(field):
         auto = np.fft.fftshift(np.fft.ifft2(spectrum)).real.ravel()
         sums.append(np.bincount(which, auto, len(SEPARATIONS) + 1)[1:-1])
     return np.abs(sums[0]) / np.maximum(sums[1], np.finfo(float).tiny)
-
-
-def vortices(field):
-    """Return the vortices of a field within REACH of the axis.
-
-    Args:
-        field (ndarray): The field on the grid, complex64.
-
-    Returns:
-        tuple: Positions ``(n, 2)`` in m and charges ``(n,)``.
-    """
-    found = detect_vortices(
-        field,
-        VORTEX_BOX,
-        VORTEX_FLOOR,
-        spacing=(PIXEL, PIXEL),
-        origin=(-WINDOW / TWICE, -WINDOW / TWICE),
-        periodic=True,
-    )
-    positions = np.reshape(found.positions, (-1, PAIR))
-    near = np.hypot(*positions.T) < REACH
-    return positions[near], np.asarray(found.charges)[near]
 
 
 def read_noisy(field, quiet_cut, r, read):
@@ -277,26 +232,8 @@ def propagated(variance, seed, cuts):
     Returns:
         dict: As ``gathered`` returns it.
     """
-    simu = _held_fluid.solver(WINDOW, N_PTS)
-    r = np.hypot(simu.XX, simu.YY)
-    field = launch(r, RING_POWER, PIXEL, 1 + noise(variance, seed))
-    kept = {"r": r, "cuts": cuts, "read": collections.defaultdict(list)}
-    keep(simu, field, 0.0, 0, kept)
-    NonlocalChi(
-        _held_fluid.medium(WINDOW, N_PTS, math.inf),
-        slab_length=SLAB,
-        undersampling=ATOMS_FACTOR,
-        restriction="averaged",
-    ).out_field(
-        simu,
-        field,
-        L_CELL,
-        normalize=False,
-        delta_z=SUBSTEP,
-        splitting=Splitting.STRANG,
-        callback=keep,
-        callback_args=(kept,),
-    )
+    kept = {"cuts": cuts, "read": collections.defaultdict(list)}
+    marched(1 + noise(variance, seed), keep, kept)
     return gathered(kept["read"])
 
 
@@ -324,28 +261,6 @@ def kept_run(variance, seed, cuts, context):
 # Bogoliubov's waves on a flat fluid give g1 with no fitted number.
 
 
-def wave_number():
-    """Return the fluid's wave number.
-
-    Returns:
-        float: The wave number on the D2 line in rad/m.
-    """
-    return TURN / _held_fluid.vapour().wavelength["D2"]
-
-
-def sound_squared(level):
-    """Return c_s^2 / c^2 of the 200 um waves at intensities.
-
-    Args:
-        level (ndarray): The fluid's intensities in W/m^2.
-
-    Returns:
-        ndarray: The sound speeds squared in units of c^2.
-    """
-    levels, squares = clock()
-    return np.interp(level, levels, squares[1])
-
-
 def light_cone(quiet):
     """Return the light cone and the fluid's time at each station.
 
@@ -356,9 +271,9 @@ def light_cone(quiet):
         tuple: ``2 int c_s dz`` in m and ``tau = int k c_s^2 dz``, at each
         station.
     """
-    squares = sound_squared(quiet["level"])
-    cone = TWICE * cumulative_trapezoid(np.sqrt(squares), quiet["z"], initial=0)
-    tau = wave_number() * cumulative_trapezoid(squares, quiet["z"], initial=0)
+    speeds = np.sqrt(sound_squared(quiet["level"]))
+    cone = TWICE * cumulative_trapezoid(speeds, quiet["z"], initial=0)
+    tau = fluid_time(quiet["level"], quiet["z"])
     return cone, tau
 
 
