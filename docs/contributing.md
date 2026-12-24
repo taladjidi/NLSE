@@ -316,10 +316,10 @@ fails on a marker whose chart does not draw, on a chart with no figure or with
 its table outside a `<details>`, and on a chart figure with no chart or no
 `:alt:` line.
 
-The gallery runs every script in `examples/` but its two helpers, `_output.py`
-and `_twa.py`. The whole job takes 1 h 52 min on a GitHub runner (the weekly run
-of 2026-12-07, at `01972ec3`); the examples alone take 10 min 40 s on an M3 Max
-(the `gallery` branch built from `b18a4edb`). sphinx-gallery keeps what it ran
+The gallery runs every script in `examples/` but its three helpers, `_figures.py`,
+`_output.py` and `_twa.py`. The whole job takes 1 h 52 min on a GitHub runner (the
+weekly run of 2026-12-07, at `01972ec3`); the examples alone take 10 min 40 s on an
+M3 Max (the `gallery` branch built from `b18a4edb`). sphinx-gallery keeps what it ran
 in `docs/auto_examples/` and runs a script again only when its source changes,
 so a second build runs none, and neither does a change to `NLSE/` or to
 `sphinx_gallery_conf` alone. That directory is not in `main`: it is built on a

@@ -32,9 +32,12 @@ Then the same phase at different absorptions: for each phase of
 ``PROFILE_PHASES``, points of the scan taken evenly by rank of transmission,
 with their power and their phase along the cell.
 
-Last, what that difference does to a beam: a vortex and an antivortex on
+Then, what that difference does to a beam: a vortex and an antivortex on
 the same beam, through two vapours that give it the same phase at the exit,
 one early in the cell, the other evenly along it.
+
+Last, how far the fluid evolves in those vapours: its time ``tau``, which is
+not the phase once the vapour saturates and its atoms move.
 
 alkalichi is installed by ``uv sync --group alkalichi``. The scan is kept in
 ``examples/output``, one file a temperature, and redone when an input
@@ -42,11 +45,14 @@ changes; an edit to the page's own functions does not redo it (delete the
 files); ``examples/output/nonlinear_phase_front.log`` follows it.
 """
 
+import dataclasses
 import importlib.metadata
 import itertools
+import math
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+import _figures
 import matplotlib.pyplot as plt
 import matplotlib.style
 import numpy as np
@@ -58,13 +64,14 @@ from _output import (
 )
 from alkalichi.ballistic import plane_grid, radial_grid
 from alkalichi.constants import CELL_RADIUS
-from alkalichi.nonlocal_chi import default_transport, nonlocal_medium
+from alkalichi.nonlocal_chi import chi_map, default_transport, nonlocal_medium
 from alkalichi.pumping import build_pumping_table
 from NLSE import NLSE, NLSE_radial, NonlocalChi, utils as nlse_utils
 from scipy.constants import c, epsilon_0
+from scipy.integrate import cumulative_trapezoid
 from scipy.optimize import brentq
 
-matplotlib.style.use("NLSE.lkb")
+matplotlib.style.use(_figures.STYLE)
 
 L_CELL = 0.2  # m, the fit page's cell
 POWER = 5.0  # W, the laser's maximum
@@ -122,14 +129,14 @@ NUMERICS = (
     FIELD_TO_INTENSITY,
 )  # fmt: skip
 FIELDS = ("phase", "z_step", "jump", "aliased", "transmission")  # what a solve returns
-FRONT_FIGSIZE = (7, 5)  # inches
-MAPS_FIGSIZE = (12, 3.5)  # inches: three maps side by side
+FRONT_FIGSIZE = (_figures.MIDDLE_COLUMN, 3.4)  # inches
+MAPS_FIGSIZE = (_figures.TWO_COLUMNS, 2.3)  # inches: three maps side by side
 LEGEND_COLUMNS = 3  # the legend stays under the points
 PROFILE_PHASES = (100.0, 2000.0)  # rad, sign dropped: far from the line, near it
 PROFILE_BAND = 0.12  # on the log of the phase: about 12 % around a target
 PROFILE_CURVES = 5  # points drawn a target, evenly by rank of transmission
 PROFILE_RTOL = 1e-3  # a profile's exit numbers against the scan's: the same solve
-PROFILES_FIGSIZE = (10, 7)  # inches: a row a target phase
+PROFILES_FIGSIZE = (_figures.TWO_COLUMNS, 4.5)  # inches: a row a target phase
 PROFILE_COLUMNS = 2  # panels a row: the power, the phase
 PAIR_EARLY = (150.0, -5 * GHZ)  # C, Hz: the phase comes early, T = 0.082
 PAIR_EVEN_TEMPERATURE = 100.0  # C: nearly clear, the phase comes evenly
@@ -148,9 +155,17 @@ PAIR_VIEW = 0.6e-3  # m, half the side of the square kept and drawn
 PAIR_PHASE_TOL = 0.2  # rad between two solves of one phase: 0.06 at most
 PAIR_RIM = 0.05  # of the window's side: the border that stays dark
 PAIR_RIM_POWER = 1e-4  # of the power, the most on that border: 4.4e-6 measured
-PAIR_FIGSIZE = (11, 11.5)  # inches: a row of densities, one of phases, a vapour
+PAIR_FIGSIZE = (_figures.TWO_COLUMNS, 6.6)  # inches: density, phase rows
 PAIR_ROWS = 2  # rows a vapour: the density, the phase
-CURVES_FIGSIZE = (10, 3.5)  # inches: the phase and the power along the cell
+CURVES_FIGSIZE = (_figures.WIDE_COLUMN, 2.3)  # inches: phase, power
+RIPPLE = 1e-2  # of the intensity: the change the sound speed is read from
+RIPPLE_WAVELENGTH = 200e-6  # m, a short wave of the fluid
+RIPPLE_PERIODS = 4  # wavelengths on the plane it is read on
+RIPPLE_N = 64  # pixels a side of that plane
+SOUND_LEVELS = 48  # intensities the sound speed is read at, evenly on their log
+SOUND_FLOOR = 10.0  # W/m^2: below, its square is taken linear in the intensity
+TIMES_FIGSIZE = (_figures.TWO_COLUMNS, 6.0)  # inches: a row a group of vapours
+MINUS = "\N{MINUS SIGN}"
 TURN = 2 * np.pi  # rad
 UM = 1e6  # um per m
 LOG = "nonlinear_phase_front.log"  # in examples/output: the scan's progress
@@ -258,13 +273,16 @@ def solve(power, waist_mm, temperature_c, detuning, nodes):
         nodes (int): Nodes on the REACH disc.
 
     Returns:
-        tuple: A tuple of three. First the names of ``FIELDS``, in that order:
+        tuple: A tuple of four. First the names of ``FIELDS``, in that order:
         the phase minus the Gouy phase in rad, the largest on-axis phase step
         in rad, the largest change of the on-axis phase rate between
         consecutive steps, in rad a SUBSTEP, the largest aliased fraction of
         the power and the transmission. Second the phase minus the Gouy phase
         on ``CURVE_POINTS`` positions along the cell, in rad. Third the power
-        over the entrance's on the same positions.
+        over the entrance's on the same positions. Fourth the beam, the tuple
+        ``(positions, intensity, area)``: the positions of the kept fields and
+        the exit in m, their intensity on the nodes in W/m^2, one row a field,
+        and the nodes' areas in m^2.
     """
     table, transport = vapour(temperature_c, detuning, waist_mm)
     simu = NLSE_radial(
@@ -286,7 +304,8 @@ def solve(power, waist_mm, temperature_c, detuning, nodes):
     rayleigh = np.pi * (waist_mm / MM) ** 2 / table.wavelength
     exit_field = simu.to_numpy(out)
     fields = np.array([*(simu.to_numpy(f) for f in kept["fields"]), exit_field])
-    powers = np.sum(area * np.abs(fields) ** 2, axis=1) * FIELD_TO_INTENSITY / power
+    intensity = np.abs(fields) ** 2 * FIELD_TO_INTENSITY
+    powers = np.sum(area * intensity, axis=1) / power
     numbers = (
         float(z_steps.sum() + np.arctan(L_CELL / rayleigh)),
         float(np.abs(z_steps).max()),
@@ -298,6 +317,7 @@ def solve(power, waist_mm, temperature_c, detuning, nodes):
         numbers,
         phase_along(kept["z"], z_steps, rayleigh),
         power_along(kept["field_z"], powers),
+        (np.array([*kept["field_z"], L_CELL]), intensity, area),
     )
 
 
@@ -474,7 +494,7 @@ def profiles(points):
         ``"power"``, the power over the entrance's, each
         ``(n, CURVE_POINTS)`` along the cell.
     """
-    _, phases, powers = zip(
+    _, phases, powers, _ = zip(
         *(solve(POWER, *point, NODES) for point in points), strict=True
     )
     return {"phase": np.array(phases), "power": np.array(powers)}
@@ -487,7 +507,7 @@ def phase_gap(detuning, target):
         detuning (float): The even vapour's, in Hz.
         target (float): The phase to reach, in rad.
     """
-    numbers, _, _ = solve(POWER, PAIR_WAIST, PAIR_EVEN_TEMPERATURE, detuning, NODES)
+    numbers, *_ = solve(POWER, PAIR_WAIST, PAIR_EVEN_TEMPERATURE, detuning, NODES)
     return numbers[0] - target
 
 
@@ -505,13 +525,101 @@ def pair_vapours():
         phase_gap, *PAIR_EVEN_BRACKET, args=(early[0][0],), xtol=PAIR_DETUNING_TOL
     )
     even = solve(POWER, PAIR_WAIST, PAIR_EVEN_TEMPERATURE, detuning, NODES)
-    numbers, phases, powers = zip(early, even, strict=True)
+    numbers, phases, powers, _ = zip(early, even, strict=True)
     return {
         "points": np.array([PAIR_EARLY, (PAIR_EVEN_TEMPERATURE, detuning)]),
         "numbers": np.array(numbers),
         "phase": np.array(phases),
         "power": np.array(powers),
     }
+
+
+def gigahertz(detuning):
+    """Return a detuning on the red side as text in GHz, with a true minus sign."""
+    return f"{MINUS}{-detuning / GHZ:.3g}"
+
+
+def sound_speed_squared(medium, intensity, pattern):
+    """Return the fluid's sound speed squared, in units of c^2, for one pattern.
+
+    It is minus the change of the index for a relative change of the intensity:
+    I dn/dI, with n - 1 = chi / 2, read on the pattern itself.
+    In a Kerr medium, chi = -2 abs(n2) I, it is abs(n2) I.
+
+    Args:
+        medium (NonlocalMedium): The vapour on a periodic plane with no wall.
+        intensity (float): The intensity the pattern is added to, in W/m^2.
+        pattern (array): The relative change along x, between -1 and 1.
+    """
+    more, less = (
+        np.asarray(
+            chi_map(
+                medium,
+                np.tile(intensity * (1 + change * pattern), (pattern.size, 1)),
+                method="native",
+            )[0]
+        ).real
+        for change in (RIPPLE, -RIPPLE)
+    )
+    answer = np.mean((more - less) * pattern) / np.mean(pattern**2)
+    return -answer / (4 * RIPPLE)
+
+
+def fluid_time(waist_mm, temperature_c, detuning):
+    """Return tau along the cell for a uniform change and for RIPPLE_WAVELENGTH.
+
+    Args:
+        waist_mm (float): The Gaussian's 1/e^2 radius in mm.
+        temperature_c (float): The vapour's temperature in C.
+        detuning (float): Hz from F = 2 to F' = 3 of the D2 line.
+
+    Returns:
+        array: ``(2, CURVE_POINTS)``, the integral of k c_s^2 dz up to each of
+        ``CURVE_Z``, c_s^2 averaged over the beam's power.
+    """
+    *_, (z, intensity, area) = solve(POWER, waist_mm, temperature_c, detuning, NODES)
+    table, transport = vapour(temperature_c, detuning, waist_mm)
+    x = (np.arange(RIPPLE_N) - RIPPLE_N // 2) * (
+        RIPPLE_PERIODS * RIPPLE_WAVELENGTH / RIPPLE_N
+    )
+    medium = nonlocal_medium(
+        plane_grid(x, x, math.inf),
+        table,
+        dataclasses.replace(transport, cell_radius=math.inf),
+    )
+    levels = np.geomspace(SOUND_FLOOR, intensity.max(), SOUND_LEVELS)
+    weight = intensity * area
+    times = []
+    for pattern in (np.ones(RIPPLE_N), np.cos(TURN * x / RIPPLE_WAVELENGTH)):
+        squares = [sound_speed_squared(medium, level, pattern) for level in levels]
+        local = np.interp(intensity, [0.0, *levels], [0.0, *squares])
+        rate = np.sum(local * weight, axis=1) / np.sum(weight, axis=1)
+        rate = TURN / table.wavelength * np.interp(CURVE_Z, z, rate)
+        times.append(cumulative_trapezoid(rate, CURVE_Z, initial=0))
+    return np.array(times)
+
+
+def fluid_times(points):
+    """Return fluid_time of each point, logging the progress.
+
+    Args:
+        points (array): ``(n, 3)``, each row waist in mm, temperature in C and
+            detuning in Hz.
+
+    Returns:
+        dict: ``"tau"``, ``(n, 2, CURVE_POINTS)``.
+    """
+    began = time.perf_counter()
+    times = []
+    for done, point in enumerate(points, 1):
+        times.append(fluid_time(*point))
+        rate = (time.perf_counter() - began) / done
+        with open(output_path(LOG), "a") as log:
+            log.write(
+                f"tau: {done}/{len(points)} points, {rate:.1f} s a point, "
+                f"ETA {rate * (len(points) - done):.0f} s\n"
+            )
+    return {"tau": np.array(times)}
 
 
 def pair_beam(xx, yy, charges):
@@ -745,7 +853,7 @@ for n, temperature in enumerate(TEMPERATURES):
         -phase[n][valid[n]],
         linestyle="none",
         marker="o",
-        label=f"{temperature:.0f} C" if valid[n].any() else None,
+        label=f"{temperature:.0f} °C" if valid[n].any() else None,
     )
 ax.plot(
     transmission.ravel()[lead][::-1],
@@ -758,7 +866,7 @@ ax.set_xscale("log")
 ax.set_yscale("log")
 ax.set_xlabel("transmission")
 ax.set_ylabel("nonlinear phase, sign dropped (rad)")
-ax.legend(loc="lower left", ncols=LEGEND_COLUMNS, fontsize="small")
+ax.legend(loc="lower left", ncols=LEGEND_COLUMNS)
 
 # %%
 # The same phase with different absorption. For each phase of
@@ -767,7 +875,7 @@ ax.legend(loc="lower left", ncols=LEGEND_COLUMNS, fontsize="small")
 # along the cell, on the scan's nodes.
 #
 # Near 100 rad, 3 to 5 GHz from the line, the phase flattens as the power
-# falls: the first half of the cell gives 0.54 to 0.85 of the exit's phase,
+# falls: the first half of the cell gives 0.54 to 0.86 of the exit's phase,
 # the most where the transmission is lowest (0.018). Near 2000 rad, under
 # 1 GHz from the line, the phase grows evenly along the cell whatever the
 # power does: the first half gives 0.50 to 0.52, for transmissions from 0.37
@@ -820,16 +928,17 @@ for (ax_power, ax_phase), target, group in zip(
             -along["phase"][row],
             marker="none",
             label=(
-                f"{temperature:.0f} C, {detuning / GHZ:g} GHz, {waist:g} mm: "
+                f"{temperature:.0f} °C, {gigahertz(detuning)} GHz, {waist:g} mm: "
                 f"T = {along['power'][row, -1]:.2g}"
             ),
         )
     ax_power.set_ylabel("power over the entrance's")
     ax_phase.set_ylabel("nonlinear phase, sign dropped (rad)")
-    ax_phase.set_title(f"about {target:g} rad at the exit", fontsize="medium")
-    ax_phase.legend(loc="lower right", fontsize="small")
+    ax_phase.set_title(f"about {target:g} rad at the exit")
+    ax_phase.legend(loc="lower right")
 for ax in axs[-1]:
     ax.set_xlabel("position in the cell (cm)")
+_figures.letter_panels(axs.flat)
 
 # %%
 # Over the temperature and the detuning, at the waist that gives the most phase:
@@ -859,11 +968,10 @@ for ax, (values, label, norm) in zip(axs, maps, strict=True):
         norm=norm,
     )
     fig.colorbar(mesh, ax=ax, label=label)
-    ax.set_xticks(
-        columns, [f"{detuning / GHZ:g}" for detuning in DETUNINGS], rotation=90
-    )
+    ax.set_xticks(columns, [gigahertz(detuning) for detuning in DETUNINGS], rotation=90)
     ax.set_xlabel("detuning (GHz)")
-axs[0].set_ylabel("temperature (C)")
+axs[0].set_ylabel("temperature (°C)")
+_figures.letter_panels(axs)
 
 plt.show()
 
@@ -887,7 +995,7 @@ vapours = cached_run(
 )  # fmt: skip
 exit_phase = vapours["numbers"][:, FIELDS.index("phase")]
 assert abs(np.diff(exit_phase)[0]) < PAIR_PHASE_TOL, exit_phase
-names = [f"{t:.0f} C, {d / GHZ:.2f} GHz" for t, d in vapours["points"]]
+names = [f"{t:.0f} °C, {gigahertz(d)} GHz" for t, d in vapours["points"]]
 fig, (ax_phase, ax_power) = plt.subplots(
     1, 2, figsize=CURVES_FIGSIZE, layout="constrained"
 )
@@ -907,7 +1015,8 @@ ax_phase.set_ylabel("nonlinear phase, sign dropped (rad)")
 ax_power.set_ylabel("power over the entrance's")
 for ax in (ax_phase, ax_power):
     ax.set_xlabel("position in the cell (cm)")
-ax_phase.legend(fontsize="small")
+ax_phase.legend()
+_figures.letter_panels((ax_phase, ax_power))
 
 plt.show()
 
@@ -924,6 +1033,13 @@ plt.show()
 # with it. The two vapours also differ in how far the atoms carry their
 # response: 0.25 mm at 150 C, under the pair's separation, against 4.2 mm at
 # 100 C, over the beam's waist.
+#
+# The slabs are 2 mm long. The first vapour was run once more with 0.5 mm, outside
+# this page: its cores stay on the same pixels, its intensity moves by 4.5 % of the
+# peak at most, 0.3 % at the exit, and the front's phases by 0.11 rad at most. That
+# holds for a smooth beam without noise; with noise, a slab must be shorter
+# (:doc:`/numerical_methods`). In the figure below, each vapour has two rows, the
+# density above and the phase below.
 
 pairs = [
     cached_run(
@@ -971,7 +1087,7 @@ for row, (name, radial, found) in enumerate(zip(names, exit_phase, pairs, strict
         ax_density.imshow(
             np.abs(field) ** 2, cmap="gray", origin="lower", extent=extent
         )
-        ax_density.set_title(f"{name}, z = {z * CM:.0f} cm", fontsize="small")
+        ax_density.set_title(f"{name.split(',')[0]}, z = {z * CM:.0f} cm")
         axs[PAIR_ROWS * row + 1, column].imshow(
             np.angle(field),
             cmap="twilight_shifted",
@@ -984,5 +1100,83 @@ for ax in axs[-1]:
     ax.set_xlabel("x (mm)")
 for ax in axs[:, 0]:
     ax.set_ylabel("y (mm)")
+_figures.letter_panels(axs[:, 0])
+
+plt.show()
+
+# %%
+# The phase is not the fluid's clock. A sound wave of the fluid travels at
+# ``c_s``, in units of c: ``c_s**2`` is the change of the index for a relative
+# change of the intensity, and the fluid evolves by ``tau``, the integral of
+# ``k c_s**2`` along the cell. In a Kerr medium that is the nonlinear phase,
+# ``z / z_NL``. This vapour differs twice. Its index saturates: once it hardly
+# follows the intensity, the phase still grows and ``tau`` does not. And its
+# atoms move: they average the intensity over the distance they carry their
+# response, so a short wave mostly changes the index less than a uniform change.
+#
+# ``tau`` for both, a uniform change and waves of 200 um, ``c_s**2`` averaged
+# over the beam's power (in a Kerr medium, half its value on the axis), in the
+# ten vapours above and in the pair's two.
+#
+# Near 100 rad, ``tau`` reaches 15 to 46 for a uniform change and 2.6 to
+# 9.9 for 200 um waves. Near 2000 rad, twenty times the phase gives 200 um
+# waves only 1.4 to 15, and a uniform change -2.4 to 87. The least is at
+# -0.25 GHz: there, over a range of intensities, more light raises the index
+# instead of lowering it, ``c_s**2`` is negative and ``tau`` runs back.
+# The pair's two vapours give the beam the same phase, but 200 um waves a
+# ``tau`` of 9.9 in the first and 2.1 in the second, whose atoms carry their
+# response over 4.2 mm.
+#
+# In four vapours, the three nearest to resonance and the pair's second, the
+# short waves end ahead of the uniform change. There the light is strong
+# enough that a uniform change hardly moves the index, and a short wave moves
+# it more.
+
+points = np.vstack((drawn, [(PAIR_WAIST, *point) for point in vapours["points"]]))
+tau = cached_run(
+    cache_path(
+        "nonlinear_phase_front_fluid_time",
+        (
+            NODES, CURVE_POINTS, RIPPLE, RIPPLE_WAVELENGTH, RIPPLE_PERIODS, RIPPLE_N,
+            SOUND_LEVELS, SOUND_FLOOR, *points.ravel(), *NUMERICS,
+        ),
+        ALKALICHI_BUILD,
+    ),
+    fluid_times,
+    points,
+)["tau"]  # fmt: skip
+for (waist, temperature, detuning), both in zip(points, tau, strict=True):
+    uniform, rippled = both[:, -1]
+    early_uniform, early_rippled = both[:, CURVE_POINTS // 2] / both[:, -1]
+    print(
+        f"{temperature:.0f} C, {detuning / GHZ:.3g} GHz, {waist:g} mm: tau "
+        f"{uniform:.3g} uniform, {rippled:.3g} at {RIPPLE_WAVELENGTH * UM:.0f} um; "
+        f"half the cell gives {early_uniform:.2f} and {early_rippled:.2f}"
+    )
+fig, axs = plt.subplots(
+    len(PROFILE_PHASES) + 1,
+    2,
+    figsize=TIMES_FIGSIZE,
+    sharex=True,
+    sharey="row",
+    layout="constrained",
+)
+rows = [*groups, np.arange(len(points) - len(vapours["points"]), len(points))]
+titles = [*(f"about {target:g} rad" for target in PROFILE_PHASES), "the pair's vapours"]
+for pair_of_axes, group, title in zip(axs, rows, titles, strict=True):
+    for row in group:
+        waist, temperature, detuning = points[row]
+        label = f"{temperature:.0f} °C, {gigahertz(detuning)} GHz, {waist:g} mm"
+        for ax, curve in zip(pair_of_axes, tau[row], strict=True):
+            ax.plot(CURVE_Z * CM, curve, marker="none", label=label)
+    pair_of_axes[0].set_ylabel(r"fluid time $\tau$")
+    pair_of_axes[1].legend(
+        loc="center left", bbox_to_anchor=(1, 0.5), title=title, alignment="left"
+    )
+axs[0, 0].set_title("uniform change", loc="center")
+axs[0, 1].set_title(f"waves of {RIPPLE_WAVELENGTH * UM:.0f} µm", loc="center")
+for ax in axs[-1]:
+    ax.set_xlabel("position in the cell (cm)")
+_figures.letter_panels(axs.flat)
 
 plt.show()

@@ -45,6 +45,7 @@ I/(1+I/I_{sat})`. The last figures are that Figure 2 of the `NLSE paper
 way, by the solver's ``plot_field``.
 """
 
+import _figures
 import matplotlib.pyplot as plt
 import matplotlib.style
 import numpy as np
@@ -53,7 +54,7 @@ from matplotlib.patches import Rectangle
 from NLSE import NLSE
 from scipy.constants import c, epsilon_0
 
-matplotlib.style.use("NLSE.lkb")
+matplotlib.style.use(_figures.STYLE)
 
 # The problem benchmarks/work_precision.py (--problem turbulence) and
 # docs/optimization-log.md measure, and the paper's Figure 2 shows.
@@ -169,7 +170,9 @@ extent = [
     simu.Y[view_rows][-1] * MM_PER_M,
 ]
 
-sweep, (ax_i, ax_p) = plt.subplots(1, 2, figsize=(11, 5), layout="constrained")
+sweep, (ax_i, ax_p) = plt.subplots(
+    1, 2, figsize=(_figures.WIDE_COLUMN, 2.8), sharey=True, layout="constrained"
+)
 title = sweep.suptitle("")
 picture = ax_i.imshow(
     intensity[0],
@@ -179,7 +182,7 @@ picture = ax_i.imshow(
     vmin=0,
     vmax=intensity.max(),
 )
-sweep.colorbar(picture, ax=ax_i, label=r"intensity (W/cm$^2$)", shrink=0.8)
+sweep.colorbar(picture, ax=ax_i, label=r"Intensity (W/cm$^2$)", shrink=0.75)
 phase = ax_p.imshow(
     np.angle(view[0]),
     origin="lower",
@@ -188,7 +191,7 @@ phase = ax_p.imshow(
     vmin=-np.pi,
     vmax=np.pi,
 )
-sweep.colorbar(phase, ax=ax_p, label="phase (rad)", shrink=0.8)
+sweep.colorbar(phase, ax=ax_p, label="Phase (rad)", shrink=0.75)
 for ax, edge in ((ax_i, "w"), (ax_p, "k")):
     corner = -BOX_HALF * MM_PER_M
     side = 2 * BOX_HALF * MM_PER_M
@@ -197,6 +200,8 @@ for ax, edge in ((ax_i, "w"), (ax_p, "k")):
     )
     ax.set_xlabel("$x$ (mm)")
     ax.set_ylabel("$y$ (mm)")
+ax_p.label_outer()
+_figures.letter_panels((ax_i, ax_p))
 
 
 def show(frame, picture, phase, title, intensity, view):
@@ -271,11 +276,11 @@ for q, mach, n, expected in zip(per_mm, MACH, counted, feynman, strict=True):
         f"net charge {n:3d} in the square, Feynman {expected:5.1f}"
     )
 
-check, ax = plt.subplots(figsize=(6, 4), layout="constrained")
+check, ax = plt.subplots(layout="constrained")
 ax.plot(per_mm, counted, "o", label="net charge at the exit")
 ax.plot(per_mm, feynman, "-", color="0.3", label=r"Feynman, $k_p w/\pi$")
 ax.set_xlabel(r"$k_p/2\pi$ (mm$^{-1}$)")
-ax.set_ylabel(f"net charge in the {box_side * MM_PER_M:.0f} mm square")
+ax.set_ylabel(f"Net charge in the {box_side * MM_PER_M:.0f} mm square")
 ax.legend()
 mach_axis = ax.secondary_xaxis(
     "top",

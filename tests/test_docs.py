@@ -485,10 +485,33 @@ def test_a_figure_that_keeps_the_rules_passes(two_panels):
     assert FIGURE_RULES.problems(fig) == []
 
 
+def test_a_tick_out_of_range_is_not_a_cut_label(two_panels):
+    """Matplotlib keeps its label, off the page, and never draws it."""
+    fig, axes = two_panels
+    FIGURES.letter_panels(axes)
+    axes[1].secondary_xaxis("top").set_xticks([0, 1, 9])
+    axes[1].set_xlim(0, 1)
+    axes[1].set_yticks([0, 1], labels=["0", "1"])
+    axes[1].set_yticks([9], labels=["far"], minor=True)
+    axes[1].set_ylim(0, 1)
+    assert FIGURE_RULES.problems(fig) == []
+
+
 def unletter(fig, axes):
     """Take the panel letters away."""
     for ax in axes:
         ax.set_title("", loc="left")
+
+
+def one_letter_for_two_curves(fig, axes):
+    """Make the image panel a second curve panel, with one letter for the two."""
+    axes[0].images[0].remove()
+    axes[1].set_title("", loc="left")
+
+
+def loose_unit_on_a_secondary_axis(fig, axes):
+    """Write a unit outside parentheses on a secondary axis."""
+    axes[1].secondary_xaxis("top").set_xlabel("x in mm")
 
 
 def too_wide(fig, axes):
@@ -513,8 +536,22 @@ def too_high(fig, axes):
         (lambda fig, axes: axes[0].images[0].set_cmap("jet"), "colour map jet"),
         (lambda fig, axes: axes[1].grid(True), "grid"),
         (lambda fig, axes: fig.text(0.98, 0.5, "a long sentence"), "runs out"),
+        (one_letter_for_two_curves, "letters"),
+        (loose_unit_on_a_secondary_axis, "unit"),
     ],
-    ids=["letters", "width", "height", "text", "stroke", "unit", "map", "grid", "cut"],
+    ids=[
+        "letters",
+        "width",
+        "height",
+        "text",
+        "stroke",
+        "unit",
+        "map",
+        "grid",
+        "cut",
+        "one-letter",
+        "secondary-unit",
+    ],
 )
 def test_each_fault_in_a_figure_is_named(two_panels, fault, named):
     """One fault, and a line that says which."""
@@ -526,7 +563,16 @@ def test_each_fault_in_a_figure_is_named(two_panels, fault, named):
 
 
 @pytest.mark.parametrize(
-    "label", ["x in mm", "Time in ps", "x / mm", "E [V]", r"Time in $\mu$s"]
+    "label",
+    [
+        "x in mm",
+        "Time in ps",
+        "x / mm",
+        "E [V]",
+        r"Time in $\mu$s",
+        "Frequency in GHz",
+        "T / K",
+    ],
 )
 def test_a_unit_outside_parentheses_is_found(label):
     """Nature writes a unit in parentheses."""
@@ -541,6 +587,7 @@ def test_a_unit_outside_parentheses_is_found(label):
         "change in density",
         "phase in the frame of the fluid",
         "Intensity (W/cm$^2$)",
+        "Temperature (°C)",
     ],
 )
 def test_a_label_without_a_loose_unit_passes(label):
@@ -1123,11 +1170,9 @@ PYPLOT_ALLOWED = {
     "rcParams",
     "get_backend",
     "cm",
-    # docs/figure_rules.py visits the figures an example leaves open.
-    "figure",
-    "get_fignums",
-    "switch_backend",
 }
+# docs/figure_rules.py visits the figures an example leaves open.
+PYPLOT_FOR_CHECKER = {"figure", "get_fignums", "switch_backend"}
 PYPLOT_MODULES = ("matplotlib.pyplot", "matplotlib.pylab", "pylab")
 PYPLOT_ALIAS = "plt"  # the one name pyplot is imported under, so the gate sees it
 PLOTTING_DIRS = ("NLSE", "examples", "benchmarks", "docs")
@@ -1135,7 +1180,7 @@ PLOTTING_DIRS = ("NLSE", "examples", "benchmarks", "docs")
 MAGIC_LINE = re.compile(r"^[ \t]*[%!].*$", re.MULTILINE)
 
 
-def pyplot_misuse(tree):
+def pyplot_misuse(tree, allowed=PYPLOT_ALLOWED):
     """Return what a module does with pyplot beyond making and showing figures."""
     found = []
     for node in ast.walk(tree):
@@ -1154,7 +1199,7 @@ def pyplot_misuse(tree):
                     or module in PYPLOT_MODULES
                 ]
             case ast.Attribute(value=ast.Name(id=name), attr=attr) if (
-                name == PYPLOT_ALIAS and attr not in PYPLOT_ALLOWED
+                name == PYPLOT_ALIAS and attr not in allowed
             ):
                 found.append(f"{PYPLOT_ALIAS}.{attr}")
             case _:
@@ -1195,7 +1240,12 @@ def test_plots_draw_on_their_own_axes():
     offenders = sorted(
         f"{path.relative_to(ROOT)}: {misuse}"
         for path, code in sources.items()
-        for misuse in pyplot_misuse(ast.parse(code))
+        for misuse in pyplot_misuse(
+            ast.parse(code),
+            PYPLOT_ALLOWED | PYPLOT_FOR_CHECKER
+            if path == ROOT / "docs" / "figure_rules.py"
+            else PYPLOT_ALLOWED,
+        )
     )
     assert not offenders, "\n".join(offenders)
 
@@ -1208,6 +1258,7 @@ def test_plots_draw_on_their_own_axes():
         "from matplotlib.pyplot import plot",
         "import pylab",
         "import matplotlib.pyplot as plt\nplt.plot([0])",
+        "import matplotlib.pyplot as plt\nplt.figure()",
     ],
 )
 def test_the_pyplot_gate_sees_each_way_in(source):

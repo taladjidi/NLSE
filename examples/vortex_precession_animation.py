@@ -14,11 +14,12 @@ With an adaptive step the frames would land wherever the step happened to be,
 which is not a movie of the precession.
 """
 
+import _figures
 import matplotlib.style
 import numpy as np
 from NLSE import NLSE
 
-matplotlib.style.use("NLSE.lkb")
+matplotlib.style.use(_figures.STYLE)
 
 
 def vortex(x, y, xi=10e-6, ell=1):
@@ -107,7 +108,9 @@ def main():
         simu.Y.min() * 1e3,
         simu.Y.max() * 1e3,
     ]
-    fig, ax = plt.subplots(1, 2, figsize=(10, 5), layout="constrained")
+    fig, ax = plt.subplots(
+        1, 2, figsize=(_figures.WIDE_COLUMN, 2.8), layout="constrained"
+    )
     im0 = ax[0].imshow(rho[0], cmap="viridis", interpolation="none", extent=ext)
     ax[0].set_title("Density")
     im1 = ax[1].imshow(
@@ -115,8 +118,9 @@ def main():
     )
     ax[1].set_title("Phase")
     for a in ax:
-        a.set_xlabel("x in mm")
-        a.set_ylabel("y in mm")
+        a.set_xlabel("x (mm)")
+        a.set_ylabel("y (mm)")
+    _figures.letter_panels(ax)
 
     def animate(i):
         im0.set_data(rho[i])

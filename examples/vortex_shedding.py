@@ -52,6 +52,7 @@ import importlib.metadata
 import math
 import time
 
+import _figures
 import matplotlib.pyplot as plt
 import matplotlib.style
 import numpy as np
@@ -76,7 +77,7 @@ from scipy.constants import c, epsilon_0
 from scipy.ndimage import gaussian_filter, label, uniform_filter
 from scipy.special import gamma
 
-matplotlib.style.use("NLSE.lkb")
+matplotlib.style.use(_figures.STYLE)
 
 
 # %%
@@ -201,8 +202,8 @@ PICKS = [0, 5, 8, 10, 12]  # frames of (a) and (b)
 K_PICKS = [0, 8, 10, 12]  # of (e)
 HOLE_PICKS = [0, 9, 12]  # of the hole's figure
 VORTEX_COLOURS = {1: "C0", -1: "C1"}  # the circles of the two charges, off the cycle
-VORTEX_SIZE = 40  # points^2, the circles' area
-VORTEX_EDGE = 1.2  # points, the circles' line width
+VORTEX_SIZE = 10  # points^2, the circles' area
+VORTEX_EDGE = 0.6  # points, the circles' line width
 IMPURITY_COLOUR = "C2"  # the impurity's contour, forestgreen in the cycle
 CHECK_POINTS = 96  # pixels a side of the self-check's window
 CHECK_VORTEX = (5 * XI, -3 * XI)  # m, where the self-check puts its vortex
@@ -1012,7 +1013,6 @@ def draw_impurity(ax, frame):
         origin="lower",
         extent=extent(frame),
         colors=IMPURITY_COLOUR,
-        linewidths=1,
     )
 
 
@@ -1067,19 +1067,25 @@ print(
 #    <https://arxiv.org/abs/2512.09028>`_, `CC BY 4.0
 #    <https://creativecommons.org/licenses/by/4.0/>`_.
 #
-# The same panels follow, this page's run on the left, the model on the
-# right. This run stops at the Mach number printed above, the paper's goes
-# further. Below, (a) and (b): the fluid's density, the impurity's
-# half-maximum contour in green, the vortices circled by their sign; then the
-# vorticity of the current smoothed over a healing length, with its
-# streamlines: the fluid's flow relative to the fluid alone, plus the tilt. At
-# rest the streamlines leave the impurity on all sides; with the tilt a wake
-# grows downstream and pairs leave it. The model sheds at a lower tilt than
-# the experiment, and fewer vortices at the largest. Its impurity leaves the
-# cell far narrower than the camera sees the lab's, the two r50 printed above.
+# The same quantities follow, the experiment and then the model. This run
+# stops at the Mach number printed above, the paper's goes further. Below, for
+# the paper's (a) and (b), one tilt a row: the fluid's density in the two left
+# columns, the impurity's half-maximum contour in green, the vortices circled
+# by their sign; then the vorticity of the current smoothed over a healing
+# length, with its streamlines: the fluid's flow relative to the fluid alone,
+# plus the tilt. At rest the streamlines leave the impurity on all sides; with
+# the tilt a wake grows downstream and pairs leave it. The model sheds at a
+# lower tilt than the experiment, and fewer vortices at the largest. Its
+# impurity leaves the cell far narrower than the camera sees the lab's, the two
+# r50 printed above.
 
 fig, axs = plt.subplots(
-    len(PICKS), 4, figsize=(13, 1.9 * len(PICKS) + 1.2), layout="constrained"
+    len(PICKS),
+    4,
+    figsize=(_figures.TWO_COLUMNS, 6.5),
+    sharex=True,
+    sharey=True,
+    layout="constrained",
 )
 for row, k in enumerate(PICKS):
     for col, side in enumerate(frames):
@@ -1123,6 +1129,7 @@ for ax in axs[-1]:
     ax.set_xlabel("x (mm)")
 for ax in axs[:, 0]:
     ax.set_ylabel("y (mm)")
+_figures.letter_panels(axs[:, 0])
 fig.colorbar(
     density, ax=axs[:, :2], location="bottom", shrink=0.5, label=r"$\rho/\rho_\infty$"
 )
@@ -1146,7 +1153,7 @@ plt.show()
 # own expansion flow is left out, on both sides. A fluid the impurity did
 # not disturb would lie on the dashed line.
 
-fig, ax = plt.subplots(figsize=(6, 4.2), layout="constrained")
+fig, ax = plt.subplots(layout="constrained")
 for side, marker in zip(read, "so"):
     ax.plot(read[side]["beta"], read[side]["flow"], f"{marker}-", label=side)
 ax.plot(
@@ -1159,15 +1166,21 @@ ax.legend()
 plt.show()
 
 # %%
-# (e) The fluid's momentum distribution upstream of the impurity, on a log
-# scale, from twice the impurity's measured exit r50 before it to the window's
-# edge; the inset sums it by direction over the ring the axes' range spans.
+# The paper's (e): the fluid's momentum distribution upstream of the
+# impurity, on a log scale, from twice the impurity's measured exit r50
+# before it to the window's edge; the inset sums it by direction over the ring
+# the axes' range spans.
 # The momentum is the field's relative to the fluid alone, so the flow far
 # away sits at the centre. On both sides a crescent of sound waves grows
 # upstream with the Mach number; the model's is brighter and lies further out.
 
 fig, axs = plt.subplots(
-    2, len(K_PICKS), figsize=(3.1 * len(K_PICKS), 6.6), layout="constrained"
+    2,
+    len(K_PICKS),
+    figsize=(_figures.TWO_COLUMNS, 3.7),
+    sharex=True,
+    sharey=True,
+    layout="constrained",
 )
 for row, side in enumerate(frames):
     for col, k in enumerate(K_PICKS):
@@ -1185,21 +1198,23 @@ for row, side in enumerate(frames):
         ax.set_ylim(-K_VIEW, K_VIEW)
         ax.set_title(rf"{side}, $\beta = {read[side]['beta'][k]:.2f}$")
         inset = ax.inset_axes([0.6, 0.0, 0.4, 0.4], projection="polar")
-        inset.plot(*polar(spectrum, kk), lw=1)
+        inset.plot(*polar(spectrum, kk))
         inset.set_xticklabels([])
         inset.set_yticklabels([])
+        inset.grid(False)
 for ax in axs[-1]:
     ax.set_xlabel(r"$k_x \xi$")
 for ax in axs[:, 0]:
     ax.set_ylabel(r"$k_y \xi$")
+_figures.letter_panels(axs[:, 0])
 fig.colorbar(shown, ax=axs, shrink=0.6, label=r"$\log_{10} |\tilde\psi(k)|^2$")
 plt.show()
 
 # %%
 # The hole, as the fluid camera measures it: the fluid at the exit over the
-# fluid alone, both smoothed, the experiment above and the model below, the
+# fluid alone, both smoothed, the experiment (a) and the model (b), the
 # impurity's half-maximum contour in green. Black is empty: no fluid crosses
-# the impurity. Right, the hole's radius against the tilt, read on both sides
+# the impurity. (c), the hole's radius against the tilt, read on both sides
 # with one rule: the region below half that holds the ratio's least value
 # near the impurity. It widens as the wake joins it; the model's is wider at
 # every tilt.
@@ -1207,7 +1222,7 @@ plt.show()
 fig, axs = plt.subplots(
     2,
     len(HOLE_PICKS) + 1,
-    figsize=(3.2 * (len(HOLE_PICKS) + 1), 5),
+    figsize=(_figures.TWO_COLUMNS, 3.2),
     layout="constrained",
 )
 for row, side in enumerate(frames):
@@ -1218,10 +1233,12 @@ for row, side in enumerate(frames):
         )
         draw_impurity(ax, f)
         ax.set_xlim(-HOLE_VIEW / MM, HOLE_VIEW / MM)
-        ax.set_title(rf"{side}, $\theta = {f['tilt'] / MRAD:.2f}$ mrad")
+        ax.set_title(f"{side}\n" rf"$\theta = {f['tilt'] / MRAD:.2f}$ mrad")
     axs[row, 0].set_ylabel("y (mm)")
 for ax in axs[-1, :-1]:
     ax.set_xlabel("x (mm)")
+for ax in axs[:, :-1].flat:
+    ax.label_outer()
 fig.colorbar(shown, ax=axs[:, :-1], label="fluid / fluid alone")
 # The radius takes the last column whole.
 grid = axs[0, -1].get_gridspec()
@@ -1232,9 +1249,10 @@ for side, marker in zip(read, "so"):
     tilt = read[side]["beta"] * CS_MEASURED
     ax.plot(tilt / MRAD, read[side]["r_hole"] / UM, f"{marker}-", label=side)
 ax.set_xlabel(r"fluid tilt $\theta$ (mrad)")
-ax.set_ylabel(r"hole radius ($\mu$m)")
+ax.set_ylabel("hole radius (µm)")
 ax.set_ylim(0, None)
 ax.legend()
+_figures.letter_panels([*axs[:, 0], ax])
 plt.show()
 
 # %%
@@ -1242,7 +1260,7 @@ plt.show()
 # Mach number. The model's first pair comes at :math:`\beta = 0.25`, the
 # experiment's at 0.33; at the largest tilts the experiment holds more.
 
-fig, ax = plt.subplots(figsize=(5, 4), layout="constrained")
+fig, ax = plt.subplots(layout="constrained")
 for side, marker in zip(read, "so"):
     ax.plot(read[side]["beta"], read[side]["count"], f"{marker}-", label=side)
 ax.set_xlabel(r"Mach number $\beta$ (measured sound speed)")
@@ -1259,7 +1277,7 @@ plt.show()
 # own analysis took the centroid of the whole frame, about two fifths of whose
 # power lie below that tenth: it reads 602 um upstream at the largest tilt.
 
-fig, ax = plt.subplots(figsize=(7, 4.4), layout="constrained")
+fig, ax = plt.subplots(layout="constrained")
 for side, marker in zip(read, "so"):
     tilt = read[side]["beta"] * CS_MEASURED
     ax.plot(tilt / MRAD, read[side]["shift"] / UM, f"{marker}-", label=side)
@@ -1267,20 +1285,23 @@ tilts = read["model"]["beta"] * CS_MEASURED
 ax.plot(tilts / MRAD, L_CELL * tilts / UM, "--", color="gray", label="fluid walk-off")
 ax.axhline(0, color="gray", lw=0.8)
 ax.set_xlabel(r"fluid tilt $\theta$ (mrad)")
-ax.set_ylabel(r"impurity displacement at $z = L$ ($\mu$m)")
+ax.set_ylabel("impurity displacement at $z = L$ (µm)")
 mach = ax.secondary_xaxis(
     "top",
     functions=(lambda t: t * MRAD / CS_MEASURED, lambda b: b * CS_MEASURED / MRAD),
 )
 mach.set_xlabel(r"Mach number $\beta$ (measured sound speed)")
+mach.set_xticks([0, 0.2, 0.4, 0.6])
 ax.legend()
 plt.show()
 
 # %%
 # The scan, played: the fluid's density and its phase relative to the fluid
-# alone, the experiment left and the model right, at every tilt on the same
+# alone, the experiment and the model side by side, at every tilt on the same
 # window and colour scales. A shed vortex is a dark core in the density and
-# the end of a branch cut in the phase.
+# the end of a branch cut in the phase. The density's gray scale runs from 0
+# to 1.6 :math:`\rho_\infty`, the phase's cyclic one from :math:`-\pi` to
+# :math:`\pi`.
 
 
 def panel(frame, quantity):
@@ -1320,7 +1341,14 @@ def draw_frame(i, sides, images, fig):
     return tuple(images.values())
 
 
-fig, axs = plt.subplots(2, 2, figsize=(10, 5.6), layout="constrained")
+fig, axs = plt.subplots(
+    2,
+    2,
+    figsize=(_figures.TWO_COLUMNS, 4.1),
+    sharex=True,
+    sharey=True,
+    layout="constrained",
+)
 images = {}
 for ax, (side, quantity) in zip(axs.flat, PANELS):
     cmap, (low, high) = SCALES[quantity]
@@ -1336,6 +1364,8 @@ for ax, (side, quantity) in zip(axs.flat, PANELS):
     ax.set_title(f"{side}, {quantity}")
     ax.set_xlabel("x (mm)")
     ax.set_ylabel("y (mm)")
+    ax.label_outer()
+_figures.letter_panels(axs[:, 0])
 draw_frame(0, frames, images, fig)
 # Bound at module level: sphinx-gallery embeds the Animation it finds in the
 # example's namespace, and one that only exists inside a call is a still.

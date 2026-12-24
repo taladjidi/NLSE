@@ -16,6 +16,7 @@ import sys
 from pathlib import Path
 
 import matplotlib.pyplot as plt
+from matplotlib.axis import Axis
 from matplotlib.collections import Collection
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
@@ -43,7 +44,7 @@ REFUSED_MAPS = {
     "turbo",
 }
 # A unit outside parentheses: "x in mm", "x / mm", "x [mm]".
-UNITS = r"(?:[mcnpµu]?m|[mnpµ]?s|m?W|m?rad|V|%|\\mu)"
+UNITS = r"(?:[mcnpµu]?m|[mnpµ]?s|m?W|m?rad|V|%|\\mu|[kMGT]?Hz|K|°C|J)"
 LOOSE_UNIT = re.compile(rf"(?:\bin|\s/)\s+\$?{UNITS}(?![a-z])[^()]*$|\[[^\]]+\]\s*$")
 
 
@@ -73,27 +74,37 @@ def is_letter(text):
     )
 
 
+def undrawn_labels(fig):
+    """Return the labels of the ticks outside their axis's limits, never drawn."""
+    labels = set()
+    for axis in fig.findobj(Axis):
+        low, high = sorted(axis.get_view_interval())
+        for tick in (*axis.get_major_ticks(), *axis.get_minor_ticks()):
+            if not low <= tick.get_loc() <= high:
+                labels |= {tick.label1, tick.label2}
+    return labels
+
+
 def text_problems(fig):
     """Return the texts of a wrong size or cut off, and units outside parentheses."""
     low, high = TEXT_SIZES
     found = []
     page = fig.bbox.padded(1)
-    # A tick outside the axes' limits has a label too, never drawn.
-    ticks = {t for ax in fig.axes for t in ax.get_xticklabels() + ax.get_yticklabels()}
+    undrawn = undrawn_labels(fig)
     for text in fig.findobj(Text):
         words = text.get_text().strip()
-        if not words or not is_drawn(text) or is_letter(text):
+        if not words or not is_drawn(text) or is_letter(text) or text in undrawn:
             continue
         if not low <= text.get_fontsize() <= high:
             found.append(f"{words!r} in {text.get_fontsize():g} pt")
         box = text.get_window_extent()
         corners = (box.min, box.max)
-        if text not in ticks and not all(page.contains(*xy) for xy in corners):
+        if not all(page.contains(*xy) for xy in corners):
             found.append(f"{words!r} runs out of the figure")
-    for ax in fig.axes:
-        for label in (ax.get_xlabel(), ax.get_ylabel()):
-            if LOOSE_UNIT.search(label):
-                found.append(f"unit outside parentheses in {label!r}")
+    # Every Axis: fig.axes leaves out the secondary and inset axes.
+    for label in sorted({axis.get_label_text() for axis in fig.findobj(Axis)}):
+        if LOOSE_UNIT.search(label):
+            found.append(f"unit outside parentheses in {label!r}")
     return found
 
 
@@ -139,18 +150,26 @@ def panels_of(fig):
     ]
 
 
+def has_image(ax):
+    """Return whether a panel is an image or a colour-mapped collection."""
+    return bool(ax.images) or any(c.get_array() is not None for c in ax.collections)
+
+
 def panel_problems(fig):
     """Return the panels without a name, the grids and the refused colour maps.
 
-    Letters run a, b, c with none missing; one may stand for a row of images. The
-    solvers' own ``plot=True`` figures name each panel by its title instead.
+    Letters run a, b, c with none missing, at least as many as the panels without
+    an image; one may stand for a row of images. The solvers' own ``plot=True``
+    figures name each panel by its title instead.
     """
     panels = panels_of(fig)
     found = []
     letters = sorted(t.get_text() for t in fig.findobj(Text) if is_letter(t))
     named = all(ax.get_title() for ax in panels) and fig.get_suptitle()
     expected = [chr(ord("a") + i) for i in range(len(letters))]
-    if letters != expected or (len(panels) > 1 and not letters and not named):
+    needed = max(1, sum(not has_image(ax) for ax in panels))
+    unnamed = len(panels) > 1 and len(letters) < needed and not named
+    if letters != expected or unnamed:
         found.append(f"{len(panels)} panels, letters {letters}")
     for ax in fig.axes:
         if any(
@@ -213,8 +232,9 @@ def main(arguments):
     broken = False
     for number in plt.get_fignums():
         fig = plt.figure(number)
-        fig.savefig(out / f"{script.stem}_{number}.png")
+        # The check draws first: images of a fixed aspect settle in two layouts.
         found = problems(fig)
+        fig.savefig(out / f"{script.stem}_{number}.png")
         broken = broken or bool(found)
         print(f"{script.stem}_{number}: {'; '.join(found) or 'ok'}")
     return int(broken)

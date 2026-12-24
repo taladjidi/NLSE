@@ -6,6 +6,7 @@ import re
 import subprocess
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 # These tests read the tree as text, which pytest-testmon does not follow.
@@ -16,6 +17,9 @@ EXAMPLES = ROOT_DIR / "examples"
 SCRIPTS = sorted(EXAMPLES.glob("*.py"))
 # The scripts sphinx-gallery runs; the underscore ones are imported modules.
 GALLERY_SCRIPTS = [p for p in SCRIPTS if not p.name.startswith("_")]
+KERR_N2 = 1e-11  # m^2/W, an arbitrary Kerr index for the closed form
+KERR_INTENSITY = 1e6  # W/m^2, an arbitrary intensity for the closed form
+KERR_RIPPLE = 1e-3  # relative change of the intensity, for the differences
 
 # Calls that put a file on disk at a caller-chosen path.
 WRITERS = {"save", "savez", "savez_compressed", "savefig", "to_csv", "write_image"}
@@ -254,3 +258,29 @@ def test_the_gallery_header_exists():
     """sphinx-gallery needs it, and it introduces the grid."""
     readme = ROOT_DIR / "examples" / "README.rst"
     assert readme.exists(), f"{readme} is missing; the gallery will not build"
+
+
+def kerr_chi_map(medium, intensity, method):
+    """Stand in for ``chi_map``: a Kerr medium, chi = -2 abs(n2) I."""
+    return (-2 * KERR_N2 * intensity,)
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [np.ones(16), np.cos(2 * np.pi * np.arange(16) / 16)],
+    ids=["uniform", "cosine"],
+)
+def test_the_sound_speed_of_a_kerr_medium(pattern):
+    """In a Kerr medium I dn/dI is abs(n2) I, for any pattern."""
+    # The example runs on import, so its one function is compiled alone.
+    path = EXAMPLES / "nonlinear_phase_front.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    (function,) = [
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name == "sound_speed_squared"
+    ]
+    names = {"np": np, "RIPPLE": KERR_RIPPLE, "chi_map": kerr_chi_map}
+    exec(compile(ast.Module([function], type_ignores=[]), str(path), "exec"), names)
+    found = names["sound_speed_squared"](None, KERR_INTENSITY, pattern)
+    assert found == pytest.approx(KERR_N2 * KERR_INTENSITY, rel=1e-9)

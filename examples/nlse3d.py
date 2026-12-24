@@ -5,12 +5,13 @@ Three dimensions, with dispersion
 ``NLSE_3d`` adds group velocity dispersion, so a pulse spreads in time as well as space.
 """
 
+import _figures
 import matplotlib.style
 import numpy as np
 from NLSE import NLSE_3d
 from scipy.constants import c
 
-matplotlib.style.use("NLSE.lkb")
+matplotlib.style.use(_figures.STYLE)
 
 PRECISION_COMPLEX = np.complex64
 

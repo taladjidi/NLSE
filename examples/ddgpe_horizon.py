@@ -72,13 +72,14 @@ elsewhere. The last line printed sets the reservoir's share of the blueshift
 against ddGPE's target and the 1.84 [F] measured on their sample.
 """
 
+import _figures
 import matplotlib.pyplot as plt
 import matplotlib.style
 import numpy as np
 from NLSE import DDGPE, Splitting
 from scipy.optimize import brentq
 
-matplotlib.style.use("NLSE.lkb")
+matplotlib.style.use(_figures.STYLE)
 
 # %%
 # The sample and the pump. [F] is https://arxiv.org/abs/2311.01392v2; [G] is
@@ -178,7 +179,7 @@ PAPER_F_SPAN = 200.0  # GHz, [F] Fig. 2(c)-(f): f - f_pump spans +-200 GHz
 BRANCHES = 2  # lower-polariton Bogoliubov branches: ghost and positive norm
 REGIONS = ("upstream", "downstream")  # the two probes, at -+X_PROBE
 CURVE_POINTS = 401  # samples of each closed-form curve across a panel
-SPECTRA_FIGSIZE = (8.0, 4.0)  # in, the two spectra side by side
+SPECTRA_FIGSIZE = (_figures.WIDE_COLUMN, 2.6)  # in, the two spectra side by side
 
 
 def lower_polariton(k):
@@ -976,7 +977,10 @@ print(
 # %%
 # Steadiness: the exciton and reservoir densities at the two probes over the run.
 
-fig, (ax_pump, ax_n, ax_r) = plt.subplots(3, 1, sharex=True, layout="constrained")
+fig, (ax_pump, ax_n, ax_r) = plt.subplots(
+    3, 1, sharex=True, figsize=(_figures.ONE_COLUMN, 4.3), layout="constrained"
+)
+_figures.letter_panels((ax_pump, ax_n, ax_r))
 chunk_end = CHUNK * np.arange(1, history.shape[0] + 1)
 ax_pump.plot(times, intensity * np.abs(amplitude) ** 2)
 ax_pump.axhline(turn, ls=":", c="k", label="turning point")
@@ -989,7 +993,7 @@ for j, (name, colour) in enumerate(zip(REGIONS, ("C0", "C1"))):
     ax_r.plot(chunk_end, history[:, 1, j], c=colour)
     ax_r.axhline(r_expected[j], ls="--", c=colour)
 ax_n.set(ylabel=r"$n_X$ (µm$^{-2}$)")
-ax_n.legend(title="dashed: closed form", loc="center right")
+ax_n.legend(title="dashed: closed form", loc="upper right")
 ax_r.axvspan(T_UP + T_DOWN, T_UP + T_DOWN + T_SETTLE, color="0.9", label="balanced")
 ax_r.set(xlabel="time (ps)", ylabel=r"$n_R$ (µm$^{-2}$)")
 ax_r.legend(loc="center right")
@@ -998,10 +1002,15 @@ ax_r.legend(loc="center right")
 # The stationary fluid: density and phase of the cavity field.
 
 extent = (simu.X[0], simu.X[-1], simu.Y[0], simu.Y[-1])
-fig, (ax_d, ax_p) = plt.subplots(2, 1, sharex=True, layout="constrained")
+fig, (ax_d, ax_p) = plt.subplots(
+    2, 1, sharex=True, figsize=(_figures.ONE_COLUMN, 3.6), layout="constrained"
+)
+_figures.letter_panels((ax_d, ax_p))
 im = ax_d.imshow(np.abs(field[1]) ** 2, origin="lower", extent=extent)
 fig.colorbar(im, ax=ax_d, label=r"$|\psi_C|^2$ (µm$^{-2}$)")
-im = ax_p.imshow(np.angle(field[1]), origin="lower", extent=extent, cmap="twilight")
+im = ax_p.imshow(
+    np.angle(field[1]), origin="lower", extent=extent, cmap="twilight_shifted"
+)
 fig.colorbar(im, ax=ax_p, label="phase (rad)")
 ax_d.set(ylabel="y (µm)")
 ax_p.set(xlabel="x (µm)", ylabel="y (µm)")
@@ -1021,13 +1030,16 @@ ax_p.set(xlabel="x (µm)", ylabel="y (µm)")
 #    <https://creativecommons.org/licenses/by-nc-nd/4.0/>`_.
 
 inside = np.abs(simu.X - X_HORIZON) < PLOT_HALF_SPAN
-fig, (ax, ax_density) = plt.subplots(2, 1, sharex=True, layout="constrained")
+fig, (ax, ax_density) = plt.subplots(
+    2, 1, sharex=True, figsize=(_figures.ONE_COLUMN, 3.4), layout="constrained"
+)
+_figures.letter_panels((ax, ax_density))
 ax.plot(simu.X[inside], velocity[inside], label=r"$v = (\hbar/m^*)\,\partial_x\theta$")
 ax.plot(simu.X[inside], speed[inside], label=r"$c_s = \sqrt{\hbar g n / m^*}$")
 ax.plot(x_probes, sound_speed(n_expected), "kx", mec="k", label="closed form")
-ax.axvline(x_h, ls=":", c="k", label=f"horizon, x = {x_h:.1f} µm")
+ax.axvline(x_h, ls=":", c="k", label=rf"horizon, $x = {x_h:.1f}$ µm")
 ax.set(ylabel="speed (µm/ps)")
-ax.legend()
+ax.legend(loc="center right", bbox_to_anchor=(1, 0.62))
 ax_density.plot(simu.X[inside], n_x[inside], c="C2", label="exciton, $n_X$")
 ax_density.plot(simu.X[inside], n_r[inside], c="C3", label="reservoir, $n_R$")
 ax_density.plot(x_probes, n_expected, "kx", mec="k", label="closed form")
@@ -1081,6 +1093,7 @@ mach = velocity[columns] / speed[columns]
 fig, axes = plt.subplots(
     1, len(REGIONS), sharey=True, figsize=SPECTRA_FIGSIZE, layout="constrained"
 )
+_figures.letter_panels(axes)
 for j, (name, ax) in enumerate(zip(REGIONS, axes)):
     state = (k_probes[j], n_expected[j], r_expected[j], omega_pump)
     xi = healing_length(*state)

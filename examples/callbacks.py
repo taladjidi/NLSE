@@ -5,11 +5,12 @@ Sampling a run, and adapting its step
 A callback that records the total power as it goes, and one that moves the step to track the physics.
 """
 
+import _figures
 import matplotlib.style
 import numpy as np
 from NLSE import NLSE, callbacks
 
-matplotlib.style.use("NLSE.lkb")
+matplotlib.style.use(_figures.STYLE)
 
 PRECISION_COMPLEX = np.complex64
 
@@ -80,11 +81,7 @@ def main():
     norms = np.array(norms) * simu.delta_X * simu.delta_Y * c * epsilon_0 / 2
     _, ax_power = plt.subplots(layout="constrained")
     ax_power.plot(np.array(zs) * 1e3, norms)
-    ax_power.set(
-        xlabel="Propagation distance in mm",
-        ylabel="Total power in W",
-        title="Total power of the field",
-    )
+    ax_power.set(xlabel="Propagation distance (mm)", ylabel="Total power (W)")
     plt.show()
     dzs = []
     simu.out_field(
@@ -96,8 +93,8 @@ def main():
         callback_args=(10, dzs),
     )
     _, ax_step = plt.subplots(layout="constrained")
-    ax_step.plot(dzs)
-    ax_step.set(xlabel="Iteration", ylabel="Step size", title="Adaptive step size")
+    ax_step.plot(np.array(dzs) * 1e3)
+    ax_step.set(xlabel="Iteration", ylabel="Step size (mm)")
     plt.show()
 
 
