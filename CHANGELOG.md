@@ -23,6 +23,12 @@
 
 ### Fixed
 
+- **A long `NonlocalChi` march in a cell without a wall no longer turns to NaN
+  in silence.** `uv.lock` pins alkalichi `4a9f51a` (`15eac4a` in 6.1.0): the
+  total population of a velocity class, which chi divides by, drifted from slab
+  to slab. alkalichi now brings it back to 1, and raises where it is lost or
+  where the intensity is NaN. The same pin makes two-beam slabs converge that
+  stopped short of the tolerance under a strong defect.
 - `DDGPE.plot_field` draws its window, which is in µm, in µm: the axes read 1000
   times too large, labelled mm.
 - `DDGPE` with a one-value `omega` or `detuning` given as an array of ones'
