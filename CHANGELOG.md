@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `DDGPE.plot_field` draws its window, which is in µm, in µm: the axes read 1000
+  times too large, labelled mm.
+
 ## 6.1.0 — 2026-12-24
 
 Against 6.0.1, the caches and libraries end at: `cpu_blocking.json` version 11
