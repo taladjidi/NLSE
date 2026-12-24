@@ -390,12 +390,12 @@ plt.show()
 # units of :math:`c_s^2` there. Across the edge, down to 0.4 of the central
 # intensity, the fluid's own index climbs by :math:`3.6\,c_s^2` and the wall's
 # falls by nearly as much: the sum stays within :math:`0.22\,c_s^2`. Further out the
-# wall outweighs the fluid's own index, by :math:`1.5\,c_s^2` at 1.30 mm: that is
+# wall outweighs the fluid's own index, by :math:`1.55\,c_s^2` at 1.30 mm: that is
 # the barrier.
 #
 # The balance does not last (c). At the entrance the barrier is
 # :math:`1.9\,c_s^2` and the sum within :math:`0.4\,c_s^2`. At the exit the ring has
-# 12 % of its power left: the sum is :math:`0.6\,c_s^2` off across the edge, and
+# 12 % of its power left: the sum is :math:`0.65\,c_s^2` off across the edge, and
 # above its value on the axis everywhere outside. The barrier is gone: the cell uses
 # this ring up.
 
@@ -493,7 +493,7 @@ plt.show()
 # atoms the ring pumped reach the axis.
 #
 # The time changes little, and which way depends on the wavelength. For waves of
-# 200 µm it is 12.3 with the ring and 11.6 without. For a uniform change it is 13.0
+# 200 µm it is 12.3 with the ring and 11.6 without. For a uniform change it is 13.1
 # with the ring and 15.1 without: the free fluid's halo is dilute, and in this
 # saturated vapour a uniform change travels faster at the halo's intensities than
 # at the fluid's.
