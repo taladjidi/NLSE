@@ -33,9 +33,9 @@ from _held_fluid import (
     crop,
     fluid_time,
     marched,
-    sound_squared,
     vortices,
     wave_number,
+    wave_sound_squared,
 )
 from _output import VELOCITY_CHANGING_CROSS_SECTION, cache_path, cached_run
 from matplotlib.lines import Line2D
@@ -729,7 +729,7 @@ plt.show()
 #
 # The printed values, and the checks of the entrance and of the arrangements.
 
-entrance = sound_squared(level[0])
+entrance = wave_sound_squared(level[0])
 print(
     f"exit: tau {tau[-1]:.1f},"
     f" spacing {SPACING * wave_number() * np.sqrt(entrance):.1f} healing lengths"
