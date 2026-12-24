@@ -45,14 +45,13 @@ changes; an edit to the page's own functions does not redo it (delete the
 files); ``examples/output/nonlinear_phase_front.log`` follows it.
 """
 
-import dataclasses
 import importlib.metadata
 import itertools
-import math
 import time
 from concurrent.futures import ThreadPoolExecutor
 
 import _figures
+import _fluid_time
 import matplotlib.pyplot as plt
 import matplotlib.style
 import numpy as np
@@ -64,7 +63,7 @@ from _output import (
 )
 from alkalichi.ballistic import plane_grid, radial_grid
 from alkalichi.constants import CELL_RADIUS
-from alkalichi.nonlocal_chi import chi_map, default_transport, nonlocal_medium
+from alkalichi.nonlocal_chi import default_transport, nonlocal_medium
 from alkalichi.pumping import build_pumping_table
 from NLSE import NLSE, NLSE_radial, NonlocalChi, utils as nlse_utils
 from scipy.constants import c, epsilon_0
@@ -158,15 +157,8 @@ PAIR_RIM_POWER = 1e-4  # of the power, the most on that border: 4.4e-6 measured
 PAIR_FIGSIZE = (_figures.TWO_COLUMNS, 6.6)  # inches: density, phase rows
 PAIR_ROWS = 2  # rows a vapour: the density, the phase
 CURVES_FIGSIZE = (_figures.WIDE_COLUMN, 2.3)  # inches: phase, power
-RIPPLE = 1e-2  # of the intensity: the change the sound speed is read from
-RIPPLE_WAVELENGTH = 200e-6  # m, a short wave of the fluid
-RIPPLE_PERIODS = 4  # wavelengths on the plane it is read on
-RIPPLE_N = 64  # pixels a side of that plane
-SOUND_LEVELS = 48  # intensities the sound speed is read at, evenly on their log
-SOUND_FLOOR = 10.0  # W/m^2: below, its square is taken linear in the intensity
 TIMES_FIGSIZE = (_figures.TWO_COLUMNS, 6.0)  # inches: a row a group of vapours
 MINUS = "\N{MINUS SIGN}"
-TURN = 2 * np.pi  # rad
 UM = 1e6  # um per m
 LOG = "nonlinear_phase_front.log"  # in examples/output: the scan's progress
 # alkalichi's commit as uv installed it: a repin redoes the runs.
@@ -539,32 +531,6 @@ def gigahertz(detuning):
     return f"{MINUS}{-detuning / GHZ:.3g}"
 
 
-def sound_speed_squared(medium, intensity, pattern):
-    """Return the fluid's sound speed squared, in units of c^2, for one pattern.
-
-    It is minus the change of the index for a relative change of the intensity:
-    I dn/dI, with n - 1 = chi / 2, read on the pattern itself.
-    In a Kerr medium, chi = -2 abs(n2) I, it is abs(n2) I.
-
-    Args:
-        medium (NonlocalMedium): The vapour on a periodic plane with no wall.
-        intensity (float): The intensity the pattern is added to, in W/m^2.
-        pattern (array): The relative change along x, between -1 and 1.
-    """
-    more, less = (
-        np.asarray(
-            chi_map(
-                medium,
-                np.tile(intensity * (1 + change * pattern), (pattern.size, 1)),
-                method="native",
-            )[0]
-        ).real
-        for change in (RIPPLE, -RIPPLE)
-    )
-    answer = np.mean((more - less) * pattern) / np.mean(pattern**2)
-    return -answer / (4 * RIPPLE)
-
-
 def fluid_time(waist_mm, temperature_c, detuning):
     """Return tau along the cell for a uniform change and for RIPPLE_WAVELENGTH.
 
@@ -579,22 +545,13 @@ def fluid_time(waist_mm, temperature_c, detuning):
     """
     *_, (z, intensity, area) = solve(POWER, waist_mm, temperature_c, detuning, NODES)
     table, transport = vapour(temperature_c, detuning, waist_mm)
-    x = (np.arange(RIPPLE_N) - RIPPLE_N // 2) * (
-        RIPPLE_PERIODS * RIPPLE_WAVELENGTH / RIPPLE_N
-    )
-    medium = nonlocal_medium(
-        plane_grid(x, x, math.inf),
-        table,
-        dataclasses.replace(transport, cell_radius=math.inf),
-    )
-    levels = np.geomspace(SOUND_FLOOR, intensity.max(), SOUND_LEVELS)
+    levels, squares = _fluid_time.sound_speeds(table, transport, intensity.max())
     weight = intensity * area
     times = []
-    for pattern in (np.ones(RIPPLE_N), np.cos(TURN * x / RIPPLE_WAVELENGTH)):
-        squares = [sound_speed_squared(medium, level, pattern) for level in levels]
-        local = np.interp(intensity, [0.0, *levels], [0.0, *squares])
+    for square in squares:
+        local = np.interp(intensity, levels, square)
         rate = np.sum(local * weight, axis=1) / np.sum(weight, axis=1)
-        rate = TURN / table.wavelength * np.interp(CURVE_Z, z, rate)
+        rate = _fluid_time.TURN / table.wavelength * np.interp(CURVE_Z, z, rate)
         times.append(cumulative_trapezoid(rate, CURVE_Z, initial=0))
     return np.array(times)
 
@@ -767,7 +724,8 @@ def cores(field, x):
     along_y = np.angle(field[1:] * np.conj(field[:-1]))
     # round one square, anticlockwise: its bottom, right, top and left sides
     turns = np.rint(
-        (along_x[:-1] + along_y[:, 1:] - along_x[1:] - along_y[:, :-1]) / TURN
+        (along_x[:-1] + along_y[:, 1:] - along_x[1:] - along_y[:, :-1])
+        / _fluid_time.TURN
     )
     rows, columns = np.nonzero(turns)
     middle = np.mean((x[1:], x[:-1]), axis=0)
@@ -1137,8 +1095,10 @@ tau = cached_run(
     cache_path(
         "nonlinear_phase_front_fluid_time",
         (
-            NODES, CURVE_POINTS, RIPPLE, RIPPLE_WAVELENGTH, RIPPLE_PERIODS, RIPPLE_N,
-            SOUND_LEVELS, SOUND_FLOOR, *points.ravel(), *NUMERICS,
+            NODES, CURVE_POINTS, _fluid_time.RIPPLE, _fluid_time.RIPPLE_WAVELENGTH,
+            _fluid_time.RIPPLE_PERIODS, _fluid_time.RIPPLE_N,
+            _fluid_time.SOUND_LEVELS, _fluid_time.SOUND_FLOOR, *points.ravel(),
+            *NUMERICS,
         ),
         ALKALICHI_BUILD,
     ),
@@ -1150,7 +1110,8 @@ for (waist, temperature, detuning), both in zip(points, tau, strict=True):
     early_uniform, early_rippled = both[:, CURVE_POINTS // 2] / both[:, -1]
     print(
         f"{temperature:.0f} C, {detuning / GHZ:.3g} GHz, {waist:g} mm: tau "
-        f"{uniform:.3g} uniform, {rippled:.3g} at {RIPPLE_WAVELENGTH * UM:.0f} um; "
+        f"{uniform:.3g} uniform, {rippled:.3g} at "
+        f"{_fluid_time.RIPPLE_WAVELENGTH * UM:.0f} um; "
         f"half the cell gives {early_uniform:.2f} and {early_rippled:.2f}"
     )
 fig, axs = plt.subplots(
@@ -1174,7 +1135,9 @@ for pair_of_axes, group, title in zip(axs, rows, titles, strict=True):
         loc="center left", bbox_to_anchor=(1, 0.5), title=title, alignment="left"
     )
 axs[0, 0].set_title("uniform change", loc="center")
-axs[0, 1].set_title(f"waves of {RIPPLE_WAVELENGTH * UM:.0f} µm", loc="center")
+axs[0, 1].set_title(
+    f"waves of {_fluid_time.RIPPLE_WAVELENGTH * UM:.0f} µm", loc="center"
+)
 for ax in axs[-1]:
     ax.set_xlabel("position in the cell (cm)")
 _figures.letter_panels(axs.flat)

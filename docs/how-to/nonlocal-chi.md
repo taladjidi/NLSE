@@ -183,6 +183,9 @@ What `NonlocalChi` does with each slab, at the wall and when the run ends,
 and what a slab costs:
 [`NonlocalChi`](../solvers_overview.md#nonlocalchi-a-susceptibility-from-alkalichi).
 
+[A gallery page](../auto_examples/trapped_fluid) holds a fluid inside a ring of
+the second beam.
+
 ## Timings
 
 alkalichi's own figures (its page above; M3 Max, 12 threads, tolerance 1e-5,

@@ -239,7 +239,14 @@ TITLE_RULE = re.compile(r'^(?:#![^\n]*\n)?r?"""\n(.+)\n(=+)\n', re.M)
 @pytest.mark.parametrize("script", SCRIPTS, ids=lambda p: p.name)
 def test_every_example_has_a_gallery_title(script):
     """A title and its underline, or the thumbnail comes out unlabelled."""
-    if script.name in ("_output.py", "_twa.py", "_figures.py"):
+    helpers = (
+        "_output.py",
+        "_twa.py",
+        "_figures.py",
+        "_fluid_time.py",
+        "_held_fluid.py",
+    )
+    if script.name in helpers:
         pytest.skip("a helper, excluded from the gallery")
     found = TITLE_RULE.match(script.read_text(encoding="utf-8"))
     assert found, (
@@ -272,15 +279,21 @@ def kerr_chi_map(medium, intensity, method):
 )
 def test_the_sound_speed_of_a_kerr_medium(pattern):
     """In a Kerr medium I dn/dI is abs(n2) I, for any pattern."""
-    # The example runs on import, so its one function is compiled alone.
-    path = EXAMPLES / "nonlinear_phase_front.py"
+    # The helper imports alkalichi, so its one function is compiled alone.
+    path = EXAMPLES / "_fluid_time.py"
     tree = ast.parse(path.read_text(encoding="utf-8"))
     (function,) = [
         node
         for node in tree.body
         if isinstance(node, ast.FunctionDef) and node.name == "sound_speed_squared"
     ]
-    names = {"np": np, "RIPPLE": KERR_RIPPLE, "chi_map": kerr_chi_map}
+    names = {
+        "np": np,
+        "RIPPLE": KERR_RIPPLE,
+        "CHI_TO_INDEX": 0.5,  # n - 1 = chi / 2
+        "SIDES": 2,  # the change is read up and down
+        "chi_map": kerr_chi_map,
+    }
     exec(compile(ast.Module([function], type_ignores=[]), str(path), "exec"), names)
     found = names["sound_speed_squared"](None, KERR_INTENSITY, pattern)
     assert found == pytest.approx(KERR_N2 * KERR_INTENSITY, rel=1e-9)
