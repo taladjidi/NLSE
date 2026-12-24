@@ -497,6 +497,26 @@ def test_a_tick_out_of_range_is_not_a_cut_label(two_panels):
     assert FIGURE_RULES.problems(fig) == []
 
 
+def test_the_layout_checked_is_the_one_saved():
+    """Panels of a fixed aspect move at each draw: a label left the page unseen."""
+    with matplotlib.style.context(FIGURES.STYLE):
+        fig, axes = plt.subplots(
+            2, 3, figsize=(FIGURES.TWO_COLUMNS, 4.4), sharex=True, sharey=True
+        )
+        for ax in axes.flat:
+            image = ax.imshow(np.eye(4), extent=(-2, 2, -2, 2))
+            ax.set(xticks=[-1, 0, 1], yticks=[-1, 0, 1], title="z = 1 cm")
+        axes[0, 0].set_ylabel("y (mm)")
+        axes[1, 0].set_xlabel("x (mm)")
+        fig.colorbar(image, ax=axes, label="intensity")
+        FIGURE_RULES.problems(fig)
+        label = axes[0, 0].yaxis.label
+        checked = label.get_window_extent().x0
+        fig.canvas.draw()
+        assert label.get_window_extent().x0 == pytest.approx(checked, abs=0.5)
+        plt.close(fig)
+
+
 def unletter(fig, axes):
     """Take the panel letters away."""
     for ax in axes:
