@@ -6,8 +6,8 @@ For ``trapped_fluid.py`` and the pages that launch into the same vapour.
 import functools
 import importlib.metadata
 
-import _fluid_time
 import numpy as np
+from _fluid_time import TURN, sound_speeds
 from _output import OUTPUT_DIR, VELOCITY_CHANGING_CROSS_SECTION, files_digest
 from alkalichi.ballistic import plane_grid
 from alkalichi.constants import CELL_RADIUS
@@ -35,7 +35,6 @@ POINTS_PER_DECADE = 8  # table nodes a decade of intensity
 VELOCITY_CLASSES = 33  # Doppler classes: 33, 65 and 129 agree to 4 digits; 0.9 GB
 
 TO_INTENSITY = c * epsilon_0 / 2  # W/m^2 per (V/m)^2
-TURN = 2 * np.pi  # rad
 
 # alkalichi's commit as uv installed it: a repin redoes the runs.
 ALKALICHI_BUILD = (
@@ -135,7 +134,7 @@ def clock():
     table = build_pumping_table(
         TEMPERATURE, FLUID_DETUNING, intensity_max=FLUID_RANGE[1]
     )
-    return _fluid_time.sound_speeds(table, transport(CELL_RADIUS), FLUID_RANGE[1])
+    return sound_speeds(table, transport(CELL_RADIUS), FLUID_RANGE[1])
 
 
 def at_power(shape, power, pixel):

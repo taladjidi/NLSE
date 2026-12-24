@@ -8,10 +8,10 @@ surrounds it. The hollow beam pumps the atoms it meets out of the ground state
 that gives the fluid its index. The index falls there, and light keeps away from a
 lower index: the ring is the wall of a box.
 
-A fluid at rest in a trap is in the Thomas-Fermi regime when its own index and the
-trap's add up to a constant wherever there is fluid. The page checks this, then
-asks what the ring changes along the cell: the light kept inside, the phase gained
-on the axis, and the time the fluid has to evolve,
+A trapped fluid is in the Thomas-Fermi regime when its own index and the trap's add
+up to a constant wherever there is fluid. The page checks this, then asks what the
+ring changes along the cell: the light kept inside, the phase gained on the axis,
+and the time the fluid has to evolve,
 
 .. math:: \tau = \int_0^L k\,c_s^2\,\mathrm{d}z,
 
@@ -62,8 +62,7 @@ WINDOW = 4e-3  # m, the transverse window
 N_PTS = 512  # points a side: 7.8 um a point, the healing length is 16 um
 PIXEL = WINDOW / N_PTS  # m, the solver's periodic grid step
 CENTRE = N_PTS // 2  # the grid's point on the axis, along each side
-# m, one solve of the atoms: the fluid's ripple at the exit is 0.07 with 1 mm
-# slabs, 0.03 with these
+# m, one solve of the atoms: slabs of 1 mm more than double the exit's ripple
 SLAB = 0.5e-3
 SUBSTEP = SLAB / 5  # m, a split step
 STEP_END = SUBSTEP / 2  # m, a step this near a z has reached it
@@ -162,10 +161,16 @@ def index_parts(fluid, ring):
 # -------------
 #
 # The fluid is a flat-top beam of 5 W and 1 mm radius, the ring a hollow beam of
-# 1 W outside it. The ring's radius and width, and the sharpness of the fluid's
-# edge, were fitted beforehand by marches of both beams on the radius, in the same
-# vapour: they keep the fluid flattest within 0.8 mm of the axis, and inside the
-# ring. That fit is not part of the gallery.
+# 1 W outside it.
+#
+# The ring was fitted to the fluid beforehand, by marches of both beams on the
+# radius over 2.4 cm of the same vapour. That fit is not part of the gallery. It
+# varied the ring's radius and half width and the width of the fluid's edge, and
+# lowered one number: the worst ripple within 0.8 mm of the axis, plus the largest
+# share of the light lost past 1.2 mm. The best of 39 trials, 0.027, has the ring at
+# 1.331 mm with a half width of 0.174 mm, and an edge of 0.022 mm. The optimum is
+# shallow: from 1.28 to 1.34 mm the last thirty trials all stay under 0.075. A ring
+# of 0.5 W is used up before the exit, and leaves a ripple of 0.07.
 #
 # The speed of sound is read from the same vapour: with :math:`n(I)` its index,
 # :math:`c_s^2 = -I\,\mathrm{d}n/\mathrm{d}I`, for a uniform change of the
@@ -384,15 +389,15 @@ plt.show()
 # it alone, and what the ring adds. Each is drawn from its value on the axis, in
 # units of :math:`c_s^2` there. Across the edge, down to 0.4 of the central
 # intensity, the fluid's own index climbs by :math:`3.6\,c_s^2` and the wall's
-# falls by as much: the sum stays within :math:`0.2\,c_s^2`. Further out the wall
-# outweighs the fluid's own index, by :math:`1.5\,c_s^2` at 1.30 mm: that is the
-# barrier.
+# falls by nearly as much: the sum stays within :math:`0.22\,c_s^2`. Further out the
+# wall outweighs the fluid's own index, by :math:`1.5\,c_s^2` at 1.30 mm: that is
+# the barrier.
 #
 # The balance does not last (c). At the entrance the barrier is
 # :math:`1.9\,c_s^2` and the sum within :math:`0.4\,c_s^2`. At the exit the ring has
 # 12 % of its power left: the sum is :math:`0.6\,c_s^2` off across the edge, and
-# above its value on the axis everywhere outside. The barrier is gone. The fluid is
-# still inside because it has not had the time to leave.
+# above its value on the axis everywhere outside. The barrier is gone: the cell uses
+# this ring up.
 
 
 def profile(values, r):
@@ -485,7 +490,7 @@ plt.show()
 # ------------------------------------
 #
 # The phase on the axis is 159 rad with the ring and 157 rad without: a few of the
-# atoms the ring pumped reach the axis, and more light stays there.
+# atoms the ring pumped reach the axis.
 #
 # The time changes little, and which way depends on the wavelength. For waves of
 # 200 µm it is 12.3 with the ring and 11.6 without. For a uniform change it is 13.0
@@ -578,8 +583,8 @@ def balance(z, at, r):
         f"at z = {z * CM:g} cm, out to {r[filled].max() * MM:.2f} mm where the "
         f"fluid falls to {FILLED:g} of its axis: own index up to "
         f"{parts['own'][filled].max():.2f} c_s^2, the sum within "
-        f"{np.abs(parts['sum'][filled]).max():.2f} c_s^2; the barrier, the sum's "
-        f"minimum, is {parts['sum'][wall][lowest]:.2f} c_s^2 at "
+        f"{np.abs(parts['sum'][filled]).max():.2f} c_s^2; the sum's minimum "
+        f"past the fluid is {parts['sum'][wall][lowest]:.2f} c_s^2 at "
         f"{r[wall][lowest] * MM:.2f} mm"
     )
 
