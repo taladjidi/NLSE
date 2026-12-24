@@ -569,10 +569,10 @@ random_pairs = [at_random(round(count), RANDOM_DRAWS, rng) for count in numbers[
 # The exit
 # --------
 #
-# Intensity and phase at the exit for three noises. The ring keeps the fluid's edge in
-# place at all of them. The weakest noise leaves the phase within about a radian
-# across the disc. The stronger two cut the fluid with dark lines, and its phase
-# wanders over whole turns.
+# Intensity and phase at the exit for three noises. The ring holds the fluid in at all
+# of them, though the stronger two roughen its edge. The weakest noise leaves the
+# phase within about a radian across the disc. The stronger two cut the fluid with
+# dark lines, and its phase wanders over whole turns.
 
 
 def maps_figure(exits, levels, variances):
@@ -634,15 +634,15 @@ plt.show()
 # --------------
 #
 # :math:`g_1` for the weakest noise: the mean of the two runs as full lines, the closed
-# form dashed, and a tick at each light cone, 0.40 mm at the exit. Inside the cone the
-# curves settle onto one another; past it they rest on their plateau. The waves turn
-# the noise's intensity into phase, so the plateau falls from 0.995 at the entrance to
-# 0.86 at the exit.
+# form dashed, and a tick at each light cone, 0.40 mm at the exit. Well inside the cone
+# the curves settle onto one another; well past it they rest on their plateau. The
+# waves turn the noise's intensity into phase, so the plateau falls from 0.995 at the
+# entrance to 0.85 at the exit.
 #
-# No number is fitted. Halfway along the cell :math:`1 - g_1` at 400 µm is 0.110, 14 %
-# under the closed form. At the exit the two runs, 0.130 and 0.153, lie on either side
-# of its 0.142. Past 1 mm few pairs of points are left in the disc, and the curves
-# wander.
+# The closed form has no fitted number. Halfway along the cell :math:`1 - g_1` at
+# 400 µm is 0.110, 14 % under it. At the exit the two runs, 0.130 and 0.153, lie on
+# either side of its 0.142. Past 1 mm few pairs of points are left in the disc, and
+# the curves wander.
 
 
 def cone_figure(z, run, theory, ends):
@@ -761,16 +761,18 @@ plt.show()
 #
 # The weakest noise makes none. At a variance of 0.1 the first appear at
 # :math:`\tau \simeq 5`. From 0.2 on the noise already holds some as it enters, and the
-# fluid makes more, until :math:`\tau` is 7 to 10. At the exit 92 % or more are in
-# pairs at every noise, against 35 to 51 % at random. At the strongest noise half of
-# them have an opposite charge within 20 µm, about a healing length, against 52 µm at
-# random.
+# fluid makes more, until :math:`\tau` is 7 to 10. At the exit, wherever there are
+# vortices, 92 % or more are in pairs, against 35 to 51 % at random. At the strongest
+# noise half of them have an opposite charge within 20 µm, against 52 µm at random:
+# little more than a healing length, :math:`\xi = 1 / (k c_s)`, 16 µm on the axis
+# halfway along the cell.
 #
 # So the coherence is lost without the pairs coming apart, unlike at the equilibrium
-# transition. Waves that ignore each other cannot change the law either: their
-# :math:`\log g_1` is proportional to the variance, so the same law fits best at every
-# noise. What changes it is the waves acting on each other, or the pairs themselves;
-# these runs do not tell which.
+# transition. The law changes too, which small waves that ignore each other would not
+# do: their :math:`\log g_1` is proportional to the variance at every distance. But
+# these waves are not small. Their size, the weight of the dim spots in :math:`g_1`,
+# their action on each other and the pairs may all matter, and these runs do not
+# separate them.
 
 
 def pairs_figure(times, counts, paired, apart, chance):
@@ -819,8 +821,9 @@ plt.show()
 # The numbers
 # -----------
 #
-# The values behind the figures, and two checks: the weakest noise's :math:`1 - g_1` at
-# 400 µm is within 20 % of the closed form, and the exponent grows with the noise.
+# The values behind the figures, and two checks at the exit: the weakest noise's
+# :math:`1 - g_1` at 400 µm is within 20 % of the closed form, and the exponent grows
+# with the noise.
 
 print(f"exit: tau {tau[-1]:.1f}, light cone {cone[-1] * UM:.0f} um")
 for n, z in enumerate(quiet["z"]):
