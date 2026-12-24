@@ -35,7 +35,13 @@ import _fluid_time
 import matplotlib.pyplot as plt
 import matplotlib.style
 import numpy as np
-from _output import VELOCITY_CHANGING_CROSS_SECTION, cache_path, cached_run
+from _output import (
+    OUTPUT_DIR,
+    VELOCITY_CHANGING_CROSS_SECTION,
+    cache_path,
+    cached_run,
+    files_digest,
+)
 from alkalichi.ballistic import plane_grid
 from alkalichi.constants import CELL_RADIUS, RB87
 from alkalichi.nonlocal_chi import chi_maps, default_transport, two_beam_medium
@@ -48,6 +54,9 @@ from scipy.integrate import cumulative_trapezoid
 
 matplotlib.style.use(_figures.STYLE)
 
+# sphinx-gallery defines no __file__: the page names its own sources.
+SOURCE = OUTPUT_DIR.parent / "trapped_fluid.py"
+CLOCK = OUTPUT_DIR.parent / "_fluid_time.py"
 TEMPERATURE = 150 + zero_Celsius  # K, the cell's
 FLUID_DETUNING = -2e9  # Hz from D2 F=2 -> F'=3
 RING_DETUNING = -0.5e9  # Hz from D1 F=2 -> F'=2
@@ -84,7 +93,6 @@ AXIS_REACH = 5 * PIXEL  # m, "on the axis" is the mean within it
 SHOWN_Z = (0.0, L_CELL / 2, L_CELL)  # m, slab ends where the intensities are kept
 F2_SHARE = 5 / 8  # of the atoms are in F = 2: 5 of 87Rb's 8 ground states
 TO_INTENSITY = c * epsilon_0 / 2  # W/m^2 per (V/m)^2
-CHI_TO_INDEX = 0.5  # n - 1 = chi / 2
 TURN = 2 * np.pi  # rad
 MM = 1e3  # mm per m
 CM = 1e2  # cm per m
@@ -92,9 +100,6 @@ UM = 1e6  # um per m
 PER_MM2 = 1e-6  # W/mm^2 per W/m^2
 PPM = 1e6  # an index change in units of 1e-6
 
-KERR_SLOPE = 1e-12  # c_s^2 / c^2 per W/m^2, an arbitrary Kerr medium
-KERR_LEVELS = 1000  # intensities of its check
-KERR_TOLERANCE = 1e-2  # relative, of the index change against -a I
 HELD_LEAST = 0.95  # share of the light the ring holds at the exit, at least
 
 CUT_FIGSIZE = (_figures.ONE_COLUMN, 3.6)  # inches: two panels stacked
@@ -102,22 +107,16 @@ MAPS_FIGSIZE = (_figures.TWO_COLUMNS, 4.0)  # inches: two rows of three maps
 ALONG_FIGSIZE = (_figures.TWO_COLUMNS, 4.0)  # inches: two rows of two panels
 STACKED = (2, 1)  # panels of a column figure
 SQUARE = (2, 2)  # panels of the figure against z
+TRAP_FIGSIZE = (_figures.TWO_COLUMNS, 2.3)  # inches: one row of three panels
+TRAP_PANELS = (1, 3)  # panels of the Thomas-Fermi figure
+TRAP_YLIM = (-4, 12)  # c_s^2, the range of the three planes' sums
+ZERO_WIDTH = 0.5  # points, the line at zero under the sums
 MAP_ROWS = 2  # free above, held below
 HALF_WINDOW = WINDOW / 2 * MM  # mm, the radius the cuts reach
 MAP_TICKS = (-1, 0, 1)  # mm, along both sides of a map
 CIRCLE_WIDTH = 0.5  # points, the ring's crest on the maps
 EXTENT = (-(WINDOW + PIXEL) / 2 * MM, (WINDOW - PIXEL) / 2 * MM)  # mm, a map's edges
 
-# every number a run reads: the cache's key carries them
-INPUTS = (
-    TEMPERATURE, FLUID_DETUNING, RING_DETUNING, L_CELL, POWER, RADIUS, EDGE,
-    RING_RADIUS, RING_HALF, RING_ORDER, WINDOW, N_PTS, SLAB, SUBSTEP, ATOMS_FACTOR,
-    *FLUID_RANGE, *RING_RANGE, POINTS_PER_DECADE, VELOCITY_CLASSES,
-    VELOCITY_CHANGING_CROSS_SECTION, CELL_RADIUS, HELD_REACH, AXIS_REACH, *SHOWN_Z,
-    TO_INTENSITY, _fluid_time.RIPPLE, _fluid_time.RIPPLE_WAVELENGTH,
-    _fluid_time.RIPPLE_PERIODS, _fluid_time.RIPPLE_N, _fluid_time.SOUND_LEVELS,
-    _fluid_time.SOUND_FLOOR,
-)  # fmt: skip
 # alkalichi's commit as uv installed it: a repin redoes the runs.
 ALKALICHI_BUILD = (
     importlib.metadata.distribution("alkalichi").read_text("direct_url.json") or ""
@@ -211,30 +210,51 @@ def clock():
     return _fluid_time.sound_speeds(table, vapour()[1], FLUID_RANGE[1])
 
 
-def index_change(levels, square):
-    """Return n(I) - n(0), minus the integral of c_s^2 dI / I from zero.
-
-    Below ``levels[1]`` c_s^2 is linear in I, so that part is ``square[1]``.
+def fluid_index(fluid, ring):
+    """Return the D2 index change both beams leave in the vapour.
 
     Args:
-        levels (ndarray): Intensities in W/m^2, zero first, increasing.
-        square (ndarray): c_s^2 / c^2 at them, zero first.
+        fluid (ndarray): The fluid's intensity in W/m^2.
+        ring (ndarray): The ring's intensity in W/m^2.
 
     Returns:
-        ndarray: The index change at each of ``levels``.
+        ndarray: The real index change at each grid point.
     """
-    above = cumulative_trapezoid(square[1:] / levels[1:], levels[1:], initial=0)
-    return -np.array([0.0, *(square[1] + above)])
+    chi = chi_maps(
+        medium(),
+        fluid,
+        ring,
+        undersampling=ATOMS_FACTOR,
+        restriction="averaged",
+    )[0]["D2"]
+    return np.asarray(chi).real.astype(float) * _fluid_time.CHI_TO_INDEX
 
 
-kerr_levels = np.array(
-    [0.0, *np.geomspace(_fluid_time.SOUND_FLOOR, FLUID_RANGE[1], KERR_LEVELS)]
-)
-np.testing.assert_allclose(
-    index_change(kerr_levels, KERR_SLOPE * kerr_levels),
-    -KERR_SLOPE * kerr_levels,
-    rtol=KERR_TOLERANCE,
-)
+@functools.cache
+def dark_index():
+    """Return the index change of the vapour in the dark.
+
+    Returns:
+        ndarray: The D2 index change at each grid point with no light.
+    """
+    dark = np.zeros((N_PTS, N_PTS))
+    return fluid_index(dark, dark)
+
+
+def index_parts(fluid, ring):
+    """Return the fluid's own index change and what the ring adds to it.
+
+    Args:
+        fluid (ndarray): The fluid's intensity in W/m^2.
+        ring (ndarray): The ring's intensity in W/m^2.
+
+    Returns:
+        tuple: ``(own, wall)``: the D2 index with the fluid alone less that in
+        the dark, and the index with both beams less that with the fluid alone.
+    """
+    alone = fluid_index(fluid, np.zeros_like(fluid))
+    both = fluid_index(fluid, ring)
+    return alone - dark_index(), both - alone
 
 
 # %%
@@ -289,15 +309,15 @@ def readings(fluid, ring, r, k):
     Returns:
         tuple: The fluid's and the ring's powers and the fluid's within
         HELD_REACH of RADIUS in W; k c_s^2, a uniform change then the wave, and
-        the phase rate on the axis, in rad/m.
+        the phase rate on the axis, in rad/m. The phase rate on the axis is the
+        index of both beams less the dark vapour's.
     """
     levels, squares = clock()
     rates = [
         k * np.sum(fluid * np.interp(fluid, levels, square)) / np.sum(fluid)
         for square in squares
     ]
-    change = index_change(levels, squares[0])
-    axis = k * np.interp(fluid[r <= AXIS_REACH].mean(), levels, change)
+    axis = k * (fluid_index(fluid, ring) - dark_index())[r <= AXIS_REACH].mean()
     powers = (fluid.sum(), ring.sum(), fluid[r <= HELD_REACH * RADIUS].sum())
     return (*(power * PIXEL**2 for power in powers), *rates, axis)
 
@@ -371,7 +391,11 @@ def propagated(ring_power):
 
 held, free = (
     cached_run(
-        cache_path("trapped_fluid", (*INPUTS, ring_power), ALKALICHI_BUILD),
+        cache_path(
+            "trapped_fluid",
+            (ring_power,),
+            ALKALICHI_BUILD + files_digest([SOURCE, CLOCK]),
+        ),
         propagated,
         ring_power,
     )
@@ -386,34 +410,6 @@ held, free = (
 # Alone, the fluid sits at the bottom of the index it has lowered itself, 800e-6
 # under the dark vapour: its edge is pushed out. The ring takes the index outside
 # the fluid down to 900e-6, below the fluid's own.
-
-
-def index_parts(fluid, ring):
-    """Return the fluid's own index change and what the ring adds to it.
-
-    Args:
-        fluid (ndarray): The fluid's intensity in W/m^2.
-        ring (ndarray): The ring's intensity in W/m^2.
-
-    Returns:
-        tuple: ``(own, wall)``: the D2 index with the fluid alone less that in
-        the dark, and the index with both beams less that with the fluid alone.
-    """
-    dark = np.zeros_like(fluid)
-    unlit, alone, both = (
-        np.asarray(
-            chi_maps(
-                medium(),
-                first,
-                second,
-                undersampling=ATOMS_FACTOR,
-                restriction="averaged",
-            )[0]["D2"]
-        ).real.astype(float)
-        * CHI_TO_INDEX
-        for first, second in ((dark, dark), (fluid, dark), (fluid, ring))
-    )
-    return alone - unlit, both - alone
 
 
 def entrance_figure(x, fluid, ring):
@@ -528,43 +524,75 @@ def profile(values, r):
     return (np.bincount(bins, values.ravel()) / np.bincount(bins))[:CENTRE]
 
 
-def trap_figure(r, free_intensity, held_intensity, parts):
-    """Draw the fluid at mid-cell and the two indices that hold it.
+def sound_squared(intensity):
+    """Return the fluid's c_s^2 / c^2 for a uniform change at an intensity.
+
+    Args:
+        intensity (float): The fluid's intensity in W/m^2.
+
+    Returns:
+        float: The sound speed squared in units of c^2.
+    """
+    levels, squares = clock()
+    return np.interp(intensity, levels, squares[0])
+
+
+def plane(n):
+    """Return the held fluid's profiles at one of SHOWN_Z.
+
+    Args:
+        n (int): The plane's index in SHOWN_Z.
+
+    Returns:
+        dict: ``intensity``, the profile in W/m^2; ``axis``, the mean intensity
+        on the axis; ``parts``, the profiles of the fluid's own index, the
+        wall's and their sum, by label, each less its value on the axis, over
+        c_s^2 at ``axis``.
+    """
+    fluid = held["fluid"][n]
+    on_axis = radius_map <= AXIS_REACH
+    axis = fluid[on_axis].mean()
+    own, wall = index_parts(fluid, held["ring"][n])
+    parts = {
+        label: (profile(index, radius_map) - index[on_axis].mean())
+        / sound_squared(axis)
+        for label, index in (("own", own), ("wall", wall), ("sum", own + wall))
+    }
+    return {"intensity": profile(fluid, radius_map), "axis": axis, "parts": parts}
+
+
+def trap_figure(r, free_intensity, planes):
+    """Draw the fluid at mid-cell, the indices that hold it and their sums.
 
     Args:
         r (ndarray): The profiles' radii in m.
-        free_intensity (ndarray): The free fluid's profile in W/m^2.
-        held_intensity (ndarray): The held fluid's profile in W/m^2.
-        parts (dict): The fluid's own index, the wall's and their sum, each less
-            its value on the axis, over c_s^2 there, by label.
+        free_intensity (ndarray): The free fluid's profile at L/2 in W/m^2.
+        planes (list): What ``plane`` returns at each of SHOWN_Z.
     """
-    _, axes = plt.subplots(*STACKED, figsize=CUT_FIGSIZE, sharex=True)
-    axes[0].plot(r * MM, held_intensity * PER_MM2, "C0-", label="held")
+    _, axes = plt.subplots(*TRAP_PANELS, figsize=TRAP_FIGSIZE)
+    middle = planes[SHOWN_Z.index(L_CELL / 2)]
+    axes[0].plot(r * MM, middle["intensity"] * PER_MM2, "C0-", label="held")
     axes[0].plot(r * MM, free_intensity * PER_MM2, "C0--", label="free")
-    for label, values in parts.items():
+    for label, values in middle["parts"].items():
         axes[1].plot(r * MM, values, label=label)
+    axes[2].axhline(0, color="gray", linewidth=ZERO_WIDTH)
+    for z, at in zip(SHOWN_Z, planes, strict=True):
+        axes[2].plot(r * MM, at["parts"]["sum"], label=f"z = {z * CM:g} cm")
     axes[0].set_ylabel(r"intensity (W/mm$^2$)")
-    axes[1].set_ylabel(r"index change from the axis ($c_s^2$)")
-    axes[1].set_xlabel("r (mm)")
-    axes[1].set_xlim(0, HALF_WINDOW)
+    for ax in axes[1:]:
+        ax.set_ylabel(r"index change from the axis ($c_s^2$)")
+    axes[2].set_ylim(*TRAP_YLIM)
     for ax in axes:
+        ax.set_xlabel("r (mm)")
+        ax.set_xlim(0, HALF_WINDOW)
         ax.legend()
     _figures.letter_panels(axes)
 
 
-middle = SHOWN_Z.index(L_CELL / 2)
 radii = np.arange(CENTRE) * PIXEL
-own, wall = index_parts(held["fluid"][middle], held["ring"][middle])
-axis_intensity = held["fluid"][middle][radius_map <= AXIS_REACH].mean()
-levels, squares = clock()
-sound_squared = np.interp(axis_intensity, levels, squares[0])
-parts = {
-    label: (profile(index, radius_map) - index[radius_map <= AXIS_REACH].mean())
-    / sound_squared
-    for label, index in (("own", own), ("wall", wall), ("sum", own + wall))
-}
-held_profile = profile(held["fluid"][middle], radius_map)
-trap_figure(radii, profile(free["fluid"][middle], radius_map), held_profile, parts)
+planes = [plane(n) for n in range(len(SHOWN_Z))]
+middle = SHOWN_Z.index(L_CELL / 2)
+trap_figure(radii, profile(free["fluid"][middle], radius_map), planes)
 plt.show()
 
 # %%
@@ -630,17 +658,54 @@ plt.show()
 
 
 def ripple(intensity):
-    """Return the rms of an intensity over its mean, within FLAT_REACH of RADIUS."""
+    """Return the rms of an intensity over its mean, within FLAT_REACH of RADIUS.
+
+    Args:
+        intensity (ndarray): The intensity on the grid in W/m^2.
+
+    Returns:
+        float: The rms over the mean, no unit.
+    """
     inside = intensity[radius_map <= FLAT_REACH * RADIUS]
     return inside.std() / inside.mean()
 
 
-filled = held_profile >= FILLED * axis_intensity
+def balance(z, at, r):
+    """Return the line on the Thomas-Fermi balance at one plane.
+
+    Args:
+        z (float): The plane's position in m.
+        at (dict): What ``plane`` returns there.
+        r (ndarray): The profiles' radii in m.
+
+    Returns:
+        str: The radius filled, the largest own index and sum within it, and
+        the barrier with its radius.
+    """
+    parts = at["parts"]
+    filled = at["intensity"] >= FILLED * at["axis"]
+    wall = (r >= RADIUS) & (r <= RING_RADIUS + RING_HALF)
+    lowest = parts["sum"][wall].argmin()
+    return (
+        f"at z = {z * CM:g} cm, out to {r[filled].max() * MM:.2f} mm where the "
+        f"fluid falls to {FILLED:g} of its axis: own index up to "
+        f"{parts['own'][filled].max():.2f} c_s^2, the sum within "
+        f"{np.abs(parts['sum'][filled]).max():.2f} c_s^2; the barrier, the sum's "
+        f"minimum, is {parts['sum'][wall][lowest]:.2f} c_s^2 at "
+        f"{r[wall][lowest] * MM:.2f} mm"
+    )
+
+
+for z, at in zip(SHOWN_Z, planes, strict=True):
+    print(balance(z, at, radii))
+own, wall = index_parts(held["fluid"][0], held["ring"][0])
 print(
-    f"at L/2, out to {radii[filled].max() * MM:.2f} mm where the fluid falls to "
-    f"{FILLED:g} of its axis: own index up to {parts['own'][filled].max():.1f} c_s^2, "
-    f"the sum within {np.abs(parts['sum'][filled]).max():.2f} c_s^2; the barrier is "
-    f"{-parts['sum'].min():.1f} c_s^2 at {radii[parts['sum'].argmin()] * MM:.2f} mm"
+    f"at the entrance: own index on the axis "
+    f"{own[radius_map <= AXIS_REACH].mean() * PPM:.0f}e-6, smallest own + wall "
+    f"{(own + wall).min() * PPM:.0f}e-6"
+)
+print(
+    f"ring power left at the exit {held['ring_power'][-1] / held['ring_power'][0]:.3f}"
 )
 for name, run in (("held", held), ("free", free)):
     taus = [np.trapezoid(run[rate], run["z"]) for rate in ("rate_uniform", "rate_wave")]
@@ -651,7 +716,7 @@ for name, run in (("held", held), ("free", free)):
         f"dephasing {np.trapezoid(run['rate_axis'], run['z']):.1f} rad, "
         f"ripple {ripple(run['fluid'][-1]):.3f}"
     )
-xi = 1 / (simu.k * np.sqrt(sound_squared))
+xi = 1 / (simu.k * np.sqrt(sound_squared(planes[middle]["axis"])))
 print(
     f"xi on the axis at L/2: {xi * UM:.1f} um, R / xi {RADIUS / xi:.0f}, held tau at "
     f"the exit {np.trapezoid(held['rate_uniform'], held['z']):.1f}"
@@ -673,12 +738,16 @@ assert (
 # stronger ring, in proportion to its length and its density. When the ring runs
 # out, so does the wall.
 
-loss = (held["ring_power"][0] - np.interp(SLAB, held["z"], held["ring_power"])) / SLAB
+loss, last_loss = (
+    -np.diff(np.interp((start, start + SLAB), held["z"], held["ring_power"]))[0] / SLAB
+    for start in (0.0, L_CELL - SLAB)
+)
 speed = np.sqrt(8 * Boltzmann * TEMPERATURE / (np.pi * RB87.mass))
 edge_length = TURN * (RING_RADIUS + RING_HALF)
 flux = F2_SHARE * float(number_density(TEMPERATURE)) * speed / 4 * edge_length
 photon = h * c / vapour()[0].wavelength["D1"]
 print(
-    f"ring loss {loss:.1f} W/m over the first slab, {flux:.2e} atoms/s a metre "
-    f"through its outer edge, {loss / flux / photon:.1f} photons an atom"
+    f"ring loss {loss:.1f} W/m over the first slab and {last_loss:.1f} over the "
+    f"last; {flux:.2e} atoms/s a metre through its outer edge, "
+    f"{loss / flux / photon:.1f} photons an atom"
 )

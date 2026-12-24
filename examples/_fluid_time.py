@@ -17,6 +17,9 @@ RIPPLE_N = 64  # pixels a side of that plane
 SOUND_LEVELS = 48  # intensities the sound speed is read at, evenly on their log
 SOUND_FLOOR = 10.0  # W/m^2: below, its square is taken linear in the intensity
 TURN = 2 * np.pi  # rad
+CHI_TO_INDEX = 0.5  # n - 1 = chi / 2
+SIDES = 2  # the change is read up and down
+RIPPLE_CENTRE = RIPPLE_N // 2  # the plane's centre pixel
 
 
 def sound_speed_squared(medium, intensity, pattern):
@@ -42,7 +45,7 @@ def sound_speed_squared(medium, intensity, pattern):
         for change in (RIPPLE, -RIPPLE)
     )
     answer = np.mean((more - less) * pattern) / np.mean(pattern**2)
-    return -answer / (4 * RIPPLE)
+    return -answer * CHI_TO_INDEX / (SIDES * RIPPLE)
 
 
 def sound_speeds(table, transport, top):
@@ -58,7 +61,7 @@ def sound_speeds(table, transport, top):
         SOUND_LEVELS from SOUND_FLOOR to ``top``, and ``(2, levels.size)``
         squares, zero first: row 0 a uniform change, row 1 the wave.
     """
-    x = (np.arange(RIPPLE_N) - RIPPLE_N // 2) * (
+    x = (np.arange(RIPPLE_N) - RIPPLE_CENTRE) * (
         RIPPLE_PERIODS * RIPPLE_WAVELENGTH / RIPPLE_N
     )
     medium = nonlocal_medium(

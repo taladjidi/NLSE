@@ -280,7 +280,13 @@ def test_the_sound_speed_of_a_kerr_medium(pattern):
         for node in tree.body
         if isinstance(node, ast.FunctionDef) and node.name == "sound_speed_squared"
     ]
-    names = {"np": np, "RIPPLE": KERR_RIPPLE, "chi_map": kerr_chi_map}
+    names = {
+        "np": np,
+        "RIPPLE": KERR_RIPPLE,
+        "CHI_TO_INDEX": 0.5,  # n - 1 = chi / 2
+        "SIDES": 2,  # the change is read up and down
+        "chi_map": kerr_chi_map,
+    }
     exec(compile(ast.Module([function], type_ignores=[]), str(path), "exec"), names)
     found = names["sound_speed_squared"](None, KERR_INTENSITY, pattern)
     assert found == pytest.approx(KERR_N2 * KERR_INTENSITY, rel=1e-9)
