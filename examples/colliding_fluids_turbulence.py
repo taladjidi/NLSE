@@ -46,6 +46,7 @@ runs them again when any of them changes.
 
 import time
 
+import _figures
 import matplotlib.pyplot as plt
 import matplotlib.style
 import numpy as np
@@ -56,7 +57,7 @@ from scipy import special
 from scipy.constants import c, epsilon_0
 from scipy.optimize import brentq, minimize_scalar
 
-matplotlib.style.use("NLSE.lkb")
+matplotlib.style.use(_figures.STYLE)
 
 # %%
 # The cell, the beam and the medium
@@ -654,7 +655,9 @@ print(
 assert field_error < FIELD_TOLERANCE, field_error
 assert abs(power_error) < POWER_TOLERANCE, power_error
 
-fig, (ax0, ax1) = plt.subplots(1, 2, figsize=(10, 3.6), layout="constrained")
+fig, (ax0, ax1) = plt.subplots(
+    1, 2, figsize=(_figures.WIDE_COLUMN, 2.2), sharey=True, layout="constrained"
+)
 centre = N_PTS // 2
 for ax, sim, ref, label in (
     (ax0, linear["field"][centre], closed[centre], "$x$ (mm), $y = 0$"),
@@ -666,13 +669,13 @@ for ax, sim, ref, label in (
         np.abs(ref) ** 2 * TO_INTENSITY / 1e4,
         "--",
         color="black",
-        lw=1,
         label="Faddeeva closed form",
     )
     ax.set_xlim(-2 * FOV * 1e3, 2 * FOV * 1e3)
     ax.set_xlabel(label)
 ax0.set_ylabel(r"exit intensity (W/cm$^2$)")
-ax0.legend()
+ax0.legend(handlelength=1)
+_figures.letter_panels((ax0, ax1))
 plt.show()
 
 # %%
@@ -819,7 +822,7 @@ fine_axis = np.linspace(-WINDOW / 2, WINDOW / 2, N_FINE, endpoint=False)
 fine_xx, fine_yy = np.meshgrid(fine_axis, fine_axis)
 flat_top = np.exp(-(((fine_xx**2 + fine_yy**2) / FLAT_TOP_RADIUS**2) ** FLAT_TOP_ORDER))
 in_band = (K_BINS * BA_XI > BA_BAND[0]) & (K_BINS * BA_XI < BA_BAND[1])
-fig, ax = plt.subplots(figsize=(6, 4.2), layout="constrained")
+fig, ax = plt.subplots(layout="constrained")
 for name, (psi, factor) in configurations(
     fine_xx, fine_yy, BA_SEPARATION, BA_XI
 ).items():
@@ -837,11 +840,18 @@ for name, (psi, factor) in configurations(
             wrong_misfit = log_misfit(e_inc, single * wrong, in_band)
             print(f"  against {name} with {label}: {wrong_misfit:.3f}")
             assert wrong_misfit > BA_TOLERANCE, (name, label, wrong_misfit)
-    (line,) = ax.loglog(K_BINS * BA_XI, e_inc / BA_XI, "o", ms=4, label=name)
-    ax.loglog(K_BINS * BA_XI, single * factor / BA_XI, color=line.get_color())
+    (line,) = ax.loglog(K_BINS * BA_XI, e_inc / BA_XI, "o", ms=3, label=name)
+    ax.loglog(
+        K_BINS * BA_XI,
+        single * factor / BA_XI,
+        color=line.get_color(),
+        # All the cycle's properties given: it does not advance.
+        markeredgecolor=line.get_markeredgecolor(),
+        markerfacecolor=line.get_markerfacecolor(),
+    )
 ax.axvspan(*BA_BAND, color="gray", alpha=0.1)
 ax.set_xlabel(r"$k\xi$")
-ax.set_ylabel(r"$E_{inc}(k)/\xi$ (points), closed form (lines)")
+ax.set_ylabel(r"$E_\mathrm{inc}(k)/\xi$ (points), closed form (lines)")
 ax.legend()
 plt.show()
 
@@ -936,7 +946,9 @@ print(
 )
 assert abs(ratios[0] - PAIR_RATIO[0]) < PAIR_RATIO[1], ratios
 
-fig, (ax0, ax1) = plt.subplots(1, 2, figsize=(11, 4.2), layout="constrained")
+fig, (ax0, ax1) = plt.subplots(
+    1, 2, figsize=(_figures.WIDE_COLUMN, 2.3), layout="constrained"
+)
 for name in ("single", "dipole", "pair"):
     ax0.loglog(K_BINS * 1e-6, filled(few_runs[name]), ".-", label=name)
 anchor = few_runs["single"][np.searchsorted(K_BINS, UV_BAND[0])]
@@ -953,8 +965,8 @@ scale = np.exp(np.mean(np.log(few_runs["single"][mid] / fit[mid])))
 ax0.loglog(
     K_BINS * 1e-6, fit * scale, color="gray", ls=":", label=r"$E_1$, fitted core"
 )
-ax0.set_xlabel(r"$k$ (rad/$\mu$m)")
-ax0.set_ylabel(r"$E_{inc}(k)$ at the exit")
+ax0.set_xlabel("$k$ (rad/µm)")
+ax0.set_ylabel(r"$E_\mathrm{inc}(k)$ at the exit")
 ax0.legend()
 ax1.semilogx(K_BINS * 1e-6, pair_over_single, ".-")
 ax1.axhspan(
@@ -965,9 +977,10 @@ ax1.axhspan(
 )
 for edge in (1 / PAIR_SEPARATION, 1 / few["xi_exit"]):
     ax1.axvline(edge * 1e-6, color="gray", ls=":")
-ax1.set_xlabel(r"$k$ (rad/$\mu$m)")
+ax1.set_xlabel("$k$ (rad/µm)")
 ax1.set_ylabel("pair / single")
 ax1.set_ylim(0, 4)
+_figures.letter_panels((ax0, ax1))
 plt.show()
 
 # %%
@@ -1088,7 +1101,7 @@ linear_view = linear["field"][view, view]
 images = [(0, np.abs(linear_view) ** 2, np.angle(linear_view))]
 images += [(tau, collisions[tau]["rho"], collisions[tau]["phase"]) for tau in TAUS]
 fig, axs = plt.subplots(
-    2, len(images), figsize=(2.6 * len(images), 5.2), layout="constrained"
+    2, len(images), figsize=(_figures.TWO_COLUMNS, 2.6), layout="constrained"
 )
 for (tau, rho, phase), (top, bottom) in zip(images, axs.T):
     unit = SCALES[tau]["xi_bar"] if tau else 1e-3
@@ -1100,6 +1113,7 @@ for (tau, rho, phase), (top, bottom) in zip(images, axs.T):
 axs[0, 0].set_ylabel("$y$ (mm)")
 axs[1, 0].set_ylabel("$y$ (mm)")
 axs[0, 1].set_ylabel(r"$y/\bar\xi$")
+_figures.letter_panels(axs[:, 0])
 plt.show()
 
 # %%
@@ -1119,15 +1133,19 @@ plt.show()
 
 wrap = K0 * WINDOW / L_CELL
 fig, axs = plt.subplots(
-    1, len(TAUS), figsize=(3.0 * len(TAUS), 3.4), layout="constrained"
+    1,
+    len(TAUS),
+    figsize=(_figures.TWO_COLUMNS, 1.8),
+    sharey=True,
+    layout="constrained",
 )
 for ax, tau in zip(axs, TAUS):
     run, s = collisions[tau], SCALES[tau]
     k_cut = run["k_cut"][1:]
-    ax.loglog(k_cut * s["xi_bar"], run["rho_kx"][1:], ".-", label=r"$\rho_{k_x}$")
-    ax.loglog(k_cut * s["xi_bar"], run["rho_ky"][1:], ".-", label=r"$\rho_{k_y}$")
-    ax.axvline(s["kf"] * s["xi_bar"], color="gray", lw=1)
-    ax.axvline(wrap * s["xi_bar"], color="gray", lw=1, ls="--")
+    ax.loglog(k_cut * s["xi_bar"], run["rho_kx"][1:], ".-", ms=3, label=r"$\rho_{k_x}$")
+    ax.loglog(k_cut * s["xi_bar"], run["rho_ky"][1:], ".-", ms=3, label=r"$\rho_{k_y}$")
+    ax.axvline(s["kf"] * s["xi_bar"], color="gray")
+    ax.axvline(wrap * s["xi_bar"], color="gray", ls="--")
     ax.set_title(rf"$\tau = {tau}$")
     ax.set_xlabel(r"$k_\perp\bar\xi$")
     band = (k_cut > ANISOTROPY_LOW * s["kf"]) & (k_cut < 1 / s["xi_bar"])
@@ -1139,7 +1157,9 @@ for ax, tau in zip(axs, TAUS):
         f"{anisotropy:+.2f}; rho_kx's peak above 2 kf at {spike:.2e} rad/m = "
         f"{spike / s['kf']:.2f} kf = {spike / wrap:.2f} k0 W / L"
     )
-axs[0].legend()
+axs[0].set_ylabel("density spectrum (arb. units)")
+axs[0].legend(handlelength=1)
+_figures.letter_panels(axs)
 plt.show()
 
 # %%
@@ -1153,7 +1173,7 @@ plt.show()
 # 1/(35 um). Under 2 pi / 1.2 mm the view holds too few wavevectors to fill
 # every bin.
 
-fig, ax = plt.subplots(figsize=(7, 4.6), layout="constrained")
+fig, ax = plt.subplots(figsize=(_figures.MIDDLE_COLUMN, 3), layout="constrained")
 for tau in TAUS:
     run, s = collisions[tau], SCALES[tau]
     ax.loglog(K_BINS * 1e-6, filled(run["e_inc"]), ".-", label=rf"$\tau = {tau}$")
@@ -1171,8 +1191,8 @@ for tau in TAUS:
 for edge in (1 / CLUSTER_RADIUS_PAPER, 1 / CORE_PAPER):
     ax.axvline(edge * 1e-6, color="gray", ls=":")
 ax.axvline(1e-6 / SCALES[200]["xi_exit"], color="black", ls=":")
-ax.set_xlabel(r"$k$ (rad/$\mu$m)")
-ax.set_ylabel(r"$E_{inc}(k)$ in the view")
+ax.set_xlabel("$k$ (rad/µm)")
+ax.set_ylabel(r"$E_\mathrm{inc}(k)$ in the view")
 ax.legend()
 plt.show()
 
@@ -1255,15 +1275,15 @@ assert clusters_at[200] > clusters_at[169] > max(clusters_at[85], clusters_at[14
     cluster_number
 )
 
-fig, axs = plt.subplots(1, 5, figsize=(17, 3.4), layout="constrained")
+fig, axs = plt.subplots(1, 5, figsize=(_figures.TWO_COLUMNS, 1.8), layout="constrained")
 panels = (
-    (vortex_number, "vortices in the view", None),
-    (dipole_fraction, "fraction in dipoles", None),
-    (cluster_number, r"clusters $Cl_{nbr}$", None),
-    (radius * 1e6, r"cluster radius ($\mu$m)", CLUSTER_RADIUS_PAPER * 1e6),
+    (vortex_number, "vortices", None),
+    (dipole_fraction, "dipole fraction", None),
+    (cluster_number, r"clusters $\mathrm{Cl}_\mathrm{nbr}$", None),
+    (radius * 1e6, "cluster radius (µm)", CLUSTER_RADIUS_PAPER * 1e6),
     (
         radius / xi_bars,
-        r"cluster radius / $\bar\xi$",
+        r"radius / $\bar\xi$",
         CLUSTER_RADIUS_PAPER / SCALES[200]["xi_bar"],
     ),
 )
@@ -1271,11 +1291,12 @@ for ax, (values, label, paper) in zip(axs, panels):
     ax.plot(TAUS, values, "o-", label="model")
     if paper is not None:
         ax.plot(TAUS[-1], paper, "s", label="paper, text")
-        ax.legend()
+        ax.legend(handlelength=1)
     ax.set_ylabel(label)
 axs[1].axvline(TAU_DIPOLES, color="gray", ls=":")
 for ax in axs:
     ax.set_xlabel(r"$\tau$")
+_figures.letter_panels(axs)
 plt.show()
 
 # %%
@@ -1288,7 +1309,7 @@ plt.show()
 # the density there passes the detection's floor: windings of the field,
 # born at the shock's two ends, not an artefact of the count.
 
-fig, ax = plt.subplots(figsize=(7, 4.2), layout="constrained")
+fig, ax = plt.subplots(layout="constrained")
 for tau in TAUS:
     run = collisions[tau]
     ax.plot(run["z"] * 1e2, run["counts"].mean(axis=1), label=rf"$\tau = {tau}$")

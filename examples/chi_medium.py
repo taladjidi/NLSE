@@ -8,13 +8,15 @@ it and ``NLSE.chi`` propagates through it, in place of ``n2``, ``alpha`` and
 its index and its absorption.
 """
 
+import _figures
 import matplotlib.pyplot as plt
 import matplotlib.style
 import numpy as np
 from _output import output_path
 from NLSE import NLSE, ChiTable
+from NLSE.solvers.nlse import INTENSITY_PER_FIELD_SQUARED, M2_PER_CM2
 
-matplotlib.style.use("NLSE.lkb")
+matplotlib.style.use(_figures.STYLE)
 
 WAVELENGTH = 780e-9  # m
 ALPHA_0 = 200.0  # resonant absorption, 1/m
@@ -60,16 +62,23 @@ def main():
     E_out = simu.to_numpy(simu.out_field(E_in, LENGTH, verbose=False))
     print(f"brightest intensity read: {simu.chi_max_intensity:.3g} W/m^2")
     extent = np.array([simu.X[0], simu.X[-1], simu.Y[0], simu.Y[-1]]) * 1e3
-    fig, axes = plt.subplots(1, 2, figsize=(9, 4), layout="constrained")
-    for ax, data, title in zip(
+    fig, axes = plt.subplots(
+        1, 2, figsize=(_figures.WIDE_COLUMN, 2.4), layout="constrained"
+    )
+    for ax, data, title, scale in zip(
         axes,
-        (np.abs(E_out) ** 2, np.angle(E_out)),
-        (r"$|E|^2$ out", "phase out"),
+        (
+            INTENSITY_PER_FIELD_SQUARED * M2_PER_CM2 * np.abs(E_out) ** 2,
+            np.angle(E_out),
+        ),
+        ("Intensity (W/cm$^2$)", "Phase (rad)"),
+        ({}, {"cmap": "twilight_shifted"}),
         strict=True,
     ):
-        image = ax.imshow(data, extent=extent, origin="lower")
+        image = ax.imshow(data, extent=extent, origin="lower", **scale)
         ax.set(title=title, xlabel="x (mm)", ylabel="y (mm)")
         fig.colorbar(image, ax=ax)
+    _figures.letter_panels(axes)
     plt.show()
 
 

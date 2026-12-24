@@ -26,13 +26,14 @@ with :math:`W` the Lambert function: linear in :math:`n_2`, which the second
 figure checks member by member.
 """
 
+import _figures
 import matplotlib.pyplot as plt
 import matplotlib.style
 import numpy as np
 from NLSE import NLSE
 from scipy.special import lambertw
 
-matplotlib.style.use("NLSE.lkb")
+matplotlib.style.use(_figures.STYLE)
 
 # %%
 # The sweep and the medium. Only ``n2`` is batched: one value per member, on
@@ -145,33 +146,43 @@ assert deviation < PHASE_TOLERANCE, (
 )
 
 # %%
-# The phase of four of the ten outputs, with its value on the axis. Each turn
-# of the colour wheel is :math:`2\pi`.
+# The phase of four of the ten outputs, ten simulations in one batched run
+# through the 2 cm cell, each titled with its :math:`n_2` and its phase on the
+# axis. ``n2`` is in units of :math:`10^{-9}` m\ :sup:`2`/W. Each turn of the
+# colour wheel is :math:`2\pi`.
 
-fig, axes = plt.subplots(1, len(SHOWN), figsize=(13, 3.6), layout="constrained")
+fig, axes = plt.subplots(
+    1,
+    len(SHOWN),
+    figsize=(_figures.TWO_COLUMNS, 2.1),
+    sharey=True,
+    layout="constrained",
+)
 for ax, member in zip(axes, SHOWN, strict=True):
     image = ax.imshow(
         np.angle(E_out[member]),
         extent=EXTENT_MM,
-        cmap="twilight",
+        cmap="twilight_shifted",
         vmin=-np.pi,
         vmax=np.pi,
     )
     ax.set_title(
-        rf"$n_2$ = {n2[member] * N2_SCALE:.2f}$\times10^{{-9}}$ m$^2$/W, "
-        rf"$\phi(0)$ = {measured[member]:.1f} rad",
-        fontsize=9,
+        rf"$n_2 = {n2[member] * N2_SCALE:.1f}$"
+        + "\n"
+        + rf"$\phi(0) = {measured[member]:.1f}$ rad"
     )
     ax.set_xlabel("x (mm)")
 axes[0].set_ylabel("y (mm)")
-colorbar = fig.colorbar(image, ax=axes, label="Phase (rad)", ticks=[-np.pi, 0, np.pi])
+colorbar = fig.colorbar(
+    image, ax=axes, label="Phase (rad)", ticks=[-np.pi, 0, np.pi], pad=0.01
+)
 colorbar.set_ticklabels([r"$-\pi$", "0", r"$\pi$"])
-fig.suptitle(f"Ten simulations from one batched run, {L_CELL * CM_PER_M:.0f} cm cell")
+_figures.letter_panels(axes)
 
 # %%
 # The on-axis phase of all ten against the closed form above.
 
-fig, ax = plt.subplots(figsize=(6, 4), layout="constrained")
+fig, ax = plt.subplots(layout="constrained")
 ax.plot(n2 * N2_SCALE, measured, "o", label="one batched run")
 ax.plot(n2 * N2_SCALE, predicted, color="k", label="thin medium, closed form")
 ax.set_xlabel(r"$n_2$ (10$^{-9}$ m$^2$/W)")

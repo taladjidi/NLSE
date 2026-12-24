@@ -61,6 +61,7 @@ so this one simply runs on past the cell to :math:`\tau = 100` and watches.
    when it reduces the step.
 """
 
+import _figures
 import matplotlib.pyplot as plt
 import matplotlib.style
 import numpy as np
@@ -69,7 +70,7 @@ from NLSE import NLSE
 from scipy.integrate import solve_ivp
 from scipy.optimize import brentq
 
-matplotlib.style.use("NLSE.lkb")
+matplotlib.style.use(_figures.STYLE)
 
 # %%
 # The experiment's parameters, from the supplementary material.
@@ -291,8 +292,8 @@ else:
 # family into the rarefaction-pulse half -- and then reappear. The shaded
 # stretch is where the field carries no circulation at all.
 
-fig, ax = plt.subplots(figsize=(7.2, 4.2), layout="constrained")
-ax.plot(taus[paired], gaps[paired], "o", ms=4, label=r"vortex pair, $\Delta r$")
+fig, ax = plt.subplots(figsize=(_figures.MIDDLE_COLUMN, 3), layout="constrained")
+ax.plot(taus[paired], gaps[paired], "o", label=r"vortex pair, $\Delta r$")
 if (~paired).any():
     ax.axvspan(
         taus[~paired][0],
@@ -301,21 +302,19 @@ if (~paired).any():
         alpha=0.15,
         label="no circulation (rarefaction pulse)",
     )
-ax.axvline(L_CELL / Z_NL, color="gray", ls="--", lw=1.1)
+ax.axvline(L_CELL / Z_NL, color="gray", ls="--", lw=0.8)
 ax.annotate(
     "end of the\n20 cm cell",
     xy=(L_CELL / Z_NL, 0.82),
     xycoords=("data", "axes fraction"),
     xytext=(6, 0),
     textcoords="offset points",
-    fontsize=9,
     color="gray",
 )
-ax.set_xlabel(r"$\tau = z / z_{NL}$")
-ax.set_ylabel(r"separation $\Delta r / \xi$")
+ax.set_xlabel(r"$\tau = z / z_\mathrm{NL}$")
+ax.set_ylabel(r"Separation $\Delta r / \xi$")
 ax.set_ylim(0, 5.4)  # headroom for the insets
-ax.set_title("The circulation dies, and comes back", pad=26)
-ax.legend(fontsize=9, loc="lower right")
+ax.legend(loc="lower right")
 
 
 def crop_phase(frame, half=7):
@@ -355,13 +354,13 @@ during = int(np.argmax(~paired) + np.argmin(~paired[np.argmax(~paired) :]) // 2)
 after = len(frames) - 4
 for position, frame, label in (
     (0.02, before, "pair"),
-    (0.36, during, "rarefaction pulse"),
+    (0.32, during, "rarefaction pulse"),
     (0.70, after, "pair again"),
 ):
     inset = ax.inset_axes([position, 0.60, 0.17, 0.28])
     inset.imshow(crop_phase(frame), cmap="twilight_shifted", vmin=-np.pi, vmax=np.pi)
     inset.set_xticks([]), inset.set_yticks([])
-    inset.set_title(rf"$\tau={taus[frame]:.0f}$, {label}", fontsize=7.5)
+    inset.set_title(rf"$\tau={taus[frame]:.0f}$" + f"\n{label}", fontsize=6)
 plt.show()
 
 # %%
@@ -377,7 +376,7 @@ plt.show()
 #    <https://arxiv.org/abs/2501.08383>`_ (Phys. Rev. Lett. **134**, 233401),
 #    `CC BY 4.0 <https://creativecommons.org/licenses/by/4.0/>`_.
 #
-# And the thing itself. Density on the left, phase on the right, with any
+# And the thing itself. Density in (a), phase in (b), with any
 # circulations circled: watch the two dark cores approach, merge into a single
 # dip whose phase is smooth all the way round, and then separate again with
 # the circulation restored.
@@ -404,7 +403,9 @@ def normalised(field):
     return density / density.max()
 
 
-fig, axs = plt.subplots(1, 2, figsize=(9.6, 4.8), layout="constrained")
+fig, axs = plt.subplots(
+    1, 2, figsize=(_figures.WIDE_COLUMN, 1.9), sharey=True, layout="constrained"
+)
 density = axs[0].imshow(
     normalised(frames[0]),
     cmap="viridis",
@@ -426,14 +427,16 @@ phase = axs[1].imshow(
 # advect each other, and the whole reason they can annihilate.
 marks = {
     sign: [
-        ax.plot([], [], "o", mfc="none", mec=colour, ms=11, mew=1.8)[0] for ax in axs
+        ax.plot([], [], "o", mfc="none", mec=colour, ms=5.5, mew=0.8)[0] for ax in axs
     ]
     for sign, colour in ((+1, "tab:red"), (-1, "tab:blue"))
 }
-for ax, label in zip(axs, ("density", "phase")):
+for ax, label in zip(axs, ("Density", "Phase")):
     ax.set_xlim(-45, 45), ax.set_ylim(-30, 30)
     ax.set_xlabel(r"$x/\xi$"), ax.set_ylabel(r"$y/\xi$")
     ax.set_title(label)
+axs[1].label_outer()
+_figures.letter_panels(axs)
 
 
 def show(frame):
@@ -447,7 +450,7 @@ def show(frame):
         for artist in artists:
             artist.set_data(simu.X[cols[here]] / XI, simu.Y[rows[here]] / XI)
     state = "vortex pair" if len(cols) == 2 else "rarefaction pulse"
-    fig.suptitle(rf"$\tau = {taus[frame]:.0f}$   --   {state}")
+    fig.suptitle(rf"$\tau = {taus[frame]:.0f}$, {state}")
     return (density, phase, *(a for pair in marks.values() for a in pair))
 
 

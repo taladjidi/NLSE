@@ -51,13 +51,14 @@ The perturbation only varies along one transverse direction, so this runs on
 ``CNLSE_1d`` and the whole page costs a few seconds.
 """
 
+import _figures
 import matplotlib.pyplot as plt
 import matplotlib.style
 import numpy as np
 from NLSE import CNLSE_1d
 from scipy.constants import c as c_light, epsilon_0
 
-matplotlib.style.use("NLSE.lkb")
+matplotlib.style.use(_figures.STYLE)
 
 
 # Density then spin, in the cycle's order: the paper's Fig. 5 draws them so.
@@ -287,53 +288,49 @@ for i0, cd, cs in zip(intensities, measured["density"], measured["spin"]):
     cd0, cs0 = speeds(i0)
     print(f"{i0 / I_SAT:8.2f} {cd:10.3e} {cd0:10.3e} {cs:10.3e} {cs0:10.3e}")
 
-fig, ax = plt.subplots(figsize=(6.8, 4.6), layout="constrained")
+fig, ax = plt.subplots(figsize=(_figures.MIDDLE_COLUMN, 3), layout="constrained")
 ax.plot(
     grid / I_SAT,
     c_d_grid * 1e3,
     "-",
-    label=r"density, $\sqrt{(|n_2|+|n_{12}|)I_0/2}\,/\,(1+I_0/I_{sat})$",
+    label=r"density, $\sqrt{(|n_2|+|n_{12}|)I_0/2}\,/\,(1+I_0/I_\mathrm{sat})$",
 )
 ax.plot(
     grid / I_SAT,
     c_s_grid * 1e3,
     "-",
-    label=r"spin, $\sqrt{(|n_2|-|n_{12}|)I_0/2/(1+I_0/I_{sat})}$",
+    label=r"spin, $\sqrt{(|n_2|-|n_{12}|)I_0/2/(1+I_0/I_\mathrm{sat})}$",
 )
 ax.set_prop_cycle(None)  # the points take their curve's entry of the cycle
 ax.plot(
     intensities / I_SAT,
     measured["density"] * 1e3,
     MARKERS["density"],
-    ms=7,
     label="density, measured",
 )
 ax.plot(
     intensities / I_SAT,
     measured["spin"] * 1e3,
     MARKERS["spin"],
-    ms=7,
     label="spin, measured",
 )
-ax.axvline(CROSSING, color="gray", ls="--", lw=1.1)
+ax.axvline(CROSSING, color="gray", ls="--", lw=0.8)
 ax.annotate(
-    f"branches cross\nat {CROSSING:.2f} $I_{{sat}}$",
+    f"branches cross\nat {CROSSING:.2f} $I_\\mathrm{{sat}}$",
     xy=(CROSSING, 0.45),
     xycoords=("data", "axes fraction"),
     xytext=(8, 0),
     textcoords="offset points",
     va="center",
-    fontsize=9,
     color="gray",
 )
-ax.set_xlabel(r"$I_0 / I_{sat}$")
-ax.set_ylabel(r"sound speed $\times 10^{3}$")
-ax.set_title("Saturation reverses which mode is faster")
-ax.legend(fontsize=8)
+ax.set_xlabel(r"$I_0 / I_\mathrm{sat}$")
+ax.set_ylabel(r"Sound speed ($10^{-3}\,c$)")
+ax.legend()
 plt.show()
 
 # %%
-# And the dispersion itself, at an intensity past the crossing, which is the
+# And the dispersion itself, at :math:`I_0 = 2\,I_{sat}`, past the crossing: the
 # quantity the Bragg spectroscopy actually returns. Both branches are
 # measured at several wavenumbers and compared with the closed form; the
 # free-particle term :math:`k^2/2k_0` is common to both, so everything that
@@ -349,7 +346,7 @@ for index, mode in enumerate(MARKERS):
     omegas = [measure(i0, mode, k_xi=k_xi, periods=10)[0] for k_xi in k_values]
     branches[mode] = (c_theory, xi, omegas)
 
-fig, ax = plt.subplots(figsize=(6.8, 4.6), layout="constrained")
+fig, ax = plt.subplots(figsize=(_figures.MIDDLE_COLUMN, 3), layout="constrained")
 for mode, (c_theory, xi, _) in branches.items():
     ax.plot(
         smooth_k_xi,
@@ -359,9 +356,8 @@ for mode, (c_theory, xi, _) in branches.items():
     )
 ax.set_prop_cycle(None)  # the points take their curve's entry of the cycle
 for mode, (_, _, omegas) in branches.items():
-    ax.plot(k_values, omegas, MARKERS[mode], ms=7, label=f"{mode}, measured")
+    ax.plot(k_values, omegas, MARKERS[mode], label=f"{mode}, measured")
 ax.set_xlabel(r"$k\,\xi_d$")
-ax.set_ylabel(r"$\Omega$  (rad/m)")
-ax.set_title(rf"Both branches at $I_0 = {i0 / I_SAT:.0f}\,I_{{sat}}$")
-ax.legend(fontsize=9)
+ax.set_ylabel(r"$\Omega$ (rad/m)")
+ax.legend()
 plt.show()

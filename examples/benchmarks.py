@@ -3,12 +3,13 @@ Benchmarking every backend
 ==========================
 
 Every backend available here against a hand-rolled numpy split step, over a
-range of grid sizes.
+range of grid sizes. The figure shows each one's execution time: lower is better.
 """
 
 import os
 import time
 
+import _figures
 import matplotlib.pyplot as plt
 import matplotlib.style
 import numpy as np
@@ -17,7 +18,7 @@ from NLSE import NLSE, Splitting
 from NLSE.backends import list_available_backends
 from scipy.constants import c, epsilon_0
 
-matplotlib.style.use("NLSE.lkb")
+matplotlib.style.use(_figures.STYLE)
 
 # Propagation step, passed to out_field and used by the plots below.
 DELTA_Z = 1e-4
@@ -138,7 +139,7 @@ for i, size in enumerate(sizes):
             print(f"numpy baseline agrees with the CPU solver to {gap:.1e}")
 np.save(output_path("benchmarks_times.npy"), times)
 np.save(output_path("benchmarks_sizes.npy"), sizes)
-fig, ax = plt.subplots()
+fig, ax = plt.subplots(figsize=(_figures.MIDDLE_COLUMN, 3))
 MARKERS = ["o", "s", "^", "v", "D"]
 for j, label in enumerate([*BACKENDS, "Numpy"]):
     mean = np.mean(times[:, j, :], axis=-1)
@@ -156,8 +157,7 @@ for j, label in enumerate([*BACKENDS, "Numpy"]):
 ax.legend()
 ax.set_xticks(np.log2(sizes).astype(int))
 ax.set_xlabel(r"Size of the system $2^N$")
-ax.set_ylabel("Execution time in s")
-ax.set_title(f"Execution time, lower is better -- {', '.join(BACKENDS)}")
+ax.set_ylabel("Execution time (s)")
 # A backend comparison is only a comparison if there is more than one backend.
 # The documentation runner has no GPU and no OpenCL, so the figure published
 # with these docs has a single bar; say so on it rather than let a reader take
@@ -169,7 +169,6 @@ if len(BACKENDS) == 1:
         f"only {BACKENDS[0]} available here -- run this on a machine with a GPU",
         transform=ax.transAxes,
         ha="center",
-        fontsize=9,
         style="italic",
     )
 ax.set_yscale("log")

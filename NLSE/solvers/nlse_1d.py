@@ -41,7 +41,7 @@ class NLSE_1d(LineGrid):
     # A line's power is per unit length.
     UNITS: ClassVar[dict[str, Unit]] = {**NLSE.UNITS, "power": "W/m"}
     # plot_field's abscissa.
-    _AXIS_LABEL = "Position x in mm"
+    _AXIS_LABEL = "Position x (mm)"
 
     @in_units
     def __init__(
@@ -115,15 +115,15 @@ class NLSE_1d(LineGrid):
         """
         # To the host first: np.abs on a CL array raises.
         A_plot = self._to_plot_array(A_plot, 2)
-        fig, ax = panels(1, 2, (10, 5))
+        fig, ax = panels(1, 2)
         fig.suptitle(self._plot_title(z))
         for line in np.atleast_2d(A_plot):
             ax[0].plot(self.X * MM_PER_M, self._plot_density_scale * np.abs(line) ** 2)
             ax[1].plot(self.X * MM_PER_M, np.unwrap(np.angle(line)))
         ax[0].set_title(r"$|\psi|^2$")
-        ax[0].set_ylabel(r"Intensity $\frac{\epsilon_0 c}{2}|\psi|^2$ in W/cm$^2$")
+        ax[0].set_ylabel(self._plot_density_label)
         ax[1].set_title(r"Phase $\mathrm{arg}(\psi)$")
-        ax[1].set_ylabel(r"Phase arg$(\psi)$")
+        ax[1].set_ylabel("Phase (rad)")
         for a in ax:
             a.set_xlabel(self._AXIS_LABEL)
         show_if_possible()

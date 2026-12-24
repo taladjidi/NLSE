@@ -289,6 +289,27 @@ and the step divides the error by 3.5 to 4.5, forward and backward. A $\chi$
 frozen at each slab's start divided it by about 2 (measured, in the test's
 notes).
 
+A slab is also a period, and a periodic medium amplifies a wave that diffraction
+turns by $\pi$ over one period: $q^2\ell/2k = \pi$, a transverse wavelength of
+$\sqrt{\lambda\ell}$, 39 µm for 2 mm at 780 nm. The order above does not show it:
+the growth starts from noise, at one wavelength. On a uniform beam with noise of
+$10^{-3}$ in amplitude, whose density should stay flat, the contrast of the density
+(its standard deviation over its mean) reached:
+
+| `slab_length` | $\sqrt{\lambda\ell}$ | grows first | contrast at 7.5 cm | at 10 cm | at 20 cm |
+|---|---|---|---|---|---|
+| 4 mm | 56 µm | 50 to 100 µm | 0.27 | 0.76 | 0.97 |
+| 2 mm | 39 µm | 25 to 50 µm | 0.43 | 0.62 | 0.95 |
+| 1 mm | 28 µm | 25 to 50 µm | 0.10 | 0.59 | 0.98 |
+| 0.5 mm | 20 µm | under 25 µm | 0.0012 | 0.0012 | 0.014 |
+| 0.25 mm | 14 µm | under 25 µm | 0.0013 | 0.0013 | 0.0031 |
+
+(Rubidium at 140 °C, 3 GHz below resonance, at the intensity of 5 W over a disc of
+1 mm radius; 512 × 512 pixels of 6.25 µm, 2,787 steps over 20 cm; measured once, on
+2026-12-24, with NLSE 6.1.0.) So a run whose fine structure matters, such as
+turbulence or anything started with noise, takes a slab of 0.5 mm or less there, and is checked against half that slab. A smooth beam without noise has
+little at that wavelength to amplify, and 2 mm can do.
+
 ## The quasi-discrete Hankel transform
 
 `NLSE_radial` takes the linear step of a cylindrically symmetric field with the

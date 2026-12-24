@@ -64,6 +64,7 @@ wave function comes back: :math:`|\langle\psi(0)|\psi(t)\rangle|/N` at
 finest grid (Fig. 7a), and at :math:`2T` for the disk, up to 0.9986 (Fig. 7b).
 """
 
+import _figures
 import matplotlib.pyplot as plt
 import matplotlib.style
 import numpy as np
@@ -71,7 +72,7 @@ from matplotlib.animation import FuncAnimation
 from NLSE import GPE, Splitting
 from scipy.constants import Boltzmann, atomic_mass, hbar
 
-matplotlib.style.use("NLSE.lkb")
+matplotlib.style.use(_figures.STYLE)
 
 PRECISION_COMPLEX = np.complex64
 
@@ -150,16 +151,14 @@ DISK_RETURNS = 2 / 7  # T, the dashed lines of Fig. 5(d)
 DENSITY_CMAP = "Blues"
 # The animation's inset in axes fractions (x, y, width, height): the top right
 # corner, which neither triangle reaches, its labels clear of the apex at T/4.
-INSET_BOX = (0.7, 0.79, 0.28, 0.18)
+INSET_BOX = (0.68, 0.81, 0.28, 0.17)
 P_RANGE = (0, 1.05)  # the inset's y axis: p is 1 at most
-FIG5_SIZE = (10, 5.6)  # in, the four images over the curve
-CHECKS_SIZE = (10.5, 3.8)  # in, the two checks side by side
-FILM_SIZE = (5.2, 4.6)  # in, the animation
-POINT_SIZE = 4  # pt, the noisy points and the animation's head
+FIG5_SIZE = (_figures.TWO_COLUMNS, 4)  # in, the four images over the curve
+CHECKS_SIZE = (_figures.WIDE_COLUMN, 2.4)  # in, the two checks side by side
+FILM_SIZE = (_figures.ONE_COLUMN, 2.85)  # in, the animation
 CHECK_POINT_SIZE = 3  # pt, the sampled <r^2>
 RETURN_LINE_WIDTH = 0.8  # pt, the dashed lines at the returns
-INSET_LABEL_PAD = 8  # pt, between the inset's axis and its label
-LEGEND_ROOM = 0.2  # of the curve's height, added under it for the legend
+INSET_LABEL_PAD = -5  # pt, the labels sit between the tick labels 0 and 1
 FILM_INTERVAL = 80  # ms between two frames of the animation
 PER_UM2 = 1e-12  # atoms/m^2 to atoms/um^2
 UM = 1e6  # m to um
@@ -605,15 +604,22 @@ def draw_like_fig5(images, times, products, stills, returns, stride, top):
         times[::stride] / PERIOD,
         noisy[::stride],
         "o",
-        ms=POINT_SIZE,
         label="noisy images",
     )
     curve.plot(times / PERIOD, noiseless, "-", label="noiseless")
     curve.plot(times / PERIOD, shot, "-", label="one thermal shot, no camera")
     curve.set(xlabel=r"$t/T$", ylabel=r"$p[n(0), n(t), 1]$")
-    low, high = curve.get_ylim()
-    curve.set_ylim(low - LEGEND_ROOM * (high - low), high)
-    curve.legend(loc="lower center", ncols=len(products))
+    # above the panel, clear of the dashed lines
+    curve.legend(
+        loc="lower center",
+        bbox_to_anchor=(0.5, 1),
+        ncols=len(products),
+        frameon=True,
+        facecolor="white",
+        edgecolor="none",
+        framealpha=1,
+    )
+    _figures.letter_panels((*axes[0], curve))
 
 
 def at_time(times, values, fraction):
@@ -811,9 +817,9 @@ plt.show()
 # %%
 # The two checks
 # --------------
-# Left, :math:`\langle r^2\rangle` of the noiseless runs against the SO(2,1)
+# (a), :math:`\langle r^2\rangle` of the noiseless runs against the SO(2,1)
 # closed form, drawn from the initial state's energy alone: the disk, started
-# with as much trap energy as interaction energy, hardly breathes. Right, the
+# with as much trap energy as interaction energy, hardly breathes. (b), the
 # overlap of the wave function with the initial one, which comes back part way
 # at :math:`T/4` for the inverted triangle (about 0.66 in the paper's Fig. 6b
 # too), and nearly all the way at :math:`T/2` and :math:`T`; the disk's comes
@@ -832,6 +838,7 @@ for shape, label in ((triangle, "closed form"), (disk, None)):
 left.set(xlabel=r"$t/T$", ylabel=r"$\langle r^2\rangle$ (µm$^2$)")
 left.legend()
 right.set(xlabel=r"$t/T$", ylabel=r"$|\langle\psi(0)|\psi(t)\rangle|/N$")
+_figures.letter_panels((left, right))
 plt.show()
 
 # %%
@@ -866,13 +873,14 @@ inset.plot(times, triangle["noiseless"], "-", color="gray")
 inset.set_prop_cycle(None)
 (trace,) = inset.plot([], [], "-")
 inset.set_prop_cycle(None)
-(head,) = inset.plot([], [], "o", ms=POINT_SIZE)
+(head,) = inset.plot([], [], "o")
 inset.set(
     xlim=(0, TRIANGLE_RUN / PERIOD),
-    xticks=(0, 0.5, 1),
+    xticks=(0, 1),
     ylim=P_RANGE,
-    xlabel=r"$t/T$",
+    yticks=(0, 1),
 )
+inset.set_xlabel(r"$t/T$", labelpad=INSET_LABEL_PAD)
 inset.set_ylabel(r"$p$", labelpad=INSET_LABEL_PAD)
 inset.tick_params(labelsize="small")
 

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Changed
+
+- **`plot=True` figures follow the style in force.** Their width is a multiple of
+  `figure.figsize` (13.2 or 9.8 in by default, 15 or 10 before), units are in
+  parentheses, and the Fourier panel is drawn in `inferno`, not a rainbow map.
+- **The gallery's figures follow Nature's rules**, checked at the build
+  (`docs/figure_rules.py`).
+
 ### Fixed
 
 - `DDGPE.plot_field` draws its window, which is in µm, in µm: the axes read 1000

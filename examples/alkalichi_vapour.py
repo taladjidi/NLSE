@@ -28,6 +28,7 @@ first figure shows the output over the whole window, the second its cut
 along y = 0.
 """
 
+import _figures
 import matplotlib.pyplot as plt
 import matplotlib.style
 import numpy as np
@@ -37,9 +38,9 @@ from alkalichi.nonlocal_chi import default_transport, nonlocal_medium
 from alkalichi.pumping import build_pumping_table
 from alkalichi.table import build_chi_table, table_intensities
 from NLSE import NLSE, ChiTable, NonlocalChi
-from NLSE.solvers.nlse import INTENSITY_PER_FIELD_SQUARED
+from NLSE.solvers.nlse import INTENSITY_PER_FIELD_SQUARED, M2_PER_CM2
 
-matplotlib.style.use("NLSE.lkb")
+matplotlib.style.use(_figures.STYLE)
 
 TEMPERATURE = 423.15  # K, 150 C: alkalichi's reference regime (physical system)
 DETUNING = -2.0e9  # Hz from F = 2 to F' = 3 of the 87Rb D2 line (same source)
@@ -50,8 +51,8 @@ SLAB_LENGTH = 1e-3  # m: chi(x, y) is solved again every mm (page on NLSE)
 WINDOW = 12.8e-3  # m, side of the window (page on NLSE)
 N = 128  # pixels a side: 100 um pixels (page on NLSE)
 MM = 1e3  # mm per m, for the axes
-FIGSIZE = (9, 4)  # inches: two panels side by side
-MAPS_FIGSIZE = (9, 7)  # inches: a row of intensity and phase maps per tier
+FIGSIZE = (_figures.WIDE_COLUMN, 2.4)  # inches: two panels side by side
+MAPS_FIGSIZE = (_figures.WIDE_COLUMN, 4.4)  # inches: a row of maps per tier
 PANELS = 2  # a row: intensity, then phase
 
 
@@ -138,7 +139,7 @@ def plot_maps(runs):
         runs (dict): Label to (solver, output field in V/m, chi(0)).
     """
     intensities = {
-        label: INTENSITY_PER_FIELD_SQUARED * np.abs(field) ** 2
+        label: M2_PER_CM2 * INTENSITY_PER_FIELD_SQUARED * np.abs(field) ** 2
         for label, (_, field, _) in runs.items()
     }
     top = max(i.max() for i in intensities.values())  # one scale for both tiers
@@ -152,13 +153,14 @@ def plot_maps(runs):
         shown = ax_i.imshow(
             intensities[label], extent=extent, origin="lower", vmin=0, vmax=top
         )
-        fig.colorbar(shown, ax=ax_i, label=r"I out (W/m$^2$)")
+        fig.colorbar(shown, ax=ax_i, label=r"Intensity (W/cm$^2$)")
         shown = ax_phi.imshow(
             np.angle(field), extent=extent, origin="lower", cmap="twilight_shifted"
         )
-        fig.colorbar(shown, ax=ax_phi, label="phase out (rad)")
+        fig.colorbar(shown, ax=ax_phi, label="Phase (rad)")
         ax_i.set(xlabel="x (mm)", ylabel="y (mm)", title=f"Intensity, {label}")
         ax_phi.set(xlabel="x (mm)", ylabel="y (mm)", title=f"Phase, {label}")
+    _figures.letter_panels(axes[:, 0])
 
 
 def plot_cuts(runs):
@@ -171,11 +173,15 @@ def plot_cuts(runs):
     for label, (simu, field, _) in runs.items():
         cut = field[np.argmin(np.abs(simu.Y))]
         x = simu.X * MM
-        ax_i.plot(x, INTENSITY_PER_FIELD_SQUARED * np.abs(cut) ** 2, label=label)
+        intensity = M2_PER_CM2 * INTENSITY_PER_FIELD_SQUARED * np.abs(cut) ** 2
+        ax_i.plot(x, intensity, label=label)
         ax_phi.plot(x, np.unwrap(np.angle(cut)), label=label)
-    ax_i.set(xlabel="x (mm)", ylabel=r"I out (W/m$^2$)", title="Intensity at y = 0")
-    ax_phi.set(xlabel="x (mm)", ylabel="phase out (rad)", title="Phase at y = 0")
+    ax_i.set(
+        xlabel="x (mm)", ylabel=r"Intensity (W/cm$^2$)", title="Intensity at y = 0"
+    )
+    ax_phi.set(xlabel="x (mm)", ylabel="Phase (rad)", title="Phase at y = 0")
     ax_phi.legend()
+    _figures.letter_panels((ax_i, ax_phi))
 
 
 def main():

@@ -46,6 +46,7 @@ alkalichi is not on PyPI: ``uv sync --group alkalichi`` installs it.
 import itertools
 import time
 
+import _figures
 import matplotlib.pyplot as plt
 import matplotlib.style
 import numpy as np
@@ -86,7 +87,7 @@ from scipy.interpolate import PchipInterpolator
 from scipy.linalg import expm
 from scipy.special import wofz
 
-matplotlib.style.use("NLSE.lkb")
+matplotlib.style.use(_figures.STYLE)
 
 # %%
 # The experiment, from the paper. The section names are those of
@@ -190,9 +191,7 @@ US = 1e6  # s to us
 MM = 1e3  # m to mm
 PS = 1e12  # s to ps
 PER_MILLION = 1e6  # dn in units of 1e-6
-FIG_SIZE = (13, 3.6)  # inches, the S(k) row
-DN_FIG_SIZE = (6.4, 4)  # inches
-LEGEND_FONT_SIZE = 8  # points
+FIG_SIZE = (_figures.TWO_COLUMNS, 1.9)  # inches, the S(k) row
 REFERENCE_LINE_WIDTH = 0.8  # points
 
 I0 = 2 * POWER / (np.pi * WAIST**2)  # W/m^2, peak intensity at the entrance
@@ -994,7 +993,7 @@ assert abs(by_table / by_equations - 1) < TABLE_TOLERANCE, (
 # one: the frozen curve is the steady state at each instant's intensity, which
 # the atoms take about the excited state's lifetime, 26 ns, to reach.
 
-fig, ax = plt.subplots(figsize=DN_FIG_SIZE, layout="constrained")
+fig, ax = plt.subplots(layout="constrained")
 ax.axvspan(0, RISE * NS, color="0.9", label="the rise (assumed)")
 ax.plot(record * NS, dn_frozen * PER_MILLION, "o-", label="frozen ground")
 ax.plot(record * NS, dn_pumped * PER_MILLION, "o-", label="+ pumping")
@@ -1003,7 +1002,7 @@ ax.axhline(DN_PAPER * PER_MILLION, color="k", ls="--", label="Eq. (S6) of the pa
 ax.set_xlabel(r"$t$ (ns)")
 ax.set_ylabel(r"$\Delta n$ at the entrance ($10^{-6}$)")
 ax.set_xlim(0, PULSE * NS)
-ax.legend(fontsize=LEGEND_FONT_SIZE)
+ax.legend()
 plt.show()
 
 # %%
@@ -1278,5 +1277,6 @@ for ax, tau, curve, ode in zip(axes, TAUS, weighted, expected, strict=True):
 for row, eye in zip(np.searchsorted(TAUS, MINIMA_TAUS), MINIMA_BY_EYE, strict=True):
     axes[row].axvline(eye * PER_UM, color="0.6", ls=":", label="Fig. 2(b), by eye")
 axes[0].set_ylabel(r"$S(k)$")
-axes[-1].legend(fontsize=LEGEND_FONT_SIZE)
+axes[0].legend(*axes[-1].get_legend_handles_labels(), loc="upper left", handlelength=1)
+_figures.letter_panels(axes)
 plt.show()

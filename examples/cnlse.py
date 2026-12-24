@@ -16,13 +16,14 @@ two input waists, where free diffraction leaves 38 %. Both beams share one
 saturation intensity: one medium, one denominator. ``n21`` follows ``n12``.
 """
 
+import _figures
 import matplotlib.pyplot as plt
 import matplotlib.style
 import numpy as np
 from NLSE import CNLSE
 from scipy.constants import c, epsilon_0
 
-matplotlib.style.use("NLSE.lkb")
+matplotlib.style.use(_figures.STYLE)
 
 # The two beams and the medium; a 10 cm cell.
 POWER = 4.5  # fluid power in W
@@ -152,7 +153,7 @@ EXTENT = [
     simu.Y.max() * MM_PER_M,
 ]
 fig, (ax_fluid, ax_impurity, ax_cut) = plt.subplots(
-    1, 3, figsize=(13, 3.8), layout="constrained"
+    1, 3, figsize=(_figures.TWO_COLUMNS, 2.2), layout="constrained"
 )
 for ax, intensity, title, cmap in (
     (ax_fluid, FLUID, "Fluid", "viridis"),
@@ -168,16 +169,19 @@ for ax, intensity, title, cmap in (
 
 ROW = N_PTS // 2
 X_MM = simu.X * MM_PER_M
-ax_cut.plot(X_MM, FLUID[ROW], label="fluid")
+ax_cut.plot(X_MM, FLUID[ROW], label="fluid (left axis)")
 ax_cut.set_xlim(-ZOOM * MM_PER_M, ZOOM * MM_PER_M)
 ax_cut.set_xlabel("x (mm)")
 ax_cut.set_ylabel(r"Fluid intensity (W/cm$^2$)")
 ax_cut.set_ylim(bottom=0)
 ax_twin = ax_cut.twinx()
-ax_twin.plot(X_MM, IMPURITY[ROW], color="C1", label="impurity")
-ax_twin.plot(X_MM, FREE[ROW], color="C1", ls="--", label="impurity, medium off")
+ax_twin.plot(X_MM, IMPURITY[ROW], color="C1", label="impurity (right axis)")
+ax_twin.plot(
+    X_MM, FREE[ROW], color="C1", ls="--", label="impurity, medium off (right axis)"
+)
 ax_twin.set_ylabel(r"Impurity intensity (W/cm$^2$)")
 ax_twin.set_ylim(bottom=0)
 ax_cut.set_title("Cut at y = 0")
 fig.legend(loc="outside lower center", ncols=3)
+_figures.letter_panels((ax_fluid, ax_impurity, ax_cut))
 plt.show()

@@ -51,6 +51,7 @@ shatter rather than choose a mode -- and its coefficient is only known to
 order unity, which is about the size of the discrepancy.
 """
 
+import _figures
 import matplotlib.pyplot as plt
 import matplotlib.style
 import numpy as np
@@ -58,7 +59,7 @@ from matplotlib.animation import FuncAnimation
 from NLSE import CNLSE
 from scipy.constants import c, epsilon_0
 
-matplotlib.style.use("NLSE.lkb")
+matplotlib.style.use(_figures.STYLE)
 
 # --- the two fluids ---------------------------------------------------------
 WVL = 780e-9
@@ -219,9 +220,11 @@ band = slice(2, 25)
 measured = int(modes[band][np.argmax(spectrum[band])])
 print(f"mode selected {measured}, predicted {M_FAST:.1f}")
 
-fig, (left, right) = plt.subplots(1, 2, figsize=(10.5, 4.0), layout="constrained")
+fig, (left, right) = plt.subplots(
+    1, 2, figsize=(_figures.WIDE_COLUMN, 2.4), layout="constrained"
+)
 
-left.semilogy(taus, corrugations, "o", ms=4, label="simulated")
+left.semilogy(taus, corrugations, "o", label="simulated")
 # Fit the exponential stage only. It begins once the seeded interface has
 # relaxed to its own width -- the flat stretch at the start is that
 # relaxation, not the instability -- and here it runs to the end, the fingers
@@ -237,17 +240,20 @@ if grows.sum() > 2:
         label=rf"fit, $\gamma = {slope:.0f}\,\mathrm{{m^{{-1}}}}$",
     )
     print(f"measured growth {slope:.1f} /m against {GAMMA:.1f} predicted")
-left.set_xlabel(r"$\tau = z/z_{NL}$")
-left.set_ylabel(r"interface corrugation $/\,\xi$")
-left.set_title("the ring roughens")
-left.legend(fontsize=8)
+left.set_xlabel(r"$\tau = z/z_\mathrm{NL}$")
+left.set_ylabel(r"Corrugation $/\,\xi$")
+left.set_title("Ring roughening")
+left.set_yticks([3, 5, 10], labels=["3", "5", "10"])
+left.yaxis.set_minor_formatter("")
+left.legend()
 
-right.plot(modes[band], spectrum[band], "o-", ms=4)
+right.plot(modes[band], spectrum[band], "o-")
 right.axvline(M_FAST, ls="--", color="#333333", label=rf"predicted $m={M_FAST:.1f}$")
-right.set_xlabel("azimuthal mode number")
-right.set_ylabel("amplitude of the interface (a.u.)")
-right.set_title(f"mode selection: {measured} fingers")
-right.legend(fontsize=8)
+right.set_xlabel("Azimuthal mode number")
+right.set_ylabel("Interface amplitude (a.u.)")
+right.set_title(f"Mode selection: {measured} fingers")
+right.legend()
+_figures.letter_panels((left, right))
 plt.show()
 
 # %%
@@ -268,20 +274,23 @@ def composite(pair):
 
 
 EXTENT = [simu.X[0] * 1e3, simu.X[-1] * 1e3, simu.Y[0] * 1e3, simu.Y[-1] * 1e3]
-fig, axes = plt.subplots(1, 3, figsize=(11.5, 4.1), layout="constrained")
+fig, axes = plt.subplots(
+    1, 3, figsize=(_figures.TWO_COLUMNS, 2.8), sharey=True, layout="constrained"
+)
 for ax, frame in zip(axes, (0, len(frames) // 2, len(frames) - 1)):
     ax.imshow(composite(frames[frame]), origin="lower", extent=EXTENT)
     radius = np.nanmean(interface_radius(*frames[frame]))
     ax.set_title(rf"$\tau = {taus[frame]:.0f}$, ring at {radius * 1e3:.2f} mm")
     ax.set_xlabel("$x$ (mm)")
 axes[0].set_ylabel("$y$ (mm)")
+_figures.letter_panels(axes)
 plt.show()
 
 # %%
 # The whole propagation
 # ---------------------
 
-fig, ax = plt.subplots(figsize=(5.2, 5.2), layout="constrained")
+fig, ax = plt.subplots(figsize=(_figures.ONE_COLUMN, 3.5), layout="constrained")
 picture = ax.imshow(composite(frames[0]), origin="lower", extent=EXTENT)
 ax.set_xlabel("$x$ (mm)"), ax.set_ylabel("$y$ (mm)")
 

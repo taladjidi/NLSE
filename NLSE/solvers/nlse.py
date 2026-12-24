@@ -119,6 +119,11 @@ _NON_INTERACTIVE_BACKENDS = frozenset(
 PHASE_STYLE = {"cmap": "twilight_shifted", "vmin": -np.pi, "vmax": np.pi}
 # Axis labels of a transverse-plane panel, extents in mm.
 XY_MM_LABELS = ("x (mm)", "y (mm)")
+# Width of a plot of two and of three columns, over the style's figure width:
+# 136 and 183 mm where a style draws 89.
+PLOT_WIDTHS = {2: 136 / 89, 3: 183 / 89}
+# A panel's height over its column's width: the colour bar takes the rest.
+PANEL_HEIGHT = 0.85
 
 
 def show_if_possible() -> bool:
@@ -135,22 +140,26 @@ def show_if_possible() -> bool:
     return True
 
 
-def panels(rows: int, columns: int, figsize: tuple[float, float]) -> tuple[Any, Any]:
+def panels(rows: int, columns: int) -> tuple[Any, Any]:
     """Return a new constrained figure and its axes, as ``plt.subplots``.
+
+    Its size follows the style in force: a multiple of ``figure.figsize``'s width,
+    ``PANEL_HEIGHT`` as high as its columns are wide.
 
     pyplot loads here, at the first plot: it is a third of the package's import time.
 
     Args:
         rows (int): Rows of axes.
         columns (int): Columns of axes.
-        figsize (tuple): Width and height of the figure in inches.
 
     Returns:
         tuple: The figure and its axes.
     """
     import matplotlib.pyplot as plt
 
-    return plt.subplots(rows, columns, layout="constrained", figsize=figsize)
+    width = PLOT_WIDTHS[columns] * plt.rcParams["figure.figsize"][0]
+    size = (width, PANEL_HEIGHT * width * rows / columns)
+    return plt.subplots(rows, columns, layout="constrained", figsize=size)
 
 
 def plot_panel(
@@ -1517,7 +1526,7 @@ class NLSE(Propagator, StepSize, ChiRun, RungeKutta4):
             z (float): Propagation distance, in this solver's axis units.
         """
         A_plot = self._to_plot_array(A_plot, 2)
-        fig, ax = panels(1, 3, (15, 5))
+        fig, ax = panels(1, 3)
         fig.suptitle(self._plot_title(z))
         ext_real = [
             np.min(self.X) * MM_PER_M,
@@ -1561,7 +1570,7 @@ class NLSE(Propagator, StepSize, ChiRun, RungeKutta4):
             "Fourier space",
             (r"$k_x$ (mm$^{-1}$)", r"$k_y$ (mm$^{-1}$)"),
             "Amplitude (a.u.)",
-            cmap="nipy_spectral",
+            cmap="inferno",
         )
         show_if_possible()
 

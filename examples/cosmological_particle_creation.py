@@ -66,6 +66,7 @@ healing length, :math:`1/(k_0\xi)^2`. The same pulse through the vapour
 itself, absorption included, is :doc:`cosmological_particle_creation_vapour`.
 """
 
+import _figures
 import matplotlib.pyplot as plt
 import matplotlib.style
 import numpy as np
@@ -81,7 +82,7 @@ from _twa import (
 )
 from scipy.constants import c, hbar
 
-matplotlib.style.use("NLSE.lkb")
+matplotlib.style.use(_figures.STYLE)
 
 # %%
 # The experiment, from the paper. The section names are those of
@@ -112,9 +113,7 @@ K_SHOWN = 0.07e6  # 1/m, the half-width of the images, as in Fig. 2(a)
 S_RANGE = (0.4, 1.9)  # the grey scale of the images, S at 153 ps spans 0.51-1.87
 PER_UM = 1e-6  # 1/m to 1/um
 PS = 1e12  # s to ps
-MM_PER_M = 1e3  # mm in a metre
-FIG_SIZE = (13, 5.6)  # inches
-LEGEND_FONT_SIZE = 8  # points
+FIG_SIZE = (_figures.TWO_COLUMNS, 3.2)  # inches
 REFERENCE_LINE_WIDTH = 0.8  # points, the closed form's curve
 # The mean of z^2 over every shell of every time, z = (simulated - predicted)
 # / its standard error, is 1 if they agree. Its standard deviation would be
@@ -189,13 +188,16 @@ assert abs(chi2 - 1) < band, f"S(k) is off the closed form: mean z^2 = {chi2:.3f
 #    Fig. 2 of Steinhauer et al., `Nat. Commun. 13, 2890 (2022)
 #    <https://doi.org/10.1038/s41467-022-30603-1>`_, CC BY 4.0.
 #
-# The simulation, at five of those times: :math:`S(k_x, k_y)` averaged over
-# the batch, and its shells against the closed form averaged over the same
-# shells (black), the curve the check above asserts.
+# The simulation, at five of those times, the pairs of the two quenches 10 mm
+# apart: (a) :math:`S(k_x, k_y)` averaged over one batch of 32 realisations,
+# and (b) its shells against the closed form averaged over the same shells
+# (black), the curve the check above asserts.
 
 extent = np.array([-1, 1, -1, 1]) * K_SHOWN * PER_UM
 crop = int(K_SHOWN / spacing)
-fig, axes = plt.subplots(2, TAUS.size, figsize=FIG_SIZE, layout="constrained")
+fig, axes = plt.subplots(
+    2, TAUS.size, figsize=FIG_SIZE, sharey="row", layout="constrained"
+)
 for column, (tau, spectrum, shells_s) in enumerate(
     zip(TAUS, spectra, measured, strict=True)
 ):
@@ -220,13 +222,10 @@ for column, (tau, spectrum, shells_s) in enumerate(
         label="Bogoliubov",
     )
     axes[1, column].set_xlabel(r"$k$ (µm$^{-1}$)")
-    axes[1, column].set_ylim(0, None)
 axes[0, 0].set_ylabel(r"$k_y$ (µm$^{-1}$)")
+axes[1, 0].set_ylim(0, None)
 axes[1, 0].set_ylabel(r"$S(k)$")
-axes[1, 0].legend(fontsize=LEGEND_FONT_SIZE)
+axes[1, 0].legend(handlelength=1)
 fig.colorbar(image, ax=axes[0], label=r"$S(k_x, k_y)$")
-fig.suptitle(
-    f"{N_SHOTS} realisations, one batch: the pairs of the two quenches, "
-    f"{L_CELL * MM_PER_M:.0f} mm apart"
-)
+_figures.letter_panels([axes[0, 0], *axes[1]])
 plt.show()

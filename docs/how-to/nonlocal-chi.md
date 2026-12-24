@@ -37,6 +37,11 @@ and `defect_range` for two beams): alkalichi reads chi of a brighter intensity
 at the table's top node, and `NonlocalChi` warns at the first solve of a run
 where that happens.
 
+A run with noise or fine structure needs a short slab: chi held over 1 mm or more
+amplifies waves of a few tens of micrometres ([the lagged
+midpoint](../numerical_methods.md#the-lagged-midpoint-of-nonlocalchi)). Compare a
+run with one at half the slab.
+
 ## Solve chi on a coarser grid
 
 A solve costs about its box's pixels, and the box follows the medium's pixel.

@@ -26,6 +26,7 @@ alkalichi is installed by ``uv sync --group alkalichi``. The fits are kept in
 import importlib.metadata
 import time
 
+import _figures
 import matplotlib.pyplot as plt
 import matplotlib.style
 import numpy as np
@@ -43,7 +44,7 @@ from alkalichi.pumping import build_pumping_table
 from NLSE import NLSE_radial, NonlocalChi
 from scipy.optimize import minimize
 
-matplotlib.style.use("NLSE.lkb")
+matplotlib.style.use(_figures.STYLE)
 
 L_CELL = 0.2  # m of vapour: a 20 cm cell (the paper)
 # Hz from F = 2 to F' = 3 of the 87Rb D2 line: two values that fit alike; the
@@ -69,8 +70,7 @@ REFINED_TOL = 6e-3  # max change on FINE: twice the 3.1e-3 the page prints
 MM = 1e3  # mm per m
 GHZ = 1e9  # Hz per GHz
 KELVIN = 273.15  # K at 0 C
-FIGSIZE = (8, 7)  # inches: profile above, residual below
-HISTORY_FIGSIZE = (7, 4)  # inches
+FIGSIZE = (_figures.MIDDLE_COLUMN, 3.8)  # inches: profile above, residual below
 BAND_ALPHA = 0.3  # opacity of the runs' spread band
 # sphinx-gallery defines no __file__: the page names its own source.
 SOURCE = OUTPUT_DIR.parent / "fluid_profile_fit.py"
@@ -252,27 +252,29 @@ assert 2 * BOUNDS[0][1] / (np.pi * np.square(BOUNDS[1][0] / MM)) < TABLE_TOP, (
 )
 
 # %%
-# The profiles above, what the fits leave of the runs' mean below: inside the
+# (a) the profiles, (b) what the fits leave of the runs' mean: inside the
 # band, the fits do no worse than the runs differ from each other.
-fig, axs = plt.subplots(2, 1, sharex=True, figsize=FIGSIZE)
-for detuning, found in zip(DETUNINGS, fits):
-    axs[0].plot(r * MM, found["model"], label=f"fit at {detuning / GHZ:.4g} GHz")
-    axs[1].plot(r * MM, found["model"] - data)
-axs[0].plot(r * MM, fits[0]["start"], "--", label="start")
+fig, axs = plt.subplots(2, 1, sharex=True, figsize=FIGSIZE, layout="constrained")
+for detuning, found, style in zip(DETUNINGS, fits, ("-", "--")):
+    label = rf"fit at ${detuning / GHZ:.4g}$ GHz"
+    axs[0].plot(r * MM, found["model"], style, label=label)
+    axs[1].plot(r * MM, found["model"] - data, style)
+axs[0].plot(r * MM, fits[0]["start"], ":", label="start")
 # the runs last and underneath: a gray line takes a place in the cycle too
 axs[0].plot(r * MM, runs.T, color="gray", zorder=1, label=["the two runs", "_"])
 axs[1].axhspan(-spread, spread, color="gray", alpha=BAND_ALPHA, label="between runs")
-axs[1].set_xlabel("r (mm)")
+axs[1].set_xlabel("$r$ (mm)")
 axs[0].set_ylabel("intensity (top ring = 1)")
-axs[1].set_ylabel("fit - data")
+axs[1].set_ylabel(r"fit $-$ data")
 axs[0].legend()
 axs[1].legend()
+_figures.letter_panels(axs)
 
 # %%
 # The rms of every solve: Nelder-Mead goes under the runs' own spread.
-fig, ax = plt.subplots(figsize=HISTORY_FIGSIZE)
+fig, ax = plt.subplots(layout="constrained")
 for detuning, found in zip(DETUNINGS, fits):
-    ax.plot(found["history"], label=f"{detuning / GHZ:.4g} GHz")
+    ax.plot(found["history"], label=rf"${detuning / GHZ:.4g}$ GHz")
 ax.axhline(spread, color="gray", label="between the two runs")
 ax.set_yscale("log")
 ax.set_xlabel("solve")

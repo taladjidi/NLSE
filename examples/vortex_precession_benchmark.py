@@ -16,6 +16,7 @@ the work between the cells being compared.
 import os
 import time
 
+import _figures
 import matplotlib.pyplot as plt
 import matplotlib.style
 import numpy as np
@@ -23,7 +24,7 @@ from _output import output_path
 from NLSE import NLSE, Splitting
 from NLSE.backends import list_available_backends
 
-matplotlib.style.use("NLSE.lkb")
+matplotlib.style.use(_figures.STYLE)
 
 
 def vortex(x, y, xi=10e-6, ell=1):
@@ -128,7 +129,7 @@ for b, backend in enumerate(BACKENDS):
 # the reader to open a .npy. Best of the repeats, which is the figure least
 # disturbed by whatever else the machine was doing.
 best = ts.min(axis=2)
-fig, ax = plt.subplots(figsize=(7, 4), constrained_layout=True)
+fig, ax = plt.subplots(figsize=(_figures.MIDDLE_COLUMN, 3), constrained_layout=True)
 width = 0.8 / len(BACKENDS)
 offsets = np.arange(len(sizes))
 for b, backend in enumerate(BACKENDS):
@@ -136,9 +137,8 @@ for b, backend in enumerate(BACKENDS):
 ax.set_xticks(offsets + width * (len(BACKENDS) - 1) / 2)
 ax.set_xticklabels([str(size) for size in sizes])
 ax.set_yscale("log")
-ax.set_xlabel("grid size")
-ax.set_ylabel("time for the propagation (s)")
-ax.set_title(f"Vortex precession, best of {navg} -- {', '.join(BACKENDS)}")
+ax.set_xlabel("Grid size")
+ax.set_ylabel(f"Time for the propagation (s), best of {navg}")
 # A backend comparison is only a comparison if there is more than one backend.
 # The documentation runner has no GPU and no OpenCL, so the figure published
 # with these docs has a single bar; say so on it rather than let a reader take
@@ -150,7 +150,6 @@ if len(BACKENDS) == 1:
         f"only {BACKENDS[0]} available here -- run this on a machine with a GPU",
         transform=ax.transAxes,
         ha="center",
-        fontsize=9,
         style="italic",
     )
 ax.legend()
