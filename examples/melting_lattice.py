@@ -80,7 +80,7 @@ RHO_FLOOR = 1e-12  # m, the least distance divided by, at a vortex's own point
 
 # of the positions: the fluid contracts by about 2 %, the order is its best over them
 SCALES = np.linspace(0.95, 1.05, 41)
-RANDOM_DRAWS = 20  # permutations of the charges, for the order at random
+RANDOM_DRAWS = 20  # permutations of the charges, for the levels of chance
 RANDOM_SEED = 0  # of those permutations
 # in units of 1 / sqrt(n), the spread of a random sum: the entrance's order
 ORDER_TOLERANCE = 3
@@ -278,22 +278,22 @@ def launched_order(patch):
     return perfect * np.exp(-((np.pi * DISORDER / patch) ** TWICE))
 
 
-def random_order(positions, charges, patch):
-    """Return the mean order of the same charges placed at random.
+def mean_at_random(statistic, positions, charges):
+    """Return the mean of a statistic of the same charges placed at random.
 
     Args:
+        statistic (callable): Takes the positions and the charges.
         positions (ndarray): ``(n, 2)`` positions in m.
         charges (ndarray): ``(n,)`` charges.
-        patch (int): The arrangement's patch.
 
     Returns:
-        float: ``order`` over RANDOM_DRAWS permutations of the charges, mean.
+        ndarray: ``statistic`` over RANDOM_DRAWS permutations of the charges, mean.
     """
     rng = np.random.default_rng(RANDOM_SEED)
     draws = [
-        order(positions, rng.permutation(charges), patch) for _ in range(RANDOM_DRAWS)
+        statistic(positions, rng.permutation(charges)) for _ in range(RANDOM_DRAWS)
     ]
-    return np.mean(draws)
+    return np.mean(draws, axis=0)
 
 
 def flow_mach(patch, square):
@@ -447,21 +447,6 @@ def shares(positions, charges):
     return PAIR * len(found.dipoles) / count, sizes[sizes >= PAIR].sum() / count
 
 
-def random_dipoles(positions, charges):
-    """Return the mean share in dipoles of the same charges placed at random.
-
-    Args:
-        positions (ndarray): ``(n, 2)`` positions in m.
-        charges (ndarray): ``(n,)`` charges.
-
-    Returns:
-        float: The share in dipoles over RANDOM_DRAWS permutations, mean.
-    """
-    rng = np.random.default_rng(RANDOM_SEED)
-    draws = [shares(positions, rng.permutation(charges)) for _ in range(RANDOM_DRAWS)]
-    return np.mean([dipoles for dipoles, _ in draws])
-
-
 # %%
 # The reads
 # ---------
@@ -586,20 +571,25 @@ def station_statistics(run, patch):
         patch (int): Its arrangement.
 
     Returns:
-        dict: ``order`` and ``random`` (the order at random) over the launched
-        one, ``count``, ``dipoles``, ``chance`` (the dipoles at random) and
-        ``clusters``, one value a station.
+        dict: ``order`` and ``random order`` over the launched
+        one, ``count``, ``dipoles``, ``random dipoles`` and ``clusters``, one
+        value a station.
     """
     found = [at_station(run, n) for n in range(STATIONS + 1)]
     paired = np.array([shares(*vortices_there) for vortices_there in found])
     return {
         "order": np.array([order(p, q, patch) for p, q in found])
         / launched_order(patch),
-        "random": np.array([random_order(p, q, patch) for p, q in found])
+        "random order": np.array(
+            [
+                mean_at_random(functools.partial(order, patch=patch), p, q)
+                for p, q in found
+            ]
+        )
         / launched_order(patch),
         "count": np.array([len(q) for _, q in found]),
         "dipoles": paired[:, 0],
-        "chance": np.array([random_dipoles(p, q) for p, q in found]),
+        "random dipoles": np.array([mean_at_random(shares, p, q)[0] for p, q in found]),
         "clusters": paired[:, 1],
     }
 
@@ -620,7 +610,7 @@ def stacked_statistics(runs):
     ]
     stacked = {
         name: np.array([[seed[name] for seed in per_seed] for per_seed in each])
-        for name in ("order", "random", "count", "dipoles", "chance", "clusters")
+        for name in each[0][0]
     }
     stacked["compressible"] = np.array(
         [[run["compressible"] for run in per_seed] for per_seed in runs]
@@ -704,15 +694,18 @@ plt.show()
 # The 2 x 2 patches are down to chance by :math:`\tau \simeq 10`, the 3 x 3 ones at
 # the exit, :math:`\tau = 11.7`.
 #
-# The two that melt do not do it alike. Between the 2 x 2 patches vortices meet and
-# vanish: some 560 become 395 by :math:`\tau = 7.6`, and a few new ones bring them to 459
-# at the exit. Between the 3 x 3 patches the flow is faster than sound and makes
-# vortices, up to 809, with 746 left at the exit. The compressible share grows to
-# 0.53 and 0.42, against 0.12 in the alternating lattice.
+# The two patched lattices do not melt alike. With 2 x 2 patches the number of vortices
+# falls, from some 560 to 395 by :math:`\tau = 7.6`, and recovers to 459 at the exit.
+# With 3 x 3 patches, whose flow starts faster than sound, it rises, up to 809, with
+# 746 left at the exit. Sound takes a larger share of the flow's energy: 0.53 and 0.42
+# at the exit, against 0.12 in the alternating lattice.
 #
 # Both end as pairs. At the exit 93 % and 81 % of the vortices are in dipoles; the
 # same charges dealt at random over the same points would give 42 % and 36 %.
-# The clusters the patches were launched as shrink to 4 % and 10 % of the vortices.
+# The clusters the patches were launched as shrink to 3 % and 10 % of the vortices.
+#
+# So the patched lattices end in a disordered flow of vortex pairs and sound, with no
+# trace left of the launched order.
 
 
 def draw_series(ax, tau, values):
@@ -767,7 +760,7 @@ def melting_figure(tau, values):
     fig, axes = plt.subplots(*MELTING_PANELS, figsize=MELTING_FIGSIZE, sharex=True)
     order_ax, count_ax, energy_ax, pair_ax = axes.flat
     draw_series(order_ax, tau, values["order"])
-    for n, per_seed in enumerate(values["random"]):
+    for n, per_seed in enumerate(values["random order"]):
         order_ax.plot(
             tau,
             per_seed.mean(axis=0),
@@ -808,13 +801,17 @@ plt.show()
 # :math:`\sqrt{2}\,\pi / md`, the scale of the patches. At the exit the alternating
 # lattice keeps a sixth of its first peak; the two others have none.
 #
-# What is left of these two has a short range. Above 0.15 rad/µm, inside the cores,
-# the spectrum is that of independent vortices. Below, it is weaker, 13 to 18 times at
-# 0.03 rad/µm: each vortex has an opposite one near it, and their flows cancel further
-# out. Turbulence in two dimensions can also gather like charges into large clusters,
-# when it is launched with enough energy at large scales (`Gauthier et al.
-# <https://arxiv.org/abs/1801.06951>`_). Here the charges balance over a few sites
-# from the start, and the pairs win.
+# In these two, each vortex's flow now reaches only a short way. Above 0.15 rad/µm,
+# inside the cores, the spectrum is close to that of independent vortices. Below, it
+# falls well under it, by more than ten times at 0.03 rad/µm. The spectrum is read
+# inside a disc, and the disc accounts for a factor of about two there. The rest comes
+# from the pairs: each vortex has an opposite one near it, and their flows cancel
+# further out.
+#
+# Turbulence in two dimensions can also gather like charges into large clusters, as
+# seen in a stirred atomic superfluid (`Johnstone et al.
+# <https://arxiv.org/abs/1801.06952>`_). Here the charges balance over a few sites from
+# the start, and they end in pairs.
 
 
 def spectra_figure(spectra_read, model, chance):
@@ -878,16 +875,8 @@ print(
 for n, patch in enumerate(PATCHES):
     print(f"patch {patch}: flow over sound {flow_mach(patch, entrance):.2f}")
     for m, seed in enumerate(SEEDS):
-        for name in (
-            "order",
-            "random",
-            "count",
-            "compressible",
-            "dipoles",
-            "chance",
-            "clusters",
-        ):
-            print(f"  seed {seed}, {name}: {np.round(statistics[name][n, m], 3)}")
+        for name, values in statistics.items():
+            print(f"  seed {seed}, {name}: {np.round(values[n, m], 3)}")
 
 for n, patch in enumerate(PATCHES):
     for run in runs[n]:
