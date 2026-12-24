@@ -5,8 +5,8 @@ Coherence and vortex pairs in a noisy held fluid
 A fluid of light launched with noise on it carries waves far from equilibrium. They
 cross, fall out of step, and the fluid settles into a state that looks thermal long
 before it is: it has prethermalized. The news travels at the speed of sound. At each
-depth in the cell the coherence is the new one up to some distance, the light cone,
-and still the launched one beyond it.
+depth in the cell the coherence has settled up to some distance, the light cone.
+Beyond it, the coherence rests on a plateau that falls with depth.
 
 This was measured in a rubidium cell by `Abuzarli et al.
 <https://arxiv.org/abs/2203.07399>`_. The page launches their noise into the fluid
@@ -23,7 +23,7 @@ distance, with an exponent of 1/4 at most (`Nelson and Kosterlitz
 <https://doi.org/10.1103/PhysRevLett.39.1201>`_). Above the transition the pairs of
 vortices come apart and the law turns exponential. The fluid here is not at
 equilibrium, so nothing holds its exponent under 1/4: the experiment found
-:math:`1.7 \pm 0.1` where its law changed.
+:math:`1.7 \pm 0.1` where its law changed, with a noise of longer correlation, 35 µm.
 
 alkalichi is installed by ``uv sync --group alkalichi``.
 """
@@ -106,8 +106,9 @@ SEED_MARKERS = ("o", "s")  # one a seed
 #
 # The fluid enters as :math:`\sqrt{I}\,(1 + \varepsilon\psi)`: :math:`\psi` is
 # complex Gaussian noise of unit variance, whose correlation falls as
-# :math:`\exp(-s^2 / 4\sigma^2)` with :math:`\sigma` = 25 µm, the experiment's. The
-# noise's strength is its variance :math:`\varepsilon^2`.
+# :math:`\exp(-s^2 / 4\sigma^2)` with the distance :math:`s`. The page takes
+# :math:`\sigma` = 25 µm, one of the experiment's two. The noise's strength is its
+# variance :math:`\varepsilon^2`.
 
 
 def noise(variance, seed):
@@ -137,8 +138,10 @@ def noise(variance, seed):
 #
 # The field is read every 3.1 mm. The held fluid's phase is not flat even without
 # noise, so the phase of a quiet run is taken off first. Then :math:`g_1(s)` is the
-# field's correlation at distance :math:`s` over that of its modulus: the edge of the
-# disc drops out, and so does what the noise does to the intensity alone.
+# field's correlation at distance :math:`s` over that of its modulus. The edge of the
+# disc drops out, and so, for weak noise, does what the noise does to the intensity
+# alone. Strong noise hides its phase where it dims the light: :math:`g_1` then
+# reads higher than the phase alone would give.
 
 
 def lens(cut, r):
@@ -287,14 +290,17 @@ def kept_run(variance, seed, cuts, context):
 #
 # A weak wave on a flat fluid is two of Bogoliubov's, going opposite ways. Along the
 # cell they beat: at wavenumber :math:`k` the power in the phase goes as
-# :math:`\cos^2\theta + (m/\Omega)^2 \sin^2\theta`, where
 #
-# .. math:: q = \frac{k^2}{2 k_0}, \quad m = q + 2 k_0 c_s^2, \quad
-#    \Omega = \sqrt{q m}, \quad \theta = \int \Omega\,\mathrm{d}z.
+# .. math:: \sqrt{\frac{m}{m_0}} \left[\cos^2\theta
+#    + \frac{m_0}{q} \sin^2\theta\right], \quad q = \frac{k^2}{2 k_0}, \quad
+#    m = q + 2 k_0 c_s^2, \quad \theta = \int \sqrt{q m}\,\mathrm{d}z,
 #
-# The sum of these waves over the noise's spectrum gives :math:`g_1` with no fitted
-# number. The speed of sound follows the quiet run's intensity along the cell. The
-# form leaves out the ring, the fluid's edge and every effect of one wave on another.
+# where :math:`k_0` is the light's wavenumber, :math:`c_s` the speed of sound in units
+# of that of light, and :math:`m_0` is :math:`m` at the entrance. The speed of sound
+# falls along the cell with the quiet run's intensity, slowly enough for each wave to
+# follow. The sum of these waves over the noise's spectrum gives :math:`g_1` with no
+# fitted number. The form leaves out the ring, the fluid's edge and every effect of one
+# wave on another.
 
 
 def light_cone(quiet):
@@ -327,9 +333,9 @@ def bogoliubov(quiet, variance):
     k = np.linspace(WAVE_MAX / WAVES, WAVE_MAX, WAVES)
     q = k**TWICE / (TWICE * k0)
     m = q + TWICE * k0 * wave_sound_squared(quiet["level"])[:, None]
-    omega = np.sqrt(q * m)
-    turn = cumulative_trapezoid(omega, quiet["z"], axis=0, initial=0)
-    square = np.cos(turn) ** TWICE + (m / omega * np.sin(turn)) ** TWICE
+    turn = cumulative_trapezoid(np.sqrt(q * m), quiet["z"], axis=0, initial=0)
+    beat = np.cos(turn) ** TWICE + m[0] / q * np.sin(turn) ** TWICE
+    square = np.sqrt(m / m[0]) * beat
     phase = variance / TWICE * square
     spread = TWICE * k * CORRELATION**TWICE * np.exp(-((k * CORRELATION) ** TWICE))
     weight = phase * spread * (k[1] - k[0])
