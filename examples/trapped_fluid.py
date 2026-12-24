@@ -1,9 +1,28 @@
-"""
+r"""
 A fluid held by a ring of light
 ===============================
 
-A flat-top beam near the D2 line is a fluid that its own index pushes outwards;
-a hollow beam near the D1 line round it holds it in.
+A beam on the red side of rubidium's D2 line is a fluid of light: it lowers its
+own index, and so pushes itself outwards. Here a hollow beam near the D1 line
+surrounds it. The hollow beam pumps the atoms it meets out of the ground state
+that gives the fluid its index. The index falls there, and light keeps away from a
+lower index: the ring is the wall of a box.
+
+A fluid at rest in a trap is in the Thomas-Fermi regime when its own index and the
+trap's add up to a constant wherever there is fluid. The page checks this, then
+asks what the ring changes along the cell: the light kept inside, the phase gained
+on the axis, and the time the fluid has to evolve,
+
+.. math:: \tau = \int_0^L k\,c_s^2\,\mathrm{d}z,
+
+with :math:`c_s` the speed of sound in units of the speed of light. It is the
+number of healing lengths :math:`\xi = 1 / (k c_s)` a sound wave travels in the
+cell; :doc:`nonlinear_phase_front` compares it with the phase.
+
+The vapour is alkalichi's, two beams on moving atoms, solved every 0.5 mm by
+``NonlocalChi``. A search over 75 settings, from 110 to 150 °C and over the two
+beams' detunings, found the longest time for the light lost in hot and short
+cells: this one is 2.5 cm at 150 °C.
 
 alkalichi is installed by ``uv sync --group alkalichi``.
 """
@@ -59,7 +78,8 @@ POINTS_PER_DECADE = 8  # table nodes a decade of intensity
 VELOCITY_CLASSES = 33  # Doppler classes: 33, 65 and 129 agree to 4 digits; 0.9 GB
 
 HELD_REACH = 1.2  # of RADIUS: the fluid within it counts as held
-FLAT_REACH = 0.8  # of RADIUS: the Thomas-Fermi test reads within it
+FLAT_REACH = 0.8  # of RADIUS: the ripple is read within it
+FILLED = 0.4  # of the axis' intensity: the Thomas-Fermi test reads down to it
 AXIS_REACH = 5 * PIXEL  # m, "on the axis" is the mean within it
 SHOWN_Z = (0.0, L_CELL / 2, L_CELL)  # m, slab ends where the intensities are kept
 F2_SHARE = 5 / 8  # of the atoms are in F = 2: 5 of 87Rb's 8 ground states
@@ -78,12 +98,13 @@ KERR_TOLERANCE = 1e-2  # relative, of the index change against -a I
 HELD_LEAST = 0.95  # share of the light the ring holds at the exit, at least
 
 CUT_FIGSIZE = (_figures.ONE_COLUMN, 3.6)  # inches: two panels stacked
-MAPS_FIGSIZE = (_figures.TWO_COLUMNS, 4.4)  # inches: two rows of three maps
+MAPS_FIGSIZE = (_figures.TWO_COLUMNS, 4.0)  # inches: two rows of three maps
 ALONG_FIGSIZE = (_figures.TWO_COLUMNS, 4.0)  # inches: two rows of two panels
 STACKED = (2, 1)  # panels of a column figure
 SQUARE = (2, 2)  # panels of the figure against z
 MAP_ROWS = 2  # free above, held below
 HALF_WINDOW = WINDOW / 2 * MM  # mm, the radius the cuts reach
+MAP_TICKS = (-1, 0, 1)  # mm, along both sides of a map
 CIRCLE_WIDTH = 0.5  # points, the ring's crest on the maps
 EXTENT = (-(WINDOW + PIXEL) / 2 * MM, (WINDOW - PIXEL) / 2 * MM)  # mm, a map's edges
 
@@ -104,7 +125,16 @@ ALKALICHI_BUILD = (
 
 
 # %%
-# The vapour, the solver of both beams, and the fluid's sound speed in the vapour.
+# The vapour
+# ----------
+#
+# The table holds the atoms' answer to both intensities; the transport carries
+# the pumped atoms to where they are next seen, and stops them at the cell's wall.
+# The fluid's speed of sound is read from the same vapour: with
+# :math:`n(I)` its index, :math:`c_s^2 = -I\,\mathrm{d}n/\mathrm{d}I`, for a
+# uniform change of the intensity and for waves of 200 µm, which moving atoms
+# blur. The integral of :math:`c_s^2 / I` gives back the index, checked here on a
+# Kerr medium, where it is :math:`-|n_2| I`.
 
 
 @functools.cache
@@ -208,7 +238,13 @@ np.testing.assert_allclose(
 
 
 # %%
-# The two beams at the entrance, what is read along the cell, and the run.
+# The two beams
+# -------------
+#
+# The fluid is a flat-top beam of 5 W and 1 mm radius, the ring a hollow beam of
+# 1 W outside it. The ring's radius and width, and the sharpness of the fluid's
+# edge, were fitted with ``NLSE_radial`` for a fluid that is flat and still inside
+# the ring at the exit.
 
 
 def at_power(shape, power):
@@ -331,7 +367,7 @@ def propagated(ring_power):
 
 
 # %%
-# The fluid is run twice through the cell: held by the ring, and free.
+# The fluid goes through the cell twice: held by the ring, and free.
 
 held, free = (
     cached_run(
@@ -344,8 +380,12 @@ held, free = (
 
 
 # %%
-# At the entrance, the ring lowers the fluid's index round it, and light goes
-# where the index is higher.
+# The wall at the entrance
+# ------------------------
+#
+# Alone, the fluid sits at the bottom of the index it has lowered itself, 800e-6
+# under the dark vapour: its edge is pushed out. The ring takes the index outside
+# the fluid down to 900e-6, below the fluid's own.
 
 
 def index_parts(fluid, ring):
@@ -406,8 +446,17 @@ entrance_figure(x, held["fluid"][0], held["ring"][0])
 plt.show()
 
 # %%
-# The free fluid's edge moves out along the cell; the held one stays inside the
-# ring.
+# Free and held
+# -------------
+#
+# The free fluid spreads a halo round itself. The held one stops short of the
+# ring's crest, the dashed circle, and what the wall sends back shows as a thin
+# dark circle near its edge at the exit.
+#
+# The centre is flat in both, because it was launched flat. News of the edge
+# travels at the speed of sound, :math:`\tau \simeq 13` healing lengths of 16 µm
+# in the whole cell, a fifth of the radius: the ring does not make the plateau,
+# it keeps the edge from eating it.
 
 
 def maps_figure(free_maps, held_maps):
@@ -432,7 +481,7 @@ def maps_figure(free_maps, held_maps):
                 extent=(*EXTENT, *EXTENT),
             )
     for ax, z in zip(axes[0], SHOWN_Z):
-        ax.set_title(f"z = {z * CM:g} cm")
+        ax.set(title=f"z = {z * CM:g} cm", xticks=MAP_TICKS, yticks=MAP_TICKS)
     for ax in axes[1]:
         crest = Circle(
             (0, 0),
@@ -454,8 +503,15 @@ maps_figure(free["fluid"], held["fluid"])
 plt.show()
 
 # %%
-# In a fluid at rest in a trap, the fluid's own index and the wall's add up to
-# one constant wherever there is fluid.
+# The Thomas-Fermi regime
+# -----------------------
+#
+# Half-way through the cell, the index is split in two: what the fluid does to it
+# alone, and what the ring adds. Each is drawn from its value on the axis, in units
+# of :math:`c_s^2` there. Across the edge, down to 0.4 of the central intensity,
+# the fluid's own index climbs by :math:`3.7\,c_s^2` and the wall's falls by as
+# much: the sum stays within :math:`0.2\,c_s^2`. Further out only the wall is
+# left, a barrier of :math:`1.6\,c_s^2`.
 
 
 def profile(values, r):
@@ -479,8 +535,8 @@ def trap_figure(r, free_intensity, held_intensity, parts):
         r (ndarray): The profiles' radii in m.
         free_intensity (ndarray): The free fluid's profile in W/m^2.
         held_intensity (ndarray): The held fluid's profile in W/m^2.
-        parts (dict): Own index, wall's and their sum, each less the sum's on
-            the axis, over c_s^2 there, by label.
+        parts (dict): The fluid's own index, the wall's and their sum, each less
+            its value on the axis, over c_s^2 there, by label.
     """
     _, axes = plt.subplots(*STACKED, figsize=CUT_FIGSIZE, sharex=True)
     axes[0].plot(r * MM, held_intensity * PER_MM2, "C0-", label="held")
@@ -488,7 +544,7 @@ def trap_figure(r, free_intensity, held_intensity, parts):
     for label, values in parts.items():
         axes[1].plot(r * MM, values, label=label)
     axes[0].set_ylabel(r"intensity (W/mm$^2$)")
-    axes[1].set_ylabel(r"index / $c_s^2$")
+    axes[1].set_ylabel(r"index change from the axis ($c_s^2$)")
     axes[1].set_xlabel("r (mm)")
     axes[1].set_xlim(0, HALF_WINDOW)
     for ax in axes:
@@ -502,22 +558,28 @@ own, wall = index_parts(held["fluid"][middle], held["ring"][middle])
 axis_intensity = held["fluid"][middle][radius_map <= AXIS_REACH].mean()
 levels, squares = clock()
 sound_squared = np.interp(axis_intensity, levels, squares[0])
-total_on_axis = (own + wall)[radius_map <= AXIS_REACH].mean()
 parts = {
-    label: (profile(index, radius_map) - total_on_axis) / sound_squared
+    label: (profile(index, radius_map) - index[radius_map <= AXIS_REACH].mean())
+    / sound_squared
     for label, index in (("own", own), ("wall", wall), ("sum", own + wall))
 }
-trap_figure(
-    radii,
-    profile(free["fluid"][middle], radius_map),
-    profile(held["fluid"][middle], radius_map),
-    parts,
-)
+held_profile = profile(held["fluid"][middle], radius_map)
+trap_figure(radii, profile(free["fluid"][middle], radius_map), held_profile, parts)
 plt.show()
 
 # %%
-# Along the cell: the light kept inside, the ring's power, the fluid's time and
-# the phase on the axis.
+# What the ring changes along the cell
+# ------------------------------------
+#
+# The phase on the axis is the same with and without the ring, 161 rad: it is set
+# by the intensity there, which the edge has not reached. The time differs little.
+# For waves of 200 µm it is 12.3 with the ring and 11.6 without. For a uniform
+# change it is longer without, 15.1 against 13.0: the halo is dilute, and in this
+# saturated vapour :math:`c_s` grows as the intensity falls.
+#
+# The ring's gain is elsewhere. All of the fluid is still inside at the exit, not
+# 92 %; 56 % of its power is transmitted, not 48 %; and its intensity varies by 3 %
+# rms over the central 0.8 mm, not 10 %.
 
 
 def along_figure(held_run, free_run):
@@ -564,13 +626,21 @@ along_figure(held, free)
 plt.show()
 
 # %%
-# The numbers of the figures.
+# The numbers in the text:
 
-crest = np.interp(RING_RADIUS, radii, profile(wall, radius_map))
-own_on_axis = own[radius_map <= AXIS_REACH].mean()
+
+def ripple(intensity):
+    """Return the rms of an intensity over its mean, within FLAT_REACH of RADIUS."""
+    inside = intensity[radius_map <= FLAT_REACH * RADIUS]
+    return inside.std() / inside.mean()
+
+
+filled = held_profile >= FILLED * axis_intensity
 print(
-    "wall at the crest less the fluid on the axis, at L/2: "
-    f"{(crest - own_on_axis) / sound_squared:.2f} c_s^2"
+    f"at L/2, out to {radii[filled].max() * MM:.2f} mm where the fluid falls to "
+    f"{FILLED:g} of its axis: own index up to {parts['own'][filled].max():.1f} c_s^2, "
+    f"the sum within {np.abs(parts['sum'][filled]).max():.2f} c_s^2; the barrier is "
+    f"{-parts['sum'].min():.1f} c_s^2 at {radii[parts['sum'].argmin()] * MM:.2f} mm"
 )
 for name, run in (("held", held), ("free", free)):
     taus = [np.trapezoid(run[rate], run["z"]) for rate in ("rate_uniform", "rate_wave")]
@@ -578,13 +648,9 @@ for name, run in (("held", held), ("free", free)):
         f"{name}: transmission {run['fluid_power'][-1] / run['fluid_power'][0]:.3f}, "
         f"share held {run['held'][-1] / run['fluid_power'][-1]:.3f}, "
         f"tau {taus[0]:.2f} uniform and {taus[1]:.2f} at 200 um, "
-        f"dephasing {np.trapezoid(run['rate_axis'], run['z']):.1f} rad"
+        f"dephasing {np.trapezoid(run['rate_axis'], run['z']):.1f} rad, "
+        f"ripple {ripple(run['fluid'][-1]):.3f}"
     )
-flat = parts["sum"][radii <= FLAT_REACH * RADIUS]
-print(
-    f"rms of the sum within {FLAT_REACH:g} R, at L/2: "
-    f"{np.sqrt(np.mean((flat - flat.mean()) ** 2)):.3f} c_s^2"
-)
 xi = 1 / (simu.k * np.sqrt(sound_squared))
 print(
     f"xi on the axis at L/2: {xi * UM:.1f} um, R / xi {RADIUS / xi:.0f}, held tau at "
@@ -597,7 +663,15 @@ assert (
 )
 
 # %%
-# What holding costs: every atom that flies into the ring takes photons from it.
+# What the wall costs
+# -------------------
+#
+# The ring loses 41 W/m at the entrance, and has 12 % of its power left at the
+# exit. The loss is a flux of atoms: each one that flies in through the ring's outer
+# edge in the state the ring pumps takes a few photons with it, 3.4 here, however
+# strong the ring is once it pumps them all. A longer or hotter cell needs a
+# stronger ring, in proportion to its length and its density. When the ring runs
+# out, so does the wall.
 
 loss = (held["ring_power"][0] - np.interp(SLAB, held["z"], held["ring_power"])) / SLAB
 speed = np.sqrt(8 * Boltzmann * TEMPERATURE / (np.pi * RB87.mass))
