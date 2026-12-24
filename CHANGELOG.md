@@ -7,6 +7,8 @@
 - **A gallery page holds a fluid in a ring of light** (`examples/trapped_fluid.py`):
   a hollow D1 beam round a flat-top D2 beam, its Thomas-Fermi profile, and the
   fluid's time against z.
+- **A gallery page adds noise to that fluid** (`examples/prethermal_fluid.py`):
+  its coherence, its vortex pairs and Bogoliubov's closed form along the cell.
 
 ### Changed
 
