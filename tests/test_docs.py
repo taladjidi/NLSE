@@ -400,9 +400,9 @@ def test_example_figures_exist(path):
 
 EXAMPLE_STYLE = "matplotlib.style.use(_figures.STYLE)"
 # Every example but the helpers: the one that names the output directory, the
-# one that holds what the two cosmological-particle pages share, and the one
-# that holds Nature's figure rules.
-HELPERS = {"_output.py", "_twa.py", "_figures.py"}
+# one that holds what the two cosmological-particle pages share, the one that
+# holds Nature's figure rules, and the one that reads the fluid's sound speed.
+HELPERS = {"_output.py", "_twa.py", "_figures.py", "_fluid_time.py"}
 STYLED_EXAMPLES = [path for path in EXAMPLES if path.name not in HELPERS]
 STYLE_KEYS = {"color", "markeredgecolor", "markerfacecolor"}
 STYLE_ENTRIES = 10  # the group's ten colours, NLSE/lkb.mplstyle

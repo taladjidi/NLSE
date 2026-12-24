@@ -239,7 +239,7 @@ TITLE_RULE = re.compile(r'^(?:#![^\n]*\n)?r?"""\n(.+)\n(=+)\n', re.M)
 @pytest.mark.parametrize("script", SCRIPTS, ids=lambda p: p.name)
 def test_every_example_has_a_gallery_title(script):
     """A title and its underline, or the thumbnail comes out unlabelled."""
-    if script.name in ("_output.py", "_twa.py", "_figures.py"):
+    if script.name in ("_output.py", "_twa.py", "_figures.py", "_fluid_time.py"):
         pytest.skip("a helper, excluded from the gallery")
     found = TITLE_RULE.match(script.read_text(encoding="utf-8"))
     assert found, (
@@ -272,8 +272,8 @@ def kerr_chi_map(medium, intensity, method):
 )
 def test_the_sound_speed_of_a_kerr_medium(pattern):
     """In a Kerr medium I dn/dI is abs(n2) I, for any pattern."""
-    # The example runs on import, so its one function is compiled alone.
-    path = EXAMPLES / "nonlinear_phase_front.py"
+    # The helper imports alkalichi, so its one function is compiled alone.
+    path = EXAMPLES / "_fluid_time.py"
     tree = ast.parse(path.read_text(encoding="utf-8"))
     (function,) = [
         node

@@ -316,10 +316,10 @@ fails on a marker whose chart does not draw, on a chart with no figure or with
 its table outside a `<details>`, and on a chart figure with no chart or no
 `:alt:` line.
 
-The gallery runs every script in `examples/` but its three helpers, `_figures.py`,
-`_output.py` and `_twa.py`. The whole job takes 1 h 52 min on a GitHub runner (the
-weekly run of 2026-12-07, at `01972ec3`); the examples alone take 10 min 40 s on an
-M3 Max (the `gallery` branch built from `b18a4edb`). sphinx-gallery keeps what it ran
+The gallery runs every script in `examples/` but its four helpers, `_figures.py`,
+`_fluid_time.py`, `_output.py` and `_twa.py`. The whole job takes 1 h 52 min on
+a GitHub runner (the weekly run of 2026-12-07, at `01972ec3`); the examples
+alone take 10 min 40 s on an M3 Max (the `gallery` branch built from `b18a4edb`). sphinx-gallery keeps what it ran
 in `docs/auto_examples/` and runs a script again only when its source changes,
 so a second build runs none, and neither does a change to `NLSE/` or to
 `sphinx_gallery_conf` alone. That directory is not in `main`: it is built on a
@@ -339,9 +339,9 @@ the runner runs the examples that changed, again on every push until the
 branch is updated, and a repository with no `gallery` branch runs them all.
 
 Only a script's own source makes it run again. After a change to `uv.lock`, to
-`examples/_output.py` or to `examples/_twa.py`, run every example (the command
-below) before the script: the pages otherwise keep what the previous
-environment produced.
+`examples/_output.py`, `examples/_twa.py` or `examples/_fluid_time.py`, run every
+example (the command below) before the script: the pages otherwise keep what the
+previous environment produced.
 
 A change to `NLSE/` that breaks an example therefore passes CI, and the weekly
 run is the first to fail on it. That run, and one started with **Run
