@@ -861,10 +861,11 @@ class CNLSE(NLSE):
             if slot == "V" or fits:
                 continue
             else:
+                ones = ", 1" * (len(self._last_axes) + 1)  # the pair's and the grid's
                 raise ValueError(
                     f"{self._parameter_name(slot)} of shape {shape} does not "
                     f"broadcast against a field of shape {field_shape}; batch "
-                    f"it as (count, 1, 1, 1)"
+                    f"it as (count{ones})"
                 )
 
     def _check_batch_support(self, E_in: np.ndarray) -> None:

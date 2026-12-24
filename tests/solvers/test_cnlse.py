@@ -1,3 +1,4 @@
+import re
 from unittest.mock import Mock
 
 import numpy as np
@@ -436,6 +437,24 @@ def test_a_batch_the_field_does_not_have_is_refused(backend, method):
             verbose=False,
             plot=False,
         )
+
+
+@pytest.mark.parametrize(
+    ("solver", "hint", "taken"),
+    [
+        (CNLSE, "(count, 1, 1, 1)", (BATCH, 1, 1, 1)),
+        (CNLSE_1d, "(count, 1, 1)", (BATCH, 1, 1)),
+    ],
+)
+def test_a_refused_batch_names_a_shape_the_solver_takes(solver, hint, taken) -> None:
+    """A flat n2 is refused with the shape to give it, and that shape passes."""
+    simu = make(solver, "CPU", n=UNIFORM_N)
+    batch = (BATCH, *(2, UNIFORM_N, UNIFORM_N)[: len(taken) - 1])
+    simu.n2 = np.ones(BATCH)
+    with pytest.raises(ValueError, match=re.escape(f"batch it as {hint}")):
+        simu._check_parameter_shapes(batch)
+    simu.n2 = np.ones(taken)
+    simu._check_parameter_shapes(batch)
 
 
 @pytest.mark.parametrize("method", [Method.SPLIT_STEP, Method.RK4])
