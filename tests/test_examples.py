@@ -239,7 +239,14 @@ TITLE_RULE = re.compile(r'^(?:#![^\n]*\n)?r?"""\n(.+)\n(=+)\n', re.M)
 @pytest.mark.parametrize("script", SCRIPTS, ids=lambda p: p.name)
 def test_every_example_has_a_gallery_title(script):
     """A title and its underline, or the thumbnail comes out unlabelled."""
-    if script.name in ("_output.py", "_twa.py", "_figures.py", "_fluid_time.py"):
+    helpers = (
+        "_output.py",
+        "_twa.py",
+        "_figures.py",
+        "_fluid_time.py",
+        "_held_fluid.py",
+    )
+    if script.name in helpers:
         pytest.skip("a helper, excluded from the gallery")
     found = TITLE_RULE.match(script.read_text(encoding="utf-8"))
     assert found, (

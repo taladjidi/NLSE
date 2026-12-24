@@ -28,47 +28,35 @@ alkalichi is installed by ``uv sync --group alkalichi``.
 """
 
 import functools
-import importlib.metadata
 
 import _figures
 import _fluid_time
+import _held_fluid
 import matplotlib.pyplot as plt
 import matplotlib.style
 import numpy as np
-from _output import (
-    OUTPUT_DIR,
-    VELOCITY_CHANGING_CROSS_SECTION,
-    cache_path,
-    cached_run,
-    files_digest,
+from _held_fluid import (
+    L_CELL,
+    RADIUS,
+    RING_HALF,
+    RING_POWER,
+    RING_RADIUS,
+    TEMPERATURE,
+    TO_INTENSITY,
+    TURN,
+    clock,
+    launch,
 )
-from alkalichi.ballistic import plane_grid
+from _output import VELOCITY_CHANGING_CROSS_SECTION, cache_path, cached_run
 from alkalichi.constants import CELL_RADIUS, RB87
-from alkalichi.nonlocal_chi import chi_maps, default_transport, two_beam_medium
-from alkalichi.pumping import build_pumping_table, build_two_beam_table
+from alkalichi.nonlocal_chi import chi_maps
 from alkalichi.rates import number_density
 from matplotlib.patches import Circle
-from NLSE import CNLSE, NonlocalChi, Splitting
-from scipy.constants import Boltzmann, c, epsilon_0, h, zero_Celsius
+from NLSE import NonlocalChi, Splitting
+from scipy.constants import Boltzmann, c, h
 from scipy.integrate import cumulative_trapezoid
 
 matplotlib.style.use(_figures.STYLE)
-
-# sphinx-gallery defines no __file__: the page names its own sources.
-SOURCE = OUTPUT_DIR.parent / "trapped_fluid.py"
-CLOCK = OUTPUT_DIR.parent / "_fluid_time.py"
-TEMPERATURE = 150 + zero_Celsius  # K, the cell's
-FLUID_DETUNING = -2e9  # Hz from D2 F=2 -> F'=3
-RING_DETUNING = -0.5e9  # Hz from D1 F=2 -> F'=2
-L_CELL = 2.5e-2  # m, the cell
-
-POWER = 5.0  # W, the fluid's, the laser's maximum
-RADIUS = 1e-3  # m, the fluid's half-intensity radius
-EDGE = 0.025  # the fluid's edge width over RADIUS
-RING_POWER = 1.0  # W, fitted on the radius
-RING_RADIUS = 1.33e-3  # m, the ring's crest, fitted on the radius
-RING_HALF = 0.175e-3  # m, the ring's half width, fitted on the radius
-RING_ORDER = 4  # of the ring field's super-Gaussian profile
 
 WINDOW = 4e-3  # m, the transverse window
 N_PTS = 512  # points a side: 7.8 um a point, the healing length is 15 um
@@ -81,19 +69,12 @@ SUBSTEP = SLAB / 5  # m, a split step
 STEP_END = SUBSTEP / 2  # m, a step this near a z has reached it
 ATOMS_FACTOR = 8  # the atoms are solved on every ATOMS_FACTOR-th point
 
-FLUID_RANGE = (1e3, 8e6)  # W/m^2, the table's fluid intensities
-RING_RANGE = (1e3, 1e7)  # W/m^2, the table's ring intensities
-POINTS_PER_DECADE = 8  # table nodes a decade of intensity
-VELOCITY_CLASSES = 33  # Doppler classes: 33, 65 and 129 agree to 4 digits; 0.9 GB
-
 HELD_REACH = 1.2  # of RADIUS: the fluid within it counts as held
 FLAT_REACH = 0.8  # of RADIUS: the ripple is read within it
 FILLED = 0.4  # of the axis' intensity: the Thomas-Fermi test reads down to it
 AXIS_REACH = 5 * PIXEL  # m, "on the axis" is the mean within it
 SHOWN_Z = (0.0, L_CELL / 2, L_CELL)  # m, slab ends where the intensities are kept
 F2_SHARE = 5 / 8  # of the atoms are in F = 2: 5 of 87Rb's 8 ground states
-TO_INTENSITY = c * epsilon_0 / 2  # W/m^2 per (V/m)^2
-TURN = 2 * np.pi  # rad
 MM = 1e3  # mm per m
 CM = 1e2  # cm per m
 UM = 1e6  # um per m
@@ -117,12 +98,6 @@ MAP_TICKS = (-1, 0, 1)  # mm, along both sides of a map
 CIRCLE_WIDTH = 0.5  # points, the ring's crest on the maps
 EXTENT = (-(WINDOW + PIXEL) / 2 * MM, (WINDOW - PIXEL) / 2 * MM)  # mm, a map's edges
 
-# alkalichi's commit as uv installed it: a repin redoes the runs.
-ALKALICHI_BUILD = (
-    importlib.metadata.distribution("alkalichi").read_text("direct_url.json") or ""
-).encode()
-
-
 # %%
 # The vapour
 # ----------
@@ -136,80 +111,6 @@ ALKALICHI_BUILD = (
 # Kerr medium, where it is :math:`-|n_2| I`.
 
 
-@functools.cache
-def vapour():
-    """Return the vapour's two-beam table and its transport.
-
-    Returns:
-        tuple: alkalichi's table and the transport of its atoms.
-    """
-    table = build_two_beam_table(
-        TEMPERATURE,
-        FLUID_DETUNING,
-        RING_DETUNING,
-        fluid_range=FLUID_RANGE,
-        defect_range=RING_RANGE,
-        points_per_decade=POINTS_PER_DECADE,
-        n_velocity=VELOCITY_CLASSES,
-    )
-    # A wall, unlike math.inf: in a repeated window the atoms the ring pumped
-    # come back.
-    transport = default_transport(
-        table,
-        CELL_RADIUS,
-        velocity_changing_cross_section=VELOCITY_CHANGING_CROSS_SECTION,
-    )
-    return table, transport
-
-
-def solver():
-    """Return the coupled solver of the cell, on the grid of both beams.
-
-    Returns:
-        CNLSE: Fluid on the D2 line as the first component, ring on the D1
-        line as the second; the medium is ``NonlocalChi``'s.
-    """
-    table, _ = vapour()
-    simu = CNLSE(
-        alpha=0,
-        power=1,
-        window=WINDOW,
-        n2=0,
-        n12=0,
-        V=None,
-        L=L_CELL,
-        NX=N_PTS,
-        NY=N_PTS,
-        wvl=table.wavelength["D2"],
-    )
-    simu.k2 = TURN / table.wavelength["D1"]
-    return simu
-
-
-@functools.cache
-def medium():
-    """Return the two-beam vapour on the solver's plane, inside the cell's wall.
-
-    Returns:
-        TwoBeamMedium: alkalichi's medium.
-    """
-    simu = solver()
-    return two_beam_medium(plane_grid(simu.X, simu.Y, CELL_RADIUS), *vapour())
-
-
-@functools.cache
-def clock():
-    """Return the fluid's sound speed squared against its intensity.
-
-    Returns:
-        tuple: ``(levels, squares)`` as ``_fluid_time.sound_speeds`` returns them.
-    """
-    table = build_pumping_table(
-        TEMPERATURE, FLUID_DETUNING, intensity_max=FLUID_RANGE[1]
-    )
-    return _fluid_time.sound_speeds(table, vapour()[1], FLUID_RANGE[1])
-
-
 def fluid_index(fluid, ring):
     """Return the D2 index change both beams leave in the vapour.
 
@@ -221,7 +122,7 @@ def fluid_index(fluid, ring):
         ndarray: The real index change at each grid point.
     """
     chi = chi_maps(
-        medium(),
+        _held_fluid.medium(WINDOW, N_PTS, CELL_RADIUS),
         fluid,
         ring,
         undersampling=ATOMS_FACTOR,
@@ -265,36 +166,6 @@ def index_parts(fluid, ring):
 # 1 W outside it. The ring's radius and width, and the sharpness of the fluid's
 # edge, were fitted with ``NLSE_radial`` for a fluid that is flat and still inside
 # the ring at the exit.
-
-
-def at_power(shape, power):
-    """Return a field of the given shape that carries the given power.
-
-    Args:
-        shape (ndarray): The field's shape on the grid, of nonzero power.
-        power (float): The power in W.
-
-    Returns:
-        ndarray: The field in V/m.
-    """
-    held = np.sum(np.abs(shape) ** 2) * PIXEL**2 * TO_INTENSITY
-    return shape * np.sqrt(power / held)
-
-
-def launch(r, ring_power):
-    """Return the flat-top fluid and the hollow ring as they enter the cell.
-
-    Args:
-        r (ndarray): Distance of each grid point from the axis in m.
-        ring_power (float): The ring's power in W.
-
-    Returns:
-        ndarray: Fluid and ring fields in V/m, complex64.
-    """
-    fluid = 1 / np.sqrt(1 + np.exp((r - RADIUS) / (EDGE * RADIUS)))
-    ring = np.exp(-(((r - RING_RADIUS) / RING_HALF) ** RING_ORDER))
-    beams = (at_power(fluid, POWER), at_power(ring, ring_power))
-    return np.stack(beams).astype(np.complex64)
 
 
 def readings(fluid, ring, r, k):
@@ -354,13 +225,16 @@ def propagated(ring_power):
         ``held`` in W, ``rate_uniform``, ``rate_wave`` and ``rate_axis`` in
         rad/m; ``fluid`` and ``ring``, the intensities in W/m^2 at SHOWN_Z.
     """
-    simu = solver()
+    simu = _held_fluid.solver(WINDOW, N_PTS)
     r = np.hypot(simu.XX, simu.YY)
-    field = launch(r, ring_power)
+    field = launch(r, ring_power, PIXEL)
     kept = {"r": r, "rows": [], "fluid": {}, "ring": {}}
     keep(simu, field, 0.0, 0, kept)
     NonlocalChi(
-        medium(), slab_length=SLAB, undersampling=ATOMS_FACTOR, restriction="averaged"
+        _held_fluid.medium(WINDOW, N_PTS, CELL_RADIUS),
+        slab_length=SLAB,
+        undersampling=ATOMS_FACTOR,
+        restriction="averaged",
     ).out_field(
         simu,
         field,
@@ -393,8 +267,8 @@ held, free = (
     cached_run(
         cache_path(
             "trapped_fluid",
-            (ring_power,),
-            ALKALICHI_BUILD + files_digest([SOURCE, CLOCK]),
+            (ring_power, VELOCITY_CHANGING_CROSS_SECTION),
+            _held_fluid.run_context("trapped_fluid.py"),
         ),
         propagated,
         ring_power,
@@ -436,7 +310,7 @@ def entrance_figure(x, fluid, ring):
     _figures.letter_panels(axes)
 
 
-simu = solver()
+simu = _held_fluid.solver(WINDOW, N_PTS)
 x, radius_map = simu.X, np.hypot(simu.XX, simu.YY)
 entrance_figure(x, held["fluid"][0], held["ring"][0])
 plt.show()
@@ -745,7 +619,7 @@ loss, last_loss = (
 speed = np.sqrt(8 * Boltzmann * TEMPERATURE / (np.pi * RB87.mass))
 edge_length = TURN * (RING_RADIUS + RING_HALF)
 flux = F2_SHARE * float(number_density(TEMPERATURE)) * speed / 4 * edge_length
-photon = h * c / vapour()[0].wavelength["D1"]
+photon = h * c / _held_fluid.vapour().wavelength["D1"]
 print(
     f"ring loss {loss:.1f} W/m over the first slab and {last_loss:.1f} over the "
     f"last; {flux:.2e} atoms/s a metre through its outer edge, "

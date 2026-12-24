@@ -162,7 +162,7 @@ sphinx_gallery_conf = {
     # sphinx-gallery's default pattern runs only plot_* files: every example
     # runs. The benchmark sweeps read NLSE_DOCS_BUILD and take a short range.
     "filename_pattern": r".*",
-    "ignore_pattern": r"_output\.py|_twa\.py|_figures\.py|_fluid_time\.py",
+    "ignore_pattern": r"_output\.py|_twa\.py|_figures\.py|_fluid_time\.py|_held_fluid\.py",
     # A figure that breaks Nature's rules fails the build. The name, not the
     # function, or Sphinx cannot pickle the configuration.
     "image_scrapers": ("figure_rules.checked_scraper",),
