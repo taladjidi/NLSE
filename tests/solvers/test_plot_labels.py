@@ -189,3 +189,15 @@ def test_a_figure_is_shown_where_it_can_be(monkeypatch):
         monkeypatch.setattr(plt, "get_backend", lambda n=name: n)
         assert show_if_possible() is True, f"{name} should show"
     assert len(shown) == 4
+
+
+def test_ddgpe_plots_its_window_in_micrometres():
+    """A window in um is drawn in um: the axes end at X's ends and say so."""
+    simu = ddgpe()
+    _, _, labels = draw(simu, 2)
+    extents = [a.images[0].get_extent() for a in plt.gcf().axes if a.images]
+    window = [simu.X.min(), simu.X.max(), simu.Y.min(), simu.Y.max()]
+    assert len(extents) == 4
+    for extent in extents:
+        np.testing.assert_allclose(extent, window)
+    assert {"x (µm)", "y (µm)"} <= set(labels)

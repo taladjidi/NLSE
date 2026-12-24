@@ -246,7 +246,10 @@ class DDGPE(CNLSE):
     # A polariton density on a time axis, with the two components named for
     # the exciton and the cavity. Everything else about the plot is CNLSE's.
     _plot_density_scale = 1.0
-    _plot_density_label = "Density"
+    _plot_density_label = r"Density (µm$^{-2}$)"
+    # The window is in µm, so the axes take X as it is.
+    _plot_length_scale = 1.0
+    _plot_length_labels = ("x (µm)", "y (µm)")
     _plot_axis_symbol = "t"
     _plot_axis_unit = "ps"
     _plot_axis_format = "g"

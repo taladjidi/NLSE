@@ -82,6 +82,9 @@ class CNLSE(NLSE):
     # Its k / 2, as NLSE's _k_half: a run's step constant.
     _k2_half: Any = None
     _run_state_attrs = (*NLSE._run_state_attrs, "_V2_scaled")
+    # The plot's axes, for a window in metres: what X is times, and their labels.
+    _plot_length_scale = MM_PER_M
+    _plot_length_labels = XY_MM_LABELS
     _potential_attrs = (*NLSE._potential_attrs, "V2")
     # Both intra- and inter-component couplings switch off past the medium.
     _medium_attrs = (*NLSE._medium_attrs, "n12", "n21", "n22", "alpha2", "I_sat2")
@@ -1335,10 +1338,10 @@ class CNLSE(NLSE):
         fig, ax = panels(2, 2, (10, 10))
         fig.suptitle(self._plot_title(z))
         ext_real = [
-            np.min(self.X) * MM_PER_M,
-            np.max(self.X) * MM_PER_M,
-            np.min(self.Y) * MM_PER_M,
-            np.max(self.Y) * MM_PER_M,
+            np.min(self.X) * self._plot_length_scale,
+            np.max(self.X) * self._plot_length_scale,
+            np.min(self.Y) * self._plot_length_scale,
+            np.max(self.Y) * self._plot_length_scale,
         ]
         first, second = self._plot_components
         for row, (name, field) in enumerate(((first, A_plot[0]), (second, A_plot[1]))):
@@ -1348,7 +1351,7 @@ class CNLSE(NLSE):
                 np.abs(field) ** 2 * self._plot_density_scale,
                 ext_real,
                 rf"$|{name}|^2$",
-                XY_MM_LABELS,
+                self._plot_length_labels,
                 self._plot_density_label,
             )
             plot_panel(
@@ -1357,7 +1360,7 @@ class CNLSE(NLSE):
                 np.angle(field),
                 ext_real,
                 rf"Phase $\mathrm{{arg}}({name})$",
-                XY_MM_LABELS,
+                self._plot_length_labels,
                 "Phase (rad)",
                 **PHASE_STYLE,
             )

@@ -17,6 +17,7 @@ from helpers import (
     whole_propagator,
 )
 from NLSE import CNLSE, DDGPE, Splitting
+from NLSE.backends import get_backend
 from NLSE.kernels import metal_step
 
 N = 256
@@ -830,13 +831,17 @@ def test_an_edited_detuning_rebuilds_without_omega_pump() -> None:
     assert DDGPE.from_dict(parameters).omega_pump == built.omega_pump
 
 
-def run_uniform(backend: str, omega: Any, field: np.ndarray) -> np.ndarray:
+def run_uniform(
+    backend: str, omega: Any, field: np.ndarray, **overrides: Any
+) -> np.ndarray:
     """Run an undriven, interacting field on backend; return it on the host.
 
     Args:
-        backend (str): Backend to run on, which the run must stay on.
+        backend (str): Backend to run on, which the run must stay on, but for a
+            complex128 field where it has no double precision: to the CPU.
         omega (Any): The Rabi rate, one value or one per member.
         field (np.ndarray): The input field, one or a batch.
+        **overrides: Any other constructor argument, by keyword.
 
     Returns:
         np.ndarray: The output field.
@@ -844,10 +849,10 @@ def run_uniform(backend: str, omega: Any, field: np.ndarray) -> np.ndarray:
     simu = make_solver(
         backend,
         n=UNIFORM_N,
-        **(UNIFORM_PARAMS | {"g": BATCH_G, "g12": CROSS_G, "omega": omega}),
+        **(UNIFORM_PARAMS | {"g": BATCH_G, "g12": CROSS_G, "omega": omega} | overrides),
     )
-    zero_r = np.zeros((UNIFORM_N, UNIFORM_N), dtype=PRECISION_COMPLEX)
-    zero_t = np.zeros(UNIFORM_STEPS, dtype=PRECISION_COMPLEX)
+    zero_r = np.zeros((UNIFORM_N, UNIFORM_N), dtype=field.dtype)
+    zero_t = np.zeros(UNIFORM_STEPS, dtype=field.dtype)
     got = simu.out_field(
         field,
         UNIFORM_T,
@@ -856,7 +861,10 @@ def run_uniform(backend: str, omega: Any, field: np.ndarray) -> np.ndarray:
         verbose=False,
         callback_args=[(zero_r, zero_t, zero_r, zero_t)],
     )
-    assert simu._backend.name == backend, f"the run moved off {backend}"
+    double = field.dtype == np.complex128
+    moves = double and not get_backend(backend).supports_double_precision()
+    expected = "CPU" if moves else backend
+    assert simu._backend.name == expected, f"the run moved off {expected}"
     return np.asarray(as_numpy(simu, got))
 
 
@@ -873,6 +881,25 @@ def test_a_batched_omega_runs_each_member_at_its_own(backend) -> None:
         alone = run_uniform("CPU", float(omega), field.copy())
         error = np.linalg.norm(got[member] - alone) / np.linalg.norm(alone)
         assert error <= BATCH_RTOL, f"member {member} is {error:.2e} off its own run"
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+@pytest.mark.parametrize(
+    ("name", "value"), [("omega", BATCH_OMEGA), ("detuning", detuning)]
+)
+def test_a_one_value_array_is_the_float_over_a_batch(
+    backend, name, value, dtype
+) -> None:
+    """A (1, 1, 1, 1) omega or detuning runs a batch as the float does."""
+    rng = np.random.default_rng(0)
+    shape = (BATCH_FIELDS, 2, UNIFORM_N, UNIFORM_N)
+    batch = (rng.standard_normal(shape) + 1j * rng.standard_normal(shape)).astype(dtype)
+    params = {"omega": BATCH_OMEGA, name: value}
+    plain = run_uniform(backend, field=batch.copy(), **params)
+    params[name] = np.full((1, 1, 1, 1), value)
+    got = run_uniform(backend, field=batch.copy(), **params)
+    error = np.linalg.norm(got - plain) / np.linalg.norm(plain)
+    assert error <= BATCH_RTOL, f"the array is {error:.2e} off the float"
 
 
 def test_a_batched_detuning_leaves_each_member_s_exciton_flat() -> None:

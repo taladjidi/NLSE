@@ -1747,30 +1747,60 @@ def _broadcast_batch(*scalar_positions, n_outputs=1):
     return decorator
 
 
+def _over_trailing_axes(
+    name: str, shape: tuple[int, ...], factor: np.ndarray
+) -> np.ndarray:
+    """Return factor over a field's trailing axes, as numpy broadcasts it.
+
+    Its leading axes of length 1 are dropped, so one factor for a whole batch is
+    not copied for each member.
+
+    Args:
+        name (str): The caller, named in the error.
+        shape (tuple[int, ...]): The field's shape.
+        factor (np.ndarray): What multiplies the field, element by element.
+
+    Returns:
+        np.ndarray: factor itself where it matches the trailing axes, else its
+            broadcast to them.
+
+    Raises:
+        ValueError: If factor does not broadcast to the field.
+    """
+    if (
+        0 < factor.ndim <= len(shape)
+        and shape[len(shape) - factor.ndim :] == factor.shape
+    ):
+        return factor
+    ones = next((i for i, n in enumerate(factor.shape) if n != 1), factor.ndim)
+    # At least one axis: the kernels loop over members of an array, not a scalar.
+    shared = np.atleast_1d(factor.reshape(factor.shape[ones:]))
+    trailing = shape[max(len(shape) - shared.ndim, 0) :]
+    try:
+        return np.ascontiguousarray(np.broadcast_to(shared, trailing))
+    except ValueError:
+        raise ValueError(
+            f"{name}: a {factor.shape} factor does not broadcast to a {shape} field"
+        ) from None
+
+
 def apply_propagator(A: np.ndarray, propagator: np.ndarray) -> np.ndarray:
     """Multiply A by the propagator in-place, broadcasting over a batch.
 
     Args:
         A (np.ndarray): The field array, modified in-place.
         propagator (np.ndarray):
-            The propagator, either matching A or shared across the batch.
+            The propagator, matching A's trailing axes, or broadcasting to them.
 
     Returns:
         np.ndarray: The modified field array A.
+
+    Raises:
+        ValueError: If propagator does not broadcast to A or is not of its dtype.
     """
     # The kernel checks no shapes: a propagator of another shape or width reads
     # past the end and segfaults inside it, with nothing naming the argument.
-    if A.shape[-propagator.ndim :] != propagator.shape:
-        if A.ndim > propagator.ndim:
-            raise ValueError(
-                f"a batch of {A.shape} fields cannot share a {propagator.shape} "
-                f"propagator; the grid axes have to match"
-            )
-        else:
-            raise ValueError(
-                f"field is {A.shape} and propagator is {propagator.shape}; "
-                f"they have to match"
-            )
+    propagator = _over_trailing_axes("apply_propagator", A.shape, propagator)
     if A.dtype != propagator.dtype:
         raise ValueError(
             f"field is {A.dtype} and propagator is {propagator.dtype}; "
@@ -2005,7 +2035,8 @@ def linear_increment_step(
 
     Args:
         A (np.ndarray): complex64 field, modified in place where writable.
-        increment (np.ndarray): ``P - 1``, of A's trailing shape, complex64.
+        increment (np.ndarray): ``P - 1``, matching A's trailing axes, or
+            broadcasting to them, complex64.
         plan (CPUPlan): The plan the solver built for A.
         unnorm_ifft (bool, optional): Whether increment carries the inverse
             transform's 1/N. Defaults to False: divided by N here.
@@ -2015,20 +2046,15 @@ def linear_increment_step(
             is.
 
     Raises:
-        ValueError: If A is not complex64, or increment not of its dtype and
-            trailing shape.
+        ValueError: If A is not complex64, or increment not of its dtype, or it
+            does not broadcast to A.
     """
-    trailing = A.shape[A.ndim - increment.ndim :]
     if A.dtype != np.complex64 or increment.dtype != A.dtype:
         raise ValueError(
             f"linear_increment_step takes complex64 A and increment, not "
             f"{A.dtype} and {increment.dtype}"
         )
-    elif increment.ndim > A.ndim or trailing != increment.shape:
-        raise ValueError(
-            f"a {A.shape} field cannot take a {increment.shape} increment; the "
-            f"grid axes have to match"
-        )
+    increment = _over_trailing_axes("linear_increment_step", A.shape, increment)
     if A.size == 0:
         return A  # FFTW plans no empty array; the product's scipy step returned it
     in_place = A.flags.c_contiguous and A.flags.writeable and A.flags.aligned
