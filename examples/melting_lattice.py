@@ -447,6 +447,21 @@ def shares(positions, charges):
     return PAIR * len(found.dipoles) / count, sizes[sizes >= PAIR].sum() / count
 
 
+def random_dipoles(positions, charges):
+    """Return the mean share in dipoles of the same charges placed at random.
+
+    Args:
+        positions (ndarray): ``(n, 2)`` positions in m.
+        charges (ndarray): ``(n,)`` charges.
+
+    Returns:
+        float: The share in dipoles over RANDOM_DRAWS permutations, mean.
+    """
+    rng = np.random.default_rng(RANDOM_SEED)
+    draws = [shares(positions, rng.permutation(charges)) for _ in range(RANDOM_DRAWS)]
+    return np.mean([dipoles for dipoles, _ in draws])
+
+
 # %%
 # The reads
 # ---------
@@ -572,7 +587,8 @@ def station_statistics(run, patch):
 
     Returns:
         dict: ``order`` and ``random`` (the order at random) over the launched
-        one, ``count``, ``dipoles`` and ``clusters``, one value a station.
+        one, ``count``, ``dipoles``, ``chance`` (the dipoles at random) and
+        ``clusters``, one value a station.
     """
     found = [at_station(run, n) for n in range(STATIONS + 1)]
     paired = np.array([shares(*vortices_there) for vortices_there in found])
@@ -583,6 +599,7 @@ def station_statistics(run, patch):
         / launched_order(patch),
         "count": np.array([len(q) for _, q in found]),
         "dipoles": paired[:, 0],
+        "chance": np.array([random_dipoles(p, q) for p, q in found]),
         "clusters": paired[:, 1],
     }
 
@@ -603,7 +620,7 @@ def stacked_statistics(runs):
     ]
     stacked = {
         name: np.array([[seed[name] for seed in per_seed] for per_seed in each])
-        for name in ("order", "random", "count", "dipoles", "clusters")
+        for name in ("order", "random", "count", "dipoles", "chance", "clusters")
     }
     stacked["compressible"] = np.array(
         [[run["compressible"] for run in per_seed] for per_seed in runs]
@@ -629,7 +646,11 @@ tau = fluid_time(level, z)
 # The maps
 # --------
 #
-# The fluid's intensity along the cell for each arrangement, first seed.
+# The fluid's intensity along the cell for each arrangement, first seed. The three
+# start from the same dark points. The alternating lattice loses its rows from the
+# edge inwards, and still has them in its middle at the exit. In the two others the
+# points join into dark lines round the patches within a centimetre, and at the exit
+# no row is left.
 
 
 def maps_figure(maps, z, tau):
@@ -674,7 +695,24 @@ plt.show()
 # The melting
 # -----------
 #
-# Order, vortices, compressible share and pairing against the fluid's time.
+# Four readings against the fluid's time: the order over the launched one, the number
+# of vortices, the compressible share of the flow's energy, and the shares of the
+# vortices in dipoles and in clusters. A line is the mean of the two seeds, a marker
+# one of them.
+#
+# The alternating lattice is losing its order, and has 46 % of it left at the exit.
+# The 2 x 2 patches are down to chance by :math:`\tau \simeq 10`, the 3 x 3 ones at
+# the exit, :math:`\tau = 11.7`.
+#
+# The two that melt do not do it alike. Between the 2 x 2 patches vortices meet and
+# vanish: some 560 become 395 by :math:`\tau = 7.6`, and a few new ones bring them to 459
+# at the exit. Between the 3 x 3 patches the flow is faster than sound and makes
+# vortices, up to 809, with 746 left at the exit. The compressible share grows to
+# 0.53 and 0.42, against 0.12 in the alternating lattice.
+#
+# Both end as pairs. At the exit 93 % and 81 % of the vortices are in dipoles; the
+# same charges dealt at random over the same points would give 42 % and 36 %.
+# The clusters the patches were launched as shrink to 4 % and 10 % of the vortices.
 
 
 def draw_series(ax, tau, values):
@@ -762,7 +800,21 @@ plt.show()
 # The spectra
 # -----------
 #
-# The incompressible spectrum along the cell, against the lattice's and chance.
+# The incompressible spectrum at the entrance, the middle and the exit, first seed. The
+# dashed line is the closed form of the launched lattice, the gray one that of as many
+# vortices as at the exit, placed and charged at random.
+#
+# At the entrance the peaks stand where the closed form has them, the first at
+# :math:`\sqrt{2}\,\pi / md`, the scale of the patches. At the exit the alternating
+# lattice keeps a sixth of its first peak; the two others have none.
+#
+# What is left of these two has a short range. Above 0.15 rad/µm, inside the cores,
+# the spectrum is that of independent vortices. Below, it is weaker, 13 to 18 times at
+# 0.03 rad/µm: each vortex has an opposite one near it, and their flows cancel further
+# out. Turbulence in two dimensions can also gather like charges into large clusters,
+# when it is launched with enough energy at large scales (`Gauthier et al.
+# <https://arxiv.org/abs/1801.06951>`_). Here the charges balance over a few sites
+# from the start, and the pairs win.
 
 
 def spectra_figure(spectra_read, model, chance):
@@ -813,7 +865,10 @@ plt.show()
 # The numbers
 # -----------
 #
-# The printed values, and the checks of the entrance and of the arrangements.
+# The printed values, and three checks: at the entrance the order is the closed form's,
+# at the exit the alternating lattice has more of it left than the 2 x 2 patches, and
+# the scale it is read at is inside the range searched. The alternating lattice's
+# spacing at the exit is 0.98 of the launched one.
 
 entrance = wave_sound_squared(level[0])
 print(
@@ -829,6 +884,7 @@ for n, patch in enumerate(PATCHES):
             "count",
             "compressible",
             "dipoles",
+            "chance",
             "clusters",
         ):
             print(f"  seed {seed}, {name}: {np.round(statistics[name][n, m], 3)}")
