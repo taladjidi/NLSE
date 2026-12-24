@@ -2,9 +2,21 @@ r"""
 Vortex lattices that melt in a held fluid
 =========================================
 
-A fluid of light held by a ring enters the cell with a square lattice of vortices
-of both charges imprinted on it. The page reads the lattice's order, its vortices
-and its energies along the cell, as the lattice melts into turbulence.
+Each vortex of a fluid of light moves with the flow of all the others. On a square
+lattice whose charges alternate, plus next to minus, these flows cancel at every
+site, and the lattice can stay. Give the same charge to small patches of neighbours
+instead and their flows add up: the patches turn, shear each other, and the lattice
+melts.
+
+The page launches such lattices in the fluid of :doc:`trapped_fluid`, which its ring
+keeps flat and in place long enough to watch them. All have the same sites, 60 µm
+apart, with the same small disorder. Only the charges differ: they alternate one by
+one, by patches of 2 x 2, or of 3 x 3. Along the cell the page reads
+
+- the order left in the charges, from their Bragg peak;
+- the number of vortices, and how they pair;
+- the share of the flow's energy that has turned into sound;
+- the spectrum of the flow, against that of point vortices.
 
 alkalichi is installed by ``uv sync --group alkalichi``.
 """
@@ -102,7 +114,9 @@ STATION_NAMES = ("entrance", "middle", "exit")  # of SPECTRUM_STATIONS
 # The lattice
 # -----------
 #
-# Square lattice of vortices whose charges alternate by patches, slightly disordered.
+# Every vortex is moved off its site at random, by 10 % of the spacing (rms) along
+# each axis. A seed draws the same displacements for the three arrangements, so
+# they differ by their charges alone.
 
 
 def lattice(patch, seed):
@@ -133,7 +147,9 @@ def lattice(patch, seed):
 # The imprint
 # -----------
 #
-# Each vortex multiplies the field by its phase winding and its core's profile.
+# A phase and amplitude mask at the entrance would do this: the phase turns once
+# round each vortex, and the amplitude falls to zero in its core as
+# :math:`\tanh(r / \sqrt{2}\xi)`, with :math:`\xi` = 15 µm.
 
 
 def axis(half):
@@ -201,7 +217,18 @@ def imprinted(positions, charges):
 # The order
 # ---------
 #
-# The charges' Bragg peak, its value at the entrance and at random.
+# Charges :math:`q` that repeat every :math:`2md`, for patches of :math:`m` vortices
+# a side and a spacing :math:`d`, scatter into a Bragg peak at
+# :math:`\mathbf{G} = (\pi/md)(1, \pm 1)`. The order is its height,
+# :math:`|\sum q\,e^{-i\mathbf{G}\cdot\mathbf{r}}| / N`. A perfect lattice has
+# :math:`(m \sin(\pi/2m))^{-2}`, that is 1, 0.5 and 0.44, and the disorder lowers it
+# by a Debye-Waller factor. The held fluid contracts by a few percent along the cell
+# and takes the lattice with it, so the peak is looked for over a small range of
+# scales. The same charges dealt at random over the same vortices give the level of
+# chance.
+#
+# The larger the patch, the faster the flow at its edge: 0.41, 0.81 and 1.22 times
+# the speed of sound for the three lattices. The last one has to radiate.
 
 
 def order(positions, charges, patch):
@@ -271,7 +298,10 @@ def flow_mach(patch, square):
 # The energies
 # ------------
 #
-# The flow's compressible share and its two spectra, on a disc with a soft edge.
+# The flow splits into a part that turns, the vortices', and a part that spreads,
+# the sound's: the incompressible and the compressible energy. Both are read in a
+# disc of 0.8 mm with a soft edge. That edge alone counts as a little sound: 1 to 4 %
+# at the entrance, where there is none.
 
 
 @functools.cache
@@ -334,7 +364,11 @@ def spectra(field):
 # The closed form
 # ---------------
 #
-# The incompressible spectrum of point vortices with tanh cores.
+# Point vortices have a closed form, one vortex's spectrum times the interference of
+# all their positions (`Bradley and Anderson <https://arxiv.org/abs/1204.1103>`_). It
+# falls as :math:`k^{-1}` outside the cores and as :math:`k^{-3}` inside them. It takes
+# an unbounded plane and cores that do not touch, so it stops holding at the scale of
+# the disc.
 
 
 @functools.cache
@@ -375,7 +409,10 @@ def lattice_spectrum(positions, charges):
 # The pairs
 # ---------
 #
-# The shares of the vortices in dipoles and in clusters of like charges.
+# Two vortices of opposite charge that are each other's nearest form a dipole; the
+# dipoles are taken out and the rest searched again. Among those left, like charges
+# nearer to each other than to any opposite one form a cluster (`Reeves et al.
+# <https://arxiv.org/abs/1209.5824>`_).
 
 
 def shares(positions, charges):
@@ -398,7 +435,8 @@ def shares(positions, charges):
 # The reads
 # ---------
 #
-# Vortices, energies and maps are read from the fluid's field at each station.
+# The field is read every 3.1 mm. Only these numbers are kept, with three spectra
+# and four maps a run.
 
 
 def read_lattice(field, read):
@@ -561,7 +599,8 @@ def stacked_statistics(runs):
 # The runs
 # --------
 #
-# Each arrangement goes through the cell with each seed.
+# Three arrangements and two seeds make six runs. The window and the atoms are those
+# of :doc:`prethermal_fluid`.
 
 context = _held_fluid.run_context("melting_lattice.py")
 runs = [[kept_run(patch, seed, context) for seed in SEEDS] for patch in PATCHES]
