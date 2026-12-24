@@ -2,8 +2,28 @@ r"""
 Coherence and vortex pairs in a noisy held fluid
 ================================================
 
-A fluid of light held by a ring enters the cell with noise on it. The page reads
-its first-order coherence and its vortices along the cell.
+A fluid of light launched with noise on it carries waves far from equilibrium. They
+cross, fall out of step, and the fluid settles into a state that looks thermal long
+before it is: it has prethermalized. The news travels at the speed of sound. At each
+depth in the cell the coherence is the new one up to some distance, the light cone,
+and still the launched one beyond it.
+
+This was measured in a rubidium cell by `Abuzarli et al.
+<https://arxiv.org/abs/2203.07399>`_. The page launches their noise into the fluid
+of :doc:`trapped_fluid`, held by its ring, and reads three things:
+
+- the first-order coherence :math:`g_1`, against Bogoliubov's closed form for the
+  weakest noise;
+- the law :math:`g_1` follows inside the light cone, a power of the distance or an
+  exponential;
+- the vortices, and whether they are bound in pairs.
+
+At equilibrium, a two-dimensional superfluid loses its coherence as a power of the
+distance, with an exponent of 1/4 at most (`Nelson and Kosterlitz
+<https://doi.org/10.1103/PhysRevLett.39.1201>`_). Above the transition the pairs of
+vortices come apart and the law turns exponential. The fluid here is not at
+equilibrium, so nothing holds its exponent under 1/4: the experiment found
+:math:`1.7 \pm 0.1` where its law changed.
 
 alkalichi is installed by ``uv sync --group alkalichi``.
 """
@@ -84,7 +104,10 @@ SEED_MARKERS = ("o", "s")  # one a seed
 # The noise
 # ---------
 #
-# Complex noise of Gaussian correlation multiplies the fluid's field at the entrance.
+# The fluid enters as :math:`\sqrt{I}\,(1 + \varepsilon\psi)`: :math:`\psi` is
+# complex Gaussian noise of unit variance, whose correlation falls as
+# :math:`\exp(-s^2 / 4\sigma^2)` with :math:`\sigma` = 25 µm, the experiment's. The
+# noise's strength is its variance :math:`\varepsilon^2`.
 
 
 def noise(variance, seed):
@@ -112,7 +135,10 @@ def noise(variance, seed):
 # The reads
 # ---------
 #
-# At each station the quiet run's phase is taken off, then g1 and vortices are read.
+# The field is read every 3.1 mm. The held fluid's phase is not flat even without
+# noise, so the phase of a quiet run is taken off first. Then :math:`g_1(s)` is the
+# field's correlation at distance :math:`s` over that of its modulus: the edge of the
+# disc drops out, and so does what the noise does to the intensity alone.
 
 
 def lens(cut, r):
@@ -259,7 +285,16 @@ def kept_run(variance, seed, cuts, context):
 # The closed form
 # ---------------
 #
-# Bogoliubov's waves on a flat fluid give g1 with no fitted number.
+# A weak wave on a flat fluid is two of Bogoliubov's, going opposite ways. Along the
+# cell they beat: at wavenumber :math:`k` the power in the phase goes as
+# :math:`\cos^2\theta + (m/\Omega)^2 \sin^2\theta`, where
+#
+# .. math:: q = \frac{k^2}{2 k_0}, \quad m = q + 2 k_0 c_s^2, \quad
+#    \Omega = \sqrt{q m}, \quad \theta = \int \Omega\,\mathrm{d}z.
+#
+# The sum of these waves over the noise's spectrum gives :math:`g_1` with no fitted
+# number. The speed of sound follows the quiet run's intensity along the cell. The
+# form leaves out the ring, the fluid's edge and every effect of one wave on another.
 
 
 def light_cone(quiet):
@@ -306,7 +341,9 @@ def bogoliubov(quiet, variance):
 # The laws
 # --------
 #
-# A power law and an exponential are fitted to g1 inside the light cone.
+# Two waves that leave a point on opposite sides are :math:`2\int c_s\,\mathrm{d}z`
+# apart: that is the light cone. Both laws are fitted to :math:`\log g_1` inside it,
+# from :math:`2\sigma` on, and the smaller residual tells which one describes the run.
 
 
 def fitted(separation, g1, end, floor):
@@ -370,7 +407,10 @@ def exponential(separation, g1, end, floor):
 # The pairs
 # ---------
 #
-# The vortices are sorted into dipoles and compared with vortices placed at random.
+# Two vortices of opposite charge that are each other's nearest form a pair; the pairs
+# are taken out and the rest searched again (`Reeves et al.
+# <https://arxiv.org/abs/1209.5824>`_). Vortices thrown at random in the same disc also
+# have neighbours, so the same reading of 20 such throws gives the level of chance.
 
 
 def pair_statistics(positions, charges):
@@ -470,7 +510,10 @@ def worded(value, template, missing):
 # The runs
 # --------
 #
-# The quiet fluid goes through the cell first, then each noise with each seed.
+# The quiet fluid goes through the cell first, then each noise with two seeds. The
+# window is 8 mm wide and repeats itself: the wall of :doc:`trapped_fluid` is left
+# out. The atoms are solved every 0.25 mm: held over 0.5 mm, their index amplifies
+# waves of 20 µm out of the noise.
 
 context = _held_fluid.run_context("prethermal_fluid.py")
 quiet = kept_run(0.0, 0, None, context)
