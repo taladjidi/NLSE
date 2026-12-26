@@ -622,8 +622,8 @@ def stacked_statistics(runs):
 # The runs
 # --------
 #
-# Three arrangements and two seeds make six runs. The window and the atoms are those
-# of :doc:`prethermal_fluid`.
+# Three arrangements and two seeds make six runs. The window is 8 mm wide and repeats
+# itself; the atoms are solved on every fourth point.
 
 context = _held_fluid.run_context("melting_lattice.py")
 runs = [[kept_run(patch, seed, context) for seed in SEEDS] for patch in PATCHES]
