@@ -7,11 +7,13 @@
 - **A gallery page holds a fluid in a ring of light** (`examples/trapped_fluid.py`):
   a hollow D1 beam round a flat-top D2 beam, its Thomas-Fermi profile, and the
   fluid's time against z.
-- **A gallery page adds noise to that fluid** (`examples/prethermal_fluid.py`):
-  its coherence, its vortex pairs and Bogoliubov's closed form along the cell.
 - **A gallery page launches vortex lattices into that fluid**
   (`examples/melting_lattice.py`): their order, vortices and energy spectra as
   they melt into turbulence.
+- **A gallery page adds noise to a fluid that nothing holds**
+  (`examples/prethermal_fluid.py`): how far it stands from its linear and thermal
+  limits along a 20 cm cell, and its coherence beside the measurement of
+  arXiv:2203.07399.
 
 ### Changed
 

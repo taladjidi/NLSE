@@ -277,8 +277,13 @@ def kerr_chi_map(medium, intensity, method):
     [np.ones(16), np.cos(2 * np.pi * np.arange(16) / 16)],
     ids=["uniform", "cosine"],
 )
-def test_the_sound_speed_of_a_kerr_medium(pattern):
-    """In a Kerr medium I dn/dI is abs(n2) I, for any pattern."""
+@pytest.mark.parametrize(
+    "weight",
+    [1.0, np.outer(np.arange(1, 17), np.arange(1, 17))],
+    ids=["flat", "map"],
+)
+def test_the_sound_speed_of_a_kerr_medium(pattern, weight):
+    """In a Kerr medium I dn/dI is abs(n2) I, for any pattern and weight."""
     # The helper imports alkalichi, so its one function is compiled alone.
     path = EXAMPLES / "_fluid_time.py"
     tree = ast.parse(path.read_text(encoding="utf-8"))
@@ -295,5 +300,5 @@ def test_the_sound_speed_of_a_kerr_medium(pattern):
         "chi_map": kerr_chi_map,
     }
     exec(compile(ast.Module([function], type_ignores=[]), str(path), "exec"), names)
-    found = names["sound_speed_squared"](None, KERR_INTENSITY, pattern)
+    found = names["sound_speed_squared"](None, KERR_INTENSITY, pattern, weight)
     assert found == pytest.approx(KERR_N2 * KERR_INTENSITY, rel=1e-9)
