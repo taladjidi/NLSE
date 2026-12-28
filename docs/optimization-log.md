@@ -2466,14 +2466,15 @@ with alkalichi's copies, from 2235 to 1947. M3 Max.
 ### NonlocalChi solves a radius on the CPU, not on Metal (2026-12-28)
 
 **Problem.** `NonlocalChi` took Metal wherever alkalichi built it. That order was measured
-on planes; on a radius the system is a few thousand nodes and the CPU library solves it
-sooner than Metal, at every size tried.
+on planes; on a radius the system is a few thousand nodes and, once the first slab is
+solved, the CPU library solves it sooner than Metal, at every size tried.
 
 **Change.** A radial medium skips Metal. CUDA stays first where it is built: it wins on the
 box.
 
-**Numbers.** One warm slab, ms, median over a 2.5 cm march of 0.5 mm slabs, two or three
-marches a cell; 5 W, 1 mm beam at 150 °C, alkalichi `2a3f7bd`, `complex128`:
+**Numbers.** One warm solve (`chi_map` alone), ms, median over a 2.5 cm march of 0.5 mm
+slabs, two or three marches a cell; 5 W, 1 mm beam at 150 °C, alkalichi `2a3f7bd`, the
+field stepped on the CPU backend in `complex128`:
 
 | nodes | trapped, native | trapped, Metal | no trapping, native | no trapping, Metal |
 |---|---|---|---|---|
@@ -2486,6 +2487,13 @@ M3 Max. "Trapped" is a table with radiation trapping. Slab by slab, both solves 
 3e-5 (relative L2) of one at a tolerance of 1e-10: 1024 to 4096 nodes without trapping, 2048
 with it. On the box (RTX 3050, Ryzen 3 4100), 2048 nodes: CUDA 182.5 against 287.2 native,
 trapped; 10.1 against 16.5 without.
+
+The whole trapped march, Metal then native: 2.41 and 1.33 s on 512 nodes, 3.47 and 2.13
+on 1024, 5.51 and 4.07 on 2048, 10.46 and 9.72 on 4096. Only a run's first solve can
+be sooner on Metal: at 4096 nodes 1460 ms against 1670 native, 22 against 36 without
+trapping. Several runs side by side share the CPU's cores: 12 points of
+`examples/nonlinear_phase_front.py`, field on MLX, take 20.5 s one at a time and 9.5
+four at a time, against 21.8 and 8.6 on Metal, so the page keeps its four threads.
 
 ### A grid medium: what it costs, and what a scalar run pays for it (2026-12-09)
 

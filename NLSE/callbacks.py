@@ -463,15 +463,15 @@ class NonlocalChi:
         # None where it has none, or once one failed: the CPU solve's turn.
         # A redrawn v_z is the JAX solve's alone.
         redrawn = medium.transport.axial_redistribution
-        on_plane = len(medium.grid.window_shape()) == PLANE_AXES
-        methods = GPU_METHODS if on_plane else RADIAL_GPU_METHODS
+        self._axes = len(medium.grid.window_shape())  # 2 on a plane, 1 on a radius
+        methods = GPU_METHODS if self._axes == PLANE_AXES else RADIAL_GPU_METHODS
         built = (m for m in methods if alkalichi.SLAB_LIBRARIES[m].available())
         self._method = None if redrawn else next(built, None)
         has_native = alkalichi.SLAB_LIBRARIES[NATIVE_METHOD].available()
         self._cpu_method = NATIVE_METHOD if has_native and not redrawn else JAX_METHOD
         if not slab_length > 0:
             raise ValueError(f"slab_length must be > 0 m, not {slab_length}")
-        elif self._two_beams and len(medium.grid.window_shape()) != PLANE_AXES:
+        elif self._two_beams and self._axes != PLANE_AXES:
             raise ValueError(
                 f"a two-beam medium takes plane_grid(simu.X, simu.Y, cell_radius), "
                 f"not a {type(medium.grid).__name__}: NLSE_radial carries one beam"
@@ -501,7 +501,6 @@ class NonlocalChi:
         self.undersampling = int(undersampling)
         self.restriction = restriction
         self.n_threads = None if n_threads is None else int(n_threads)
-        self._axes = len(medium.grid.window_shape())  # 2 on a plane, 1 on a radius
         self._outside = np.zeros((0, 0), dtype=bool)  # the run's: on its grid
         self._past_table_warned = False  # the run's: one warning a run
         self._states: list = []  # each member's last SlabState

@@ -386,8 +386,8 @@ one.
   CPU solve, its default 23 Doppler classes, from zero:
   [the log](optimization-log.md#nonlocalchi-on-a-coarse-medium-2026-12-03)):
   the box `plane_grid` builds holds the whole cell, so the pixel size, not
-  the window, sets its size (288² and 576² here). On an Apple GPU the solve
-  runs on Metal, on an NVIDIA GPU on CUDA
+  the window, sets its size (288² and 576² here). On an Apple GPU a plane's
+  solve runs on Metal and a radius's on the CPU; on an NVIDIA GPU both run on CUDA
   ([their times](how-to/nonlocal-chi.md#solve-chi-on-a-coarser-grid)).
   `chi_map` raises `RuntimeError` when a slab's solve does not converge.
 
