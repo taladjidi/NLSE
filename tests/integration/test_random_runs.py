@@ -2,6 +2,10 @@
 
 Every case draws the shapes, dtype, layout, splitting and medium of a run from
 its seed, so that they meet in combinations no other test writes down.
+
+The grids are too small for the steps tuned to a machine (the CPU's blocked and
+mixed-domain steps, the GPUs' passes over both axes), which have their own tests in
+``tests/backends/``.
 """
 
 import copy
@@ -111,7 +115,8 @@ MAPPED = ("n2", "alpha", "Isat", "g", "gamma", "sat")
 # Those a run may leave out, and the value that does: infinite, or zero.
 SATURATIONS = ("Isat", "sat")
 OPTIONAL = ("alpha", "gamma", "omega", *SATURATIONS)
-# What a callback may change (docs/how-to/write-a-callback.md).
+# What a callback may change (docs/how-to/write-a-callback.md). An operator assigned
+# to simu.propagator has its test in tests/backends/test_one_axis_passes.py.
 CALLBACK_SETS = ("nl_length", "omega", "V")
 # How often a value is drawn one a member (in a batch), as a map, or left out; how
 # often a batch axis is written out, and a potential, width or drive is the rarer.
@@ -126,6 +131,9 @@ STEPS = (8, 20)  # a run's, the last excluded
 RK4_CUT = 4  # an RK4 run's steps are as much shorter, under its own limit
 DRIVE = 0.5  # DDGPE's, 1/ps in the units of its field
 DRIVE_WIDTH = 4.0  # um
+COMPONENTS = 2  # fields of a coupled run
+REDRAWN = 0.5  # another value, over the case's
+STRIDE = 2  # elements from one value of a strided array to the next
 BATCHES = ((), (), (2,), (3,), (2, 3))
 WIDTHS = (np.complex64, np.complex128)
 SEEDS = range(2)
@@ -161,15 +169,27 @@ class Case:
         return self.field.dtype.type
 
 
-def draw_value(rng, name, scale, grid, member_axes, batch):
+def smaller_shapes(grid):
+    """Return the shapes of the maps that broadcast to a grid of more values."""
+    return [(*grid[:-1], 1)] if len(grid) == 1 else [grid[-1:], (*grid[:-1], 1)]
+
+
+def draw_map(rng, scale, shapes):
+    """Return a map around a scale, of one of these shapes."""
+    return scale * rng.uniform(*MAP_SPREAD, shapes[rng.integers(len(shapes))])
+
+
+def draw_value(rng, cls, name, batch):
     """Return a scalar, one value a member of the batch, or a map over the grid."""
+    setting = SETTINGS[cls]
+    grid, scale = setting.grid, setting.scales[name]
+    member_axes = len(grid) + issubclass(cls, CNLSE)
     kind = rng.random()
     if batch and kind < PER_MEMBER:
         shape = tuple(b if rng.random() < WRITTEN_OUT else 1 for b in batch)
         return scale * rng.uniform(*SPREAD, shape + (1,) * member_axes)
     elif name in MAPPED and kind > 1 - MAP:
-        shapes = (grid, grid[-1:], (*grid[:-1], 1))
-        return scale * rng.uniform(*MAP_SPREAD, shapes[rng.integers(len(shapes))])
+        return draw_map(rng, scale, (grid, grid[-1:], (*grid[:-1], 1)))
     elif name in OPTIONAL and kind > 1 - LEFT_OUT:
         return np.inf if name in SATURATIONS else 0.0
     else:
@@ -195,7 +215,7 @@ def draw_field(rng, setting, coupled, batch, dtype):
     """Return a Gaussian beam with noise, the batch and the pair's axes first."""
     axes = [np.linspace(-1, 1, n, endpoint=False) for n in setting.grid]
     r2 = sum(x**2 for x in np.meshgrid(*axes, indexing="ij"))
-    shape = (*batch, *(2,) * coupled, *setting.grid)
+    shape = (*batch, *(COMPONENTS,) * coupled, *setting.grid)
     noise = rng.normal(size=shape) + 1j * rng.normal(size=shape)
     beam = setting.peak * np.exp(-r2 / BEAM_WIDTH2)
     return (beam * (1 + NOISE * noise)).astype(dtype)
@@ -205,11 +225,7 @@ def draw_case(rng, cls, batches=BATCHES, widths=WIDTHS) -> Case:
     """Return a random run of a solver, its field of one of these widths."""
     setting, coupled = SETTINGS[cls], issubclass(cls, CNLSE)
     batch = batches[rng.integers(len(batches))]
-    member_axes = len(setting.grid) + coupled
-    arguments = {
-        name: draw_value(rng, name, scale, setting.grid, member_axes, batch)
-        for name, scale in setting.scales.items()
-    }
+    arguments = {name: draw_value(rng, cls, name, batch) for name in setting.scales}
     arguments |= {
         k: v for k, v in setting.reservoir.items() if rng.random() < RESERVOIR
     }
@@ -281,7 +297,7 @@ def redraw(rng, case, names):
     if np.ndim(value) == 0 and value in (0, np.inf):
         return name, known[name]
     else:
-        return name, 0.5 * value
+        return name, REDRAWN * value
 
 
 def one_member(case, value, index):
@@ -375,13 +391,20 @@ def cut_in_two(case, rng, backend):
 
 def maps_written_out(case, rng, backend):
     """A map of fewer values than the grid gives the field of its broadcast one."""
-    grid = case.setting.grid
+    grid, scales = case.setting.grid, case.setting.scales
+    names = [name for name in scales if name in MAPPED]
+    name = names[rng.integers(len(names))]
+    small = draw_map(rng, scales[name], smaller_shapes(grid))
+    given = {**case.arguments, name: small}
     full = {
-        name: np.broadcast_to(v, (*np.shape(v)[: -len(grid)], *grid)).copy()
-        for name, v in case.arguments.items()
-        if name in (*MAPPED, "V") and v is not None
+        key: np.broadcast_to(v, (*np.shape(v)[: -len(grid)], *grid)).copy()
+        for key, v in given.items()
+        if key in (*MAPPED, "V") and v is not None
     }
-    return run(case, build(case, backend, **full)), run(case, build(case, backend))
+    assert np.size(small) < full[name].size
+    return run(case, build(case, backend, **full)), run(
+        case, build(case, backend, **{name: small})
+    )
 
 
 def laid_out(array, layout, simu, dtype):
@@ -392,9 +415,9 @@ def laid_out(array, layout, simu, dtype):
         case "fortran":
             return np.asfortranarray(array)
         case "strided":
-            wide = np.zeros((*array.shape[:-1], 2 * array.shape[-1]), width)
-            wide[..., ::2] = array
-            return wide[..., ::2]
+            wide = np.zeros((*array.shape[:-1], STRIDE * array.shape[-1]), width)
+            wide[..., ::STRIDE] = array
+            return wide[..., ::STRIDE]
         case _:
             return simu._backend.from_numpy(np.ascontiguousarray(array.T)).T
 

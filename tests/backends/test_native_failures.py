@@ -1,9 +1,11 @@
 """A failure that a call of libnlse_cpu returns is raised, not stepped past."""
 
 import ctypes
+import importlib.util
 
 import numpy as np
 import pytest
+from NLSE import _native
 from NLSE.backends import cpu_fft, get_backend
 from NLSE.kernels import cpu, cpu_blocked, cpu_line, cpu_spectral
 from NLSE.kernels.chi import PEAK_DTYPE
@@ -252,3 +254,23 @@ def test_a_transform_that_fails_raises(monkeypatch, name, call):
     monkeypatch.setattr(cpu_fft._library(), name, refuse)
     with pytest.raises(RuntimeError, match=cpu_fft.STATUS_NAMES[refuse()]):
         call()
+
+
+class Refusing:
+    """The library, one of its functions refusing."""
+
+    def __init__(self, library, name):
+        self._library, self._name = library, name
+
+    def __getattr__(self, name):
+        """Return the library's function, the refusing one for the name."""
+        return refuse if name == self._name else getattr(self._library, name)
+
+
+def test_a_thread_count_the_library_refuses_stops_the_import(monkeypatch):
+    """The import sets the pool's threads, and does not go on without them."""
+    library = Refusing(cpu._LIB, "nlse_cpu_set_threads")
+    monkeypatch.setattr(_native, "load_library", lambda name: library)
+    spec = importlib.util.find_spec("NLSE.kernels.cpu")
+    with pytest.raises(RuntimeError, match="set_threads: libnlse_cpu returned -2"):
+        spec.loader.exec_module(importlib.util.module_from_spec(spec))
