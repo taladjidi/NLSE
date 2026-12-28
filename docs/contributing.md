@@ -103,8 +103,9 @@ uv run pytest tests/ -v --cov=NLSE --cov-report=term
 
 The `NonlocalChi` tests in `tests/physics/` skip unless the `alkalichi` group
 is installed (`uv sync --extra opencl --extra mlx --group alkalichi`, on
-Python 3.12 or later). CI runs the suite on Linux with Python 3.10 to 3.13,
-the CL backend on PoCL, a CPU OpenCL device.
+Python 3.12 or later). CI runs the suite on Linux with Python 3.10 and 3.13,
+each in three parallel jobs, and one short run per solver on 3.11 and 3.12; the
+CL backend runs on PoCL, a CPU OpenCL device.
 
 ### The wheels
 

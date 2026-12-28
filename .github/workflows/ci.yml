@@ -62,7 +62,7 @@ jobs:
               run: uv run --locked --no-sync ty check
 
     test:
-        name: Tests (Python ${{ matrix.python-version }}, ${{ matrix.os }})
+        name: Tests (Python ${{ matrix.python-version }}, ${{ matrix.shard.name }})
         runs-on: ${{ matrix.os }}
         strategy:
             fail-fast: false
@@ -70,7 +70,24 @@ jobs:
                 # No macOS: hosted arm64 runners are rarely acquired, and the
                 # pre-push hook runs the tests on a Mac (CPU, CL, MLX).
                 os: [ubuntu-latest]
-                python-version: ["3.10", "3.11", "3.12", "3.13"]
+                # The oldest and newest Python run every test; those between build,
+                # import and run each solver once. The last shard is what the others
+                # leave, so a new directory under tests/ is never left out.
+                python-version: ["3.10", "3.13"]
+                shard:
+                    - name: backends
+                      paths: tests/backends
+                    - name: solvers and physics
+                      paths: tests/solvers tests/physics tests/integration
+                    - name: the rest
+                      paths: tests --ignore=tests/backends --ignore=tests/solvers --ignore=tests/physics --ignore=tests/integration
+                include:
+                    - os: ubuntu-latest
+                      python-version: "3.11"
+                      shard: {name: one run per solver, paths: tests/solvers/test_to_dict.py}
+                    - os: ubuntu-latest
+                      python-version: "3.12"
+                      shard: {name: one run per solver, paths: tests/solvers/test_to_dict.py}
 
         steps:
             - uses: actions/checkout@v5
@@ -88,17 +105,20 @@ jobs:
 
             # Builds the native library (native/) with the runner's C and C++
             # compilers, into the editable install the tests import. The
-            # alkalichi group runs NonlocalChi's tests (3.12+; 3.10 and 3.11 skip them).
+            # alkalichi group runs NonlocalChi's tests (3.12+; 3.10 skips them).
             - name: Install dependencies and build the package
               run: uv sync --locked --extra opencl --group alkalichi
 
-            # Coverage only where it is uploaded: tracing slows the other jobs for nothing.
+            # Coverage only where it is uploaded: tracing slows the other jobs for
+            # nothing. sysmon is coverage's fast tracer (Python 3.12 or later).
             - name: Run tests
-              run: uv run --no-sync pytest tests/ -v ${{ matrix.python-version == '3.11' && '--cov=NLSE --cov-report=xml --cov-report=term' || '' }}
+              env:
+                  COVERAGE_CORE: sysmon
+              run: uv run --no-sync pytest ${{ matrix.shard.paths }} -v ${{ matrix.python-version == '3.13' && '--cov=NLSE --cov-report=xml --cov-report=term' || '' }}
 
             - name: Upload coverage to Codecov
               uses: codecov/codecov-action@v7
-              if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.11'
+              if: matrix.python-version == '3.13'
               with:
                   files: ./coverage.xml
                   fail_ci_if_error: false
