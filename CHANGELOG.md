@@ -22,11 +22,16 @@
   parentheses, and the Fourier panel is drawn in `inferno`, not a rainbow map.
 - **The gallery's figures follow Nature's rules**, checked at the build
   (`docs/figure_rules.py`).
+- **A `NonlocalChi` march in a vapour with radiation trapping is 2.2 to 2.8 times
+  shorter on an Apple GPU, 6.7 to 9.4 on CUDA**, with the alkalichi `uv.lock` pins
+  (`2a3f7bd`). At 5 W and 150 °C chi moves by less than 4e-6 (relative L2), and 2.5 cm
+  on 2048 radii goes from 15.5 to 5.5 s, 5 mm on a 512² plane from 19.2 to 8.8 s
+  (M3 Max). Rebuild a `TrappedTable` pickled before it.
 
 ### Fixed
 
 - **A long `NonlocalChi` march in a cell without a wall no longer turns to NaN
-  in silence.** `uv.lock` pins alkalichi `4a9f51a` (`15eac4a` in 6.1.0): the
+  in silence.** `uv.lock` pins alkalichi `2a3f7bd` (`15eac4a` in 6.1.0): the
   total population of a velocity class, which chi divides by, drifted from slab
   to slab. alkalichi now brings it back to 1, and raises where it is lost or
   where the intensity is NaN. The same pin makes two-beam slabs converge that
