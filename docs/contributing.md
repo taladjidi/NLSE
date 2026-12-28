@@ -275,9 +275,12 @@ builds alkalichi, which the vapour pages run (`examples/alkalichi_vapour.py`,
 [Installation](installation.md#requirements) lists for it. The animation of
 `examples/vortex_precession_animation.py` is written through `ffmpeg`, which
 must be on the PATH (`brew install ffmpeg`, `apt-get install ffmpeg`): without
-it the build fails under `-W`. `docs/conf.py` sets `NLSE_DOCS_BUILD=1`, which
-`examples/benchmarks.py` and `examples/vortex_precession_benchmark.py` read to
-run a short sweep; run them outside Sphinx for the full one.
+it the build fails under `-W`. On a machine with neither Arial nor Helvetica, as
+most Linux ones, it also needs Liberation Sans (`apt-get install
+fonts-liberation`): a wider font runs out of the figures, and the build refuses
+them. `docs/conf.py` sets `NLSE_DOCS_BUILD=1`, which `examples/benchmarks.py`
+and `examples/vortex_precession_benchmark.py` read to run a short sweep; run
+them outside Sphinx for the full one.
 
 `-W` turns warnings into errors, which is what CI does: a broken
 cross-reference or a page missing from a toctree fails the build rather than
