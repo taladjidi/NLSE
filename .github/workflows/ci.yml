@@ -115,9 +115,11 @@ jobs:
             # The vortex precession example is an animation, and the gallery
             # writes it as an mp4 through ffmpeg -- a hundredth the size of the
             # base64 frame-by-frame alternative. Installed rather than assumed:
-            # without it the build fails under -W.
-            - name: Install ffmpeg
-              run: sudo apt-get update && sudo apt-get install -y ffmpeg
+            # without it the build fails under -W. Liberation Sans stands in for
+            # Arial, which Ubuntu does not have: without either, wider letters run
+            # out of the figures.
+            - name: Install ffmpeg and the figures' font
+              run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-liberation
 
             - uses: ./.github/actions/fftw-cache
 

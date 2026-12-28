@@ -10,10 +10,11 @@ figure.constrained_layout.use: True
 savefig.bbox: standard
 savefig.dpi: 300
 
-# text of 5 to 7 pt, kept as text in the file; no third font, so that matplotlib
-# warns where it finds neither. Greek letters are Arial's, not Symbol's.
+# text of 5 to 7 pt, kept as text in the file. Liberation Sans has Arial's widths, for
+# machines without Arial; matplotlib warns where it finds none of the three. Greek
+# letters are Arial's, not Symbol's.
 font.family: sans-serif
-font.sans-serif: Arial, Helvetica
+font.sans-serif: Arial, Helvetica, Liberation Sans
 font.size: 7
 axes.labelsize: 7
 axes.titlesize: 7
