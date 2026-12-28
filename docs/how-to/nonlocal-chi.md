@@ -207,9 +207,10 @@ and a 20 cm vortex march at f = 2 ends with the pair at +50.42° against
 A whole run, `NonlocalChi` on the gallery example's beam at 1024² (12.5 µm
 pixels) and 2048² (6.25 µm), per solve and per slab, and the output against f = 1 at 1024²
 (relative L2, largest phase difference on the pixels lit above 1e-3 of the
-peak). On an Apple GPU `NonlocalChi` runs alkalichi's Metal solve, on an
-NVIDIA GPU its CUDA solve (under a CUPY solver, on the device's intensity),
-elsewhere its CPU solve, in brackets; the configuration is in the log linked below:
+peak). On an Apple GPU `NonlocalChi` runs alkalichi's Metal solve on a plane and
+its CPU solve on a radius, where that one is faster, on an NVIDIA GPU its CUDA
+solve (under a CUPY solver, on the device's intensity), elsewhere its CPU solve,
+in brackets; the configuration is in the log linked below:
 
 :::{figure} ../img/charts/nonlocal-chi-solve.svg
 :alt: Bar chart of the table below: chi_map's seconds a solve, Metal solve beside the CPU solve, with a slab's propagation in grey, and the run's peak memory, at each grid and f.
