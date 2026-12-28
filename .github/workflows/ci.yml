@@ -78,9 +78,9 @@ jobs:
                     - name: backends
                       paths: tests/backends
                     - name: solvers and physics
-                      paths: tests/solvers tests/physics tests/integration
+                      paths: tests/solvers tests/physics
                     - name: the rest
-                      paths: tests --ignore=tests/backends --ignore=tests/solvers --ignore=tests/physics --ignore=tests/integration
+                      paths: tests --ignore=tests/backends --ignore=tests/solvers --ignore=tests/physics
                 include:
                     - os: ubuntu-latest
                       python-version: "3.11"
