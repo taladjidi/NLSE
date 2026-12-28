@@ -327,8 +327,6 @@ class NLSE(Propagator, StepSize, ChiRun, RungeKutta4):
     # The physical parameters a batch may give per member, by storage slot: the
     # one list the batch checks and the tests read. CNLSE extends it.
     BATCHABLE_PARAMETERS: ClassVar[tuple] = ("n2", "V", "alpha", "I_sat")
-    # Of those, the ones a callback may set for the steps after it.
-    _CALLBACK_PARAMETERS: ClassVar[tuple] = ()
     # Read on the host alone, as a run is set up: brought there whatever their shape.
     _SET_UP_PARAMETERS: ClassVar[tuple] = ("power",)
     # The grid: fixed at construction, a new grid is a new solver.
@@ -2435,14 +2433,6 @@ class NLSE(Propagator, StepSize, ChiRun, RungeKutta4):
             )
             if not on_host and (grids or not self._on_grid(value)):
                 setattr(self, attr, self._backend.to_numpy(value))
-
-    def _bring_callback_set_to_host(self) -> None:
-        """Bring back what a callback may have set, where the kernels read numbers.
-
-        A backend that broadcasts parameters steps from the device array itself.
-        """
-        if not self._backend.broadcasts_parameters_natively:
-            self._bring_to_host(self._CALLBACK_PARAMETERS)
 
     def _send_to_device(self, attr: str, host: np.ndarray, sent: np.ndarray) -> None:
         """Replace an attribute by a device copy, remembering its host array.

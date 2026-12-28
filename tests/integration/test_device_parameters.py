@@ -12,6 +12,7 @@ from helpers import (
     ten_steps,
 )
 from NLSE import CNLSE, DDGPE, NLSE, CNLSE_1d, Method, NLSE_1d, NLSE_3d, Splitting
+from NLSE.callbacks import adapt_delta_z_to_error
 
 MEMBERS = 3
 # A parameter its constructor leaves unset, and the one whose value it takes here.
@@ -191,8 +192,11 @@ class SetOmega:
             self.seen = simu.omega
 
 
+@pytest.mark.parametrize(
+    "then", [(), (adapt_delta_z_to_error,)], ids=["alone", "then a trial step"]
+)
 @pytest.mark.parametrize("cls", [CNLSE, CNLSE_1d], ids=lambda cls: cls.__name__)
-def test_a_callback_may_set_omega_to_a_device_array(backend, cls) -> None:
+def test_a_callback_may_set_omega_to_a_device_array(backend, cls, then) -> None:
     """The steps after the callback turn each pair by its own coupling."""
     fields = []
     for on_device in (False, True):
@@ -201,10 +205,16 @@ def test_a_callback_may_set_omega_to_a_device_array(backend, cls) -> None:
         omega = np.arange(1, MEMBERS + 1).reshape(MEMBERS, *(1,) * len(grid))
         omega = (simu.omega * omega).astype(np.float32)
         set_omega = SetOmega(given(simu, omega, on_device))
-        out = ten_steps(simu, random_field((MEMBERS, *grid)), callback=set_omega)
+        callbacks = [set_omega, *then]
+        out = ten_steps(
+            simu,
+            random_field((MEMBERS, *grid)),
+            callback=callbacks,
+            callback_args=[()] * len(callbacks),
+        )
         fields.append(as_numpy(simu, out))
     np.testing.assert_array_equal(fields[1], fields[0])
-    # MLX steps from the device array; the others read it on the host, once a step.
+    # MLX steps from the device array; the others read it on the host.
     on_device = not isinstance(set_omega.seen, np.ndarray)
     assert on_device == simu._backend.broadcasts_parameters_natively
 
@@ -241,7 +251,7 @@ def no_drive(simu, A, t, i):
 
 
 @pytest.mark.parametrize("cut", [1, 2], ids=["step kept", "step halved"])
-@pytest.mark.parametrize("name", ["gamma", "gamma2", "gamma_in"])
+@pytest.mark.parametrize("name", ["gamma", "gamma2", "gamma_in", "gamma_r", "g_r"])
 def test_a_callback_may_set_a_rate_to_a_device_array(backend, name, cut) -> None:
     """The noise reads it at each step, the reservoir's step where its length changes."""
     z, delta_z = RUNS[DDGPE]

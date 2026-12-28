@@ -76,7 +76,6 @@ class CNLSE(NLSE):
         "I_sat2",
         "omega",
     )
-    _CALLBACK_PARAMETERS: ClassVar[tuple] = ("omega",)
     _SET_UP_PARAMETERS: ClassVar[tuple] = (*NLSE._SET_UP_PARAMETERS, "power2")
     _gpu_param_attrs = (*NLSE._gpu_param_attrs, "n22", "n12", "n21")
     # The second component's potential; None until a run scales it.
@@ -259,6 +258,9 @@ class CNLSE(NLSE):
         self._omega = value
         if self._in_run():
             self._media_set += 1
+            if not self._backend.broadcasts_parameters_natively:
+                # At once: a callback after this one may take a step with it.
+                self._bring_to_host(("_omega",), grids=True)
 
     @property
     def _n21(self) -> Any:
