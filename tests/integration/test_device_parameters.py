@@ -2,13 +2,48 @@
 
 import numpy as np
 import pytest
-from helpers import ARGUMENTS, as_numpy, field_shape, random_field, ten_steps
-from NLSE import CNLSE, DDGPE, CNLSE_1d, Method
+from helpers import (
+    ARGUMENTS,
+    AVAILABLE_BACKENDS,
+    RUNS,
+    as_numpy,
+    field_shape,
+    random_field,
+    ten_steps,
+)
+from NLSE import CNLSE, DDGPE, NLSE, CNLSE_1d, Method, NLSE_1d, NLSE_3d, Splitting
 
 MEMBERS = 3
 # A parameter its constructor leaves unset, and the one whose value it takes here.
-UNSET = {"g2": "g", "n21": "n12"}
+UNSET = {"g2": "g", "n21": "n12", "power2": "power"}
+# What a run reads once, as it is set up, by solver. DDGPE's field is not normalized.
+SET_UP = {
+    NLSE: ("power",),
+    NLSE_1d: ("power",),
+    NLSE_3d: ("energy",),
+    CNLSE: ("power", "power2"),
+    CNLSE_1d: ("power", "power2"),
+    DDGPE: ("omega_pump",),
+}
+# Each scheme a run may take, with the precision of its field: a complex128 one
+# leaves a backend without double precision for another.
+RUNS_AS = {
+    "strang": ({}, np.complex64),
+    "yoshida": ({"splitting": Splitting.YOSHIDA}, np.complex64),
+    "rk4": ({"method": Method.RK4}, np.complex64),
+    "double": ({}, np.complex128),
+}
+SPREAD = (0.5, 1.5)  # the members' values, over the solver's own
+FEED = 0.1  # 1/ps, DDGPE's conversion into the reservoir where nothing else is lost
 SEED = 0
+
+pytestmark = [
+    # omega_pump spread over the members shortens DDGPE's step.
+    pytest.mark.filterwarnings("ignore:delta_z=:UserWarning"),
+    pytest.mark.filterwarnings("ignore:.*backend does not support double"),
+    # The advice on what each scheme is worth at each precision, and with loss.
+    pytest.mark.filterwarnings("ignore:splitting=:UserWarning"),
+]
 
 
 def batched_parameters(cls):
@@ -21,48 +56,124 @@ def batched_parameters(cls):
         list: Their names. V is left out: it is a grid per member.
     """
     names = [name for name in cls.BATCHABLE_PARAMETERS if name != "V"]
-    return [*names, "omega_pump"] if cls is DDGPE else names
+    return [*names, *SET_UP.get(cls, ())]
 
 
-def run_with(cls, backend, name, method, *, on_device):
+def spread(value, shape):
+    """Return values around one, in single precision.
+
+    Args:
+        value (float): The value.
+        shape (tuple of int): The shape returned.
+
+    Returns:
+        np.ndarray: The values.
+    """
+    factors = np.random.default_rng(SEED).uniform(*SPREAD, shape)
+    return (value * factors).astype(np.float32)
+
+
+def given(simu, values, on_device):
+    """Return values as the array a caller holds: the backend's, or NumPy's."""
+    return simu._backend.from_numpy(values) if on_device else values
+
+
+def run_with(cls, backend, name, run_as, *, on_device, **changed):
     """Run a batch, one parameter an array on the host or on the device.
 
     Args:
         cls (type): Solver class.
         backend (str): Backend name.
         name (str): The parameter's attribute.
-        method (Method): The scheme.
+        run_as (str): The run, one of `RUNS_AS`.
         on_device (bool): Whether the array is the backend's.
+        **changed: Constructor arguments other than `ARGUMENTS`'.
 
     Returns:
-        np.ndarray: The output field.
+        tuple of (np.ndarray, NLSE): The output field, and the solver.
     """
-    simu = cls(**{**ARGUMENTS[cls], "backend": backend})
+    options, dtype = RUNS_AS[run_as]
+    simu = cls(**{**ARGUMENTS[cls], "backend": backend, **changed})
     grid = field_shape(simu)
-    factors = np.random.default_rng(SEED).uniform(0.5, 1.5, MEMBERS)
     value = getattr(simu, name) or getattr(simu, UNSET[name])
-    values = (value * factors).reshape(MEMBERS, *(1,) * len(grid)).astype(np.float32)
-    setattr(simu, name, simu._backend.from_numpy(values) if on_device else values)
-    options = {} if cls is DDGPE else {"method": method}  # DDGPE has no RK4
-    return as_numpy(simu, ten_steps(simu, random_field((MEMBERS, *grid)), **options))
+    values = spread(value, (MEMBERS, *(1,) * len(grid)))
+    setattr(simu, name, given(simu, values, on_device))
+    out = ten_steps(simu, random_field((MEMBERS, *grid), dtype), **options)
+    return as_numpy(simu, out), simu
 
 
 @pytest.mark.parametrize(
-    ("cls", "name", "method"),
+    ("cls", "name", "run_as"),
     [
-        pytest.param(cls, name, method, id=f"{cls.__name__}-{name}-{method.name}")
+        pytest.param(cls, name, run_as, id=f"{cls.__name__}-{name}-{run_as}")
         for cls in ARGUMENTS
         for name in batched_parameters(cls)
-        for method in ((Method.SPLIT_STEP,) if cls is DDGPE else Method)
+        for run_as in RUNS_AS
+        if (cls, run_as) != (DDGPE, "rk4")  # DDGPE has no RK4
     ],
 )
-# omega_pump spread over the members shortens DDGPE's step.
-@pytest.mark.filterwarnings("ignore:delta_z=:UserWarning")
-def test_a_device_array_runs_as_its_host_values(backend, cls, name, method) -> None:
-    """The kernels read one value a member on the host, wherever it was given."""
-    host = run_with(cls, backend, name, method, on_device=False)
-    device = run_with(cls, backend, name, method, on_device=True)
+def test_a_device_array_runs_as_its_host_values(backend, cls, name, run_as) -> None:
+    """The run reads one value a member on the host, wherever it was given."""
+    host, _ = run_with(cls, backend, name, run_as, on_device=False)
+    device, simu = run_with(cls, backend, name, run_as, on_device=True)
     np.testing.assert_array_equal(device, host)
+    assert isinstance(getattr(simu, name), np.ndarray)
+
+
+def test_a_feed_on_the_device_is_seen_as_a_loss(backend) -> None:
+    """Yoshida asks for the losses before the steps: here the reservoir's feed alone."""
+    runs = [
+        run_with(
+            DDGPE,
+            backend,
+            "gamma_in",
+            "yoshida",
+            on_device=on_device,
+            gamma=0.0,
+            gamma_in=FEED,
+        )[0]
+        for on_device in (False, True)
+    ]
+    np.testing.assert_array_equal(runs[1], runs[0])
+
+
+@pytest.mark.parametrize("name", ["n2", "V"])
+def test_a_map_on_the_device_follows_the_run_to_another_backend(backend, name) -> None:
+    """A complex128 run may leave the backend whose device holds the map."""
+    fields = []
+    for on_device in (False, True):
+        simu = NLSE(**{**ARGUMENTS[NLSE], "backend": backend})
+        grid = field_shape(simu)
+        values = spread(np.max(getattr(simu, name)), grid)
+        setattr(simu, name, given(simu, values, on_device))
+        out = ten_steps(simu, random_field(grid, np.complex128))
+        fields.append(as_numpy(simu, out))
+    np.testing.assert_array_equal(fields[1], fields[0])
+
+
+@pytest.mark.parametrize("other", AVAILABLE_BACKENDS)
+def test_a_device_array_follows_an_assigned_backend(backend, other) -> None:
+    """The arrays of the backend left behind are read before it goes."""
+    fields = []
+    for on_device in (False, True):
+        simu = NLSE(**{**ARGUMENTS[NLSE], "backend": backend})
+        grid = field_shape(simu)
+        simu.n2 = given(simu, spread(simu.n2, grid), on_device)
+        simu.backend = other
+        fields.append(as_numpy(simu, ten_steps(simu, random_field(grid))))
+    np.testing.assert_array_equal(fields[1], fields[0])
+
+
+def test_a_detuning_on_the_device_keeps_double_precision(backend) -> None:
+    """The pump's frequency is worked out on the host, from either array."""
+    pumps = []
+    for on_device in (False, True):
+        simu = DDGPE(**{**ARGUMENTS[DDGPE], "backend": backend})
+        values = spread(simu.detuning, MEMBERS)
+        simu.detuning = given(simu, values, on_device)
+        pumps.append(simu.omega_pump)
+    assert pumps[1].dtype == np.float64
+    np.testing.assert_array_equal(pumps[1], pumps[0])
 
 
 class SetOmega:
@@ -85,7 +196,22 @@ def test_a_callback_may_set_omega_to_a_device_array(backend, cls) -> None:
         grid = field_shape(simu)
         omega = np.arange(1, MEMBERS + 1).reshape(MEMBERS, *(1,) * len(grid))
         omega = (simu.omega * omega).astype(np.float32)
-        given = simu._backend.from_numpy(omega) if on_device else omega
-        out = ten_steps(simu, random_field((MEMBERS, *grid)), callback=SetOmega(given))
+        set_omega = SetOmega(given(simu, omega, on_device))
+        out = ten_steps(simu, random_field((MEMBERS, *grid)), callback=set_omega)
+        fields.append(as_numpy(simu, out))
+    np.testing.assert_array_equal(fields[1], fields[0])
+
+
+def test_an_excitation_may_set_omega_to_a_device_array(backend) -> None:
+    """A drive of one's own runs before a step, which reads the new coupling."""
+    z, delta_z = RUNS[DDGPE]
+    fields = []
+    for on_device in (False, True):
+        simu = DDGPE(**{**ARGUMENTS[DDGPE], "backend": backend})
+        grid = field_shape(simu)
+        omega = spread(simu.omega, (MEMBERS, *(1,) * len(grid)))
+        omega = given(simu, omega, on_device)
+        field = random_field((MEMBERS, *grid))
+        out = simu.out_field(field, z, SetOmega(omega), delta_z)
         fields.append(as_numpy(simu, out))
     np.testing.assert_array_equal(fields[1], fields[0])

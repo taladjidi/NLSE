@@ -602,6 +602,7 @@ class Propagation:
         try:
             at = self._z_sum + self._z_lost + ahead
             excitation(solver, self._steps.state[0], at, self._calls, *args)
+            solver._bring_to_host(solver._CALLBACK_PARAMETERS)
         finally:
             solver._current_delta_z = in_force
 

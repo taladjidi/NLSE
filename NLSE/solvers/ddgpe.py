@@ -284,9 +284,14 @@ class DDGPE(CNLSE):
     reservoir: Any = None
     # A run's reservoir coefficients by sub-step, as the kernels take them.
     _reservoir_coefficients: OrderedDict | None = None
-    # Read on the host by every backend: the reservoir's coefficients and the
-    # polariton operator are worked out there.
-    _HOST_PARAMETERS = ("gamma_in", "gamma_r", "g_r", "omega_pump")
+    # The reservoir's coefficients and the polariton operator come from these.
+    _SET_UP_PARAMETERS: ClassVar[tuple] = (
+        *CNLSE._SET_UP_PARAMETERS,
+        "gamma_in",
+        "gamma_r",
+        "g_r",
+        "omega_pump",
+    )
     # omega_pump is worked out from the arguments once, so it travels as set.
     _attribute_parameters = (*CNLSE._attribute_parameters, "g2", "omega_pump")
 
@@ -438,10 +443,12 @@ class DDGPE(CNLSE):
                 "assign detuning between runs"
             )
         self._detuning = value
+        # On the host, in double precision, whatever the arrays' shape.
+        self._bring_to_host(("_detuning", "omega"), grids=True)
         omega_lp = (self.omega_exc + self.omega_cav) / 2 - 0.5 * np.sqrt(
             (self.omega_exc - self.omega_cav) ** 2 + self.omega**2
         )
-        self.omega_pump = omega_lp + value
+        self.omega_pump = omega_lp + self._detuning
 
     def seed(self, seed: int | None = None) -> None:
         """Seed the noise add_noise draws, and restart its sequence.
@@ -938,14 +945,6 @@ class DDGPE(CNLSE):
         # np.array copies: the run never writes into the caller's array.
         real = self._real_dtype(self._field_dtype(A))
         self.reservoir = self._backend.from_numpy(np.array(held, dtype=real))
-
-    def _send_arrays_to_gpu(
-        self, field_dtype: np.dtype = np.dtype(np.complex64)
-    ) -> None:
-        """Send the arrays as `NLSE` does, what the host alone reads brought back."""
-        if self._backend.is_device_backend:
-            self._bring_to_host(self._HOST_PARAMETERS)
-        super()._send_arrays_to_gpu(field_dtype)
 
     def _retrieve_arrays_from_gpu(self) -> None:
         """Retrieve the arrays as `NLSE` does, and the reservoir as a NumPy array."""

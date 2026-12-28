@@ -49,8 +49,11 @@
 - **One value a member may be given as a device array on every backend.** A
   batch whose `n2`, `alpha`, `Isat` or another physical parameter was an OpenCL
   or CuPy array raised at the first step, on every solver, and `DDGPE`'s
-  `gamma_in` on MLX too. The run now reads such a parameter once, before the
-  steps, and leaves it as a NumPy array.
+  `gamma_in` on MLX too; so did `power`, `power2`, `energy` and the drive's
+  frequency. The run now reads such a parameter once, before the steps, and
+  leaves it as a NumPy array. Assigning `simu.backend`, or a `complex128` run
+  that leaves a backend without double precision, keeps the device arrays given
+  before it, maps included.
 
 ## 6.1.0 — 2026-12-24
 

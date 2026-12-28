@@ -329,6 +329,8 @@ class NLSE(Propagator, StepSize, ChiRun, RungeKutta4):
     BATCHABLE_PARAMETERS: ClassVar[tuple] = ("n2", "V", "alpha", "I_sat")
     # Of those, the ones a callback may set for the steps after it.
     _CALLBACK_PARAMETERS: ClassVar[tuple] = ()
+    # Read on the host alone, as a run is set up: brought there whatever their shape.
+    _SET_UP_PARAMETERS: ClassVar[tuple] = ("power",)
     # The grid: fixed at construction, a new grid is a new solver.
     NX = GridAttribute()
     NY = GridAttribute()
@@ -558,8 +560,7 @@ class NLSE(Propagator, StepSize, ChiRun, RungeKutta4):
     @backend.setter
     def backend(self, value: str) -> None:
         """Set the backend, dropping the arrays the previous one built."""
-        self._backend = get_backend(value)
-        self._forget_device_state()
+        self._move_to(get_backend(value))
 
     def to_numpy(self, array: Any) -> np.ndarray:
         """Return a copy of an array of the solver's backend as a NumPy array.
@@ -918,6 +919,7 @@ class NLSE(Propagator, StepSize, ChiRun, RungeKutta4):
         require_member(splitting, Splitting)
         require_member(method, Method)
         self._check_field(E_in)
+        self._bring_members_to_host()
         field_dtype = self._field_dtype(E_in)
         self._check_precision_support(field_dtype)
         return field_dtype
@@ -1414,7 +1416,23 @@ class NLSE(Propagator, StepSize, ChiRun, RungeKutta4):
             f"yourself and silence this.",
             stacklevel=3,
         )
-        self._backend = replacement
+        self._move_to(replacement)
+
+    def _move_to(self, backend: Backend) -> None:
+        """Run on another backend from now on, with nothing of the last one's kept.
+
+        Args:
+            backend (Backend): The new backend.
+        """
+        self._bring_to_host(
+            (
+                *self.BATCHABLE_PARAMETERS,
+                *self._potential_attrs,
+                *self._SET_UP_PARAMETERS,
+            ),
+            grids=True,
+        )
+        self._backend = backend
         self._forget_device_state()
 
     def _warn_about_splitting(
@@ -2388,30 +2406,34 @@ class NLSE(Propagator, StepSize, ChiRun, RungeKutta4):
             # The kernels take one simulation's scalar value per launch, so a
             # batched parameter is picked apart on the host and never reaches
             # the device as an array.
-            self._bring_to_host(
-                p for p in self.BATCHABLE_PARAMETERS if p not in self._gpu_array_attrs
-            )
             return
         for attr in self._gpu_param_attrs:
             val = getattr(self, attr)
             if isinstance(val, np.ndarray):
                 self._send_to_device(attr, val, val)
 
-    def _bring_to_host(self, attrs: Iterable[str]) -> None:
-        """Replace the parameters a run reads on the host by NumPy arrays.
+    def _bring_members_to_host(self) -> None:
+        """Replace each parameter of one value a member by a NumPy array.
 
-        Before the steps, and after the callbacks. One that varies over the grid
+        A run reads them on the host, first as it is checked. A map over the grid
         stays where it is: the kernels read it on the device.
+        """
+        self._bring_to_host(self.BATCHABLE_PARAMETERS)
+        self._bring_to_host(self._SET_UP_PARAMETERS, grids=True)
+
+    def _bring_to_host(self, attrs: Iterable[str], *, grids: bool = False) -> None:
+        """Replace the attributes that hold a device array by NumPy arrays.
 
         Args:
             attrs (iterable of str): The attributes looked at.
+            grids (bool): Also those that vary over the grid.
         """
         for attr in attrs:
             value = getattr(self, attr)
             on_host = (
                 value is None or np.isscalar(value) or isinstance(value, np.ndarray)
             )
-            if not on_host and not self._on_grid(value):
+            if not on_host and (grids or not self._on_grid(value)):
                 setattr(self, attr, self._backend.to_numpy(value))
 
     def _send_to_device(self, attr: str, host: np.ndarray, sent: np.ndarray) -> None:
@@ -2447,6 +2469,7 @@ class NLSE(Propagator, StepSize, ChiRun, RungeKutta4):
                 # come back a 0-d array, which the next run would take for a batch.
                 if not np.isscalar(val):
                     setattr(self, attr, self._host_value(attr, val))
+        self._bring_members_to_host()  # what a callback set, too
         self._sent_arrays.clear()
 
     def _host_value(self, attr: str, value: Any) -> Any:
