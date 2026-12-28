@@ -5,10 +5,11 @@ import re
 import matplotlib
 import numpy as np
 import pytest
+from helpers import ARGUMENTS, field_shape
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-from NLSE import CNLSE, DDGPE, GPE, NLSE
+from NLSE import CNLSE, DDGPE, GPE, NLSE, NLSE_3d
 from scipy.constants import atomic_mass, c, epsilon_0
 
 N = 32
@@ -88,11 +89,15 @@ def ddgpe():
     )
 
 
-def draw(simu, components):
+def nlse_3d():
+    """Return a small NLSE_3d."""
+    return NLSE_3d(**{**ARGUMENTS[NLSE_3d], "backend": "CPU"})
+
+
+def draw(simu):
     """Plot a flat field and return (suptitle, all axis titles, all labels)."""
     plt.close("all")
-    shape = (components, N, N) if components > 1 else (N, N)
-    simu.plot_field(np.ones(shape, dtype=np.complex64), 0.5)
+    simu.plot_field(np.ones(field_shape(simu), dtype=np.complex64), 0.5)
     fig = plt.gcf()
     titles = [a.get_title() for a in fig.axes]
     labels = [a.get_ylabel() for a in fig.axes] + [a.get_xlabel() for a in fig.axes]
@@ -100,18 +105,19 @@ def draw(simu, components):
 
 
 @pytest.mark.parametrize(
-    "build,components,symbol,unit",
+    "build,symbol,unit",
     [
-        (nlse, 1, "z", "m"),
-        (gpe, 1, "t", "s"),
-        (cnlse, 2, "z", "m"),
-        (ddgpe, 2, "t", "ps"),
+        (nlse, "z", "m"),
+        (nlse_3d, "z", "m"),
+        (gpe, "t", "s"),
+        (cnlse, "z", "m"),
+        (ddgpe, "t", "ps"),
     ],
-    ids=["NLSE", "GPE", "CNLSE", "DDGPE"],
+    ids=["NLSE", "NLSE_3d", "GPE", "CNLSE", "DDGPE"],
 )
-def test_the_axis_is_named_and_given_units(build, components, symbol, unit):
+def test_the_axis_is_named_and_given_units(build, symbol, unit):
     """A polariton run is a time evolution; the title has to say so."""
-    suptitle, _, _ = draw(build(), components)
+    suptitle, _, _ = draw(build())
     assert f"${symbol}$" in suptitle, f"expected ${symbol}$ in {suptitle!r}"
     # The whole unit after the value: "m" is not the end of "mm", "s" not of "ps".
     assert re.search(rf" {re.escape(unit)}\s*$", suptitle), (
@@ -120,18 +126,19 @@ def test_the_axis_is_named_and_given_units(build, components, symbol, unit):
 
 
 @pytest.mark.parametrize(
-    "build,components,expected",
+    "build,expected",
     [
-        (nlse, 1, "Intensity"),
-        (gpe, 1, "Density"),
-        (cnlse, 2, "Intensity"),
-        (ddgpe, 2, "Density"),
+        (nlse, "Intensity"),
+        (nlse_3d, "Intensity"),
+        (gpe, "Density"),
+        (cnlse, "Intensity"),
+        (ddgpe, "Density"),
     ],
-    ids=["NLSE", "GPE", "CNLSE", "DDGPE"],
+    ids=["NLSE", "NLSE_3d", "GPE", "CNLSE", "DDGPE"],
 )
-def test_the_density_is_labelled_for_what_it_is(build, components, expected):
+def test_the_density_is_labelled_for_what_it_is(build, expected):
     """An optical intensity and a particle density are not the same quantity."""
-    _, _, labels = draw(build(), components)
+    _, _, labels = draw(build())
     assert any(expected in x for x in labels), (
         f"no axis labelled {expected!r}; got {[x for x in labels if x]}"
     )
@@ -144,7 +151,7 @@ def test_the_density_is_labelled_for_what_it_is(build, components, expected):
 )
 def test_coupled_components_are_named(build, expected):
     """DDGPE's two components are an exciton and a cavity, not 1 and 2."""
-    _, titles, _ = draw(build(), 2)
+    _, titles, _ = draw(build())
     joined = " ".join(titles)
     for name in expected:
         assert name in joined, f"{name!r} missing from panel titles {titles}"
@@ -160,14 +167,14 @@ def test_the_optical_density_is_converted_and_the_quantum_one_is_not():
 
 def test_the_optical_intensity_panel_is_drawn_in_w_per_cm2():
     """The panel's values carry the scale, not only the declaration above."""
-    draw(nlse(), 1)
+    draw(nlse())
     panel = plt.gcf().axes[0].images[0].get_array()
     np.testing.assert_allclose(panel, W_PER_CM2, rtol=PANEL_RTOL)
 
 
 def test_the_fourier_panel_is_labelled_as_an_amplitude():
     """The panel draws |FFT(A)|, which is not an intensity."""
-    _, _, labels = draw(nlse(), 1)
+    _, _, labels = draw(nlse())
     # Three panels, then their three colorbars.
     assert labels[5] == "Amplitude (a.u.)"
 
@@ -194,22 +201,22 @@ def test_a_figure_is_shown_where_it_can_be(monkeypatch):
 def test_the_plot_width_follows_the_style():
     """A style 89 mm wide gives a three-panel plot 183 mm wide."""
     with matplotlib.rc_context({"figure.figsize": (3.504, 2.4)}):
-        draw(nlse(), 1)
+        draw(nlse())
     assert plt.gcf().get_size_inches()[0] * 25.4 == pytest.approx(183, abs=0.5)
-    draw(nlse(), 1)
+    draw(nlse())
     assert plt.gcf().get_size_inches()[0] == pytest.approx(6.4 * 183 / 89, abs=0.01)
 
 
 def test_the_fourier_panel_is_not_drawn_in_a_rainbow_map():
     """A rainbow map ranks hues, not values."""
-    draw(nlse(), 1)
+    draw(nlse())
     assert plt.gcf().axes[2].images[0].get_cmap().name != "nipy_spectral"
 
 
 def test_ddgpe_plots_its_window_in_micrometres():
     """A window in um is drawn in um: the axes end at X's ends and say so."""
     simu = ddgpe()
-    _, _, labels = draw(simu, 2)
+    _, _, labels = draw(simu)
     extents = [a.images[0].get_extent() for a in plt.gcf().axes if a.images]
     window = [simu.X.min(), simu.X.max(), simu.Y.min(), simu.Y.max()]
     assert len(extents) == 4

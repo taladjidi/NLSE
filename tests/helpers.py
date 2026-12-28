@@ -442,6 +442,37 @@ def ten_steps(simu, field, **options):
     return simu.out_field(field.copy(), z, delta_z, verbose=False, **options)
 
 
+# The second component's parameter that CNLSE's constructor, or DDGPE's, sets
+# from the first's.
+TWINS = {
+    "alpha": "alpha2",
+    "n2": "n22",
+    "I_sat": "I_sat2",
+    "power": "power2",
+    "gamma": "gamma2",
+    "g": "g2",
+}
+# What DDGPE's constructor works omega_pump out from, besides the detuning.
+PUMP_SOURCES = ("omega", "omega_exc", "omega_cav")
+
+
+def assign_as_built(simu, name, value, built):
+    """Assign an attribute, and those its constructor argument sets along with it.
+
+    Args:
+        simu (NLSE): The solver to change.
+        name (str): The attribute.
+        value (Any): Its new value.
+        built (NLSE): A solver built with that value, to read the others from.
+    """
+    setattr(simu, name, value)
+    twin = TWINS.get(name)
+    if twin is not None and hasattr(simu, twin):
+        setattr(simu, twin, getattr(built, twin))
+    if isinstance(simu, DDGPE) and name in PUMP_SOURCES:
+        simu.omega_pump = built.omega_pump
+
+
 def public_state(simu):
     """Return a solver's public attributes, its read-only grid ones included.
 
