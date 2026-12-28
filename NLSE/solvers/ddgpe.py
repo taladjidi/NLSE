@@ -271,12 +271,12 @@ class DDGPE(CNLSE):
     # n22, which no DDGPE step reads, is not one.
     _MEDIUM_SLOTS = (*(s for s in CNLSE._MEDIUM_SLOTS if s != "n22"), "g2")
     _COMPONENT_TWINS: ClassVar[dict] = {**CNLSE._COMPONENT_TWINS, "n2": "g2"}
-    # Host values, one per member at most: the step's coefficients come from them.
     BATCHABLE_PARAMETERS: ClassVar[tuple] = (
         *CNLSE.BATCHABLE_PARAMETERS,
         "gamma_in",
         "gamma_r",
         "g_r",
+        "g2",
     )
     _run_state_attrs = (*CNLSE._run_state_attrs, "_reservoir_coefficients")
     # The reservoir density in 1/µm^2, None for none: on the backend during a
@@ -284,6 +284,9 @@ class DDGPE(CNLSE):
     reservoir: Any = None
     # A run's reservoir coefficients by sub-step, as the kernels take them.
     _reservoir_coefficients: OrderedDict | None = None
+    # Read on the host by every backend: the reservoir's coefficients and the
+    # polariton operator are worked out there.
+    _HOST_PARAMETERS = ("gamma_in", "gamma_r", "g_r", "omega_pump")
     # omega_pump is worked out from the arguments once, so it travels as set.
     _attribute_parameters = (*CNLSE._attribute_parameters, "g2", "omega_pump")
 
@@ -682,7 +685,7 @@ class DDGPE(CNLSE):
             self.NY,
             float(self.omega_exc),
             float(self.omega_cav),
-            *np.ravel(self.omega_pump).tolist(),
+            *self._as_host_array(self.omega_pump).ravel().tolist(),
             float(self.k_z),
         )
 
@@ -696,7 +699,7 @@ class DDGPE(CNLSE):
         K2 = self.Kxx**2 + self.Kyy**2
         cavity = self.omega_cav * np.sqrt(1 + K2 / self.k_z**2)
         exciton = np.full_like(cavity, self.omega_exc)
-        return np.array([exciton, cavity]) - self.omega_pump
+        return np.array([exciton, cavity]) - self._as_host_array(self.omega_pump)
 
     def _compute_propagator_rk4(self) -> np.ndarray:
         """Compute the raw DDGPE polariton dispersion operators for RK4."""
@@ -935,6 +938,14 @@ class DDGPE(CNLSE):
         # np.array copies: the run never writes into the caller's array.
         real = self._real_dtype(self._field_dtype(A))
         self.reservoir = self._backend.from_numpy(np.array(held, dtype=real))
+
+    def _send_arrays_to_gpu(
+        self, field_dtype: np.dtype = np.dtype(np.complex64)
+    ) -> None:
+        """Send the arrays as `NLSE` does, what the host alone reads brought back."""
+        if self._backend.is_device_backend:
+            self._bring_to_host(self._HOST_PARAMETERS)
+        super()._send_arrays_to_gpu(field_dtype)
 
     def _retrieve_arrays_from_gpu(self) -> None:
         """Retrieve the arrays as `NLSE` does, and the reservoir as a NumPy array."""

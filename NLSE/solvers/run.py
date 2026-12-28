@@ -619,6 +619,7 @@ class Propagation:
         # and noise integrate over it.
         solver._current_delta_z = taken
         requested = self._ask_callbacks()
+        solver._bring_to_host(solver._CALLBACK_PARAMETERS)
         self._calls += 1
         if requested is not None and abs(requested) != abs(self._delta_z):
             self._delta_z = solver._adopt_step(

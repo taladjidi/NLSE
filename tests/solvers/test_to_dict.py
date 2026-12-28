@@ -11,27 +11,14 @@ from helpers import (
     AVAILABLE_BACKENDS,
     SMALL,
     assert_same_state,
+    field_shape,
     random_field,
+    ten_steps,
 )
-from NLSE import CNLSE, DDGPE, GPE, NLSE, CNLSE_1d, NLSE_1d, NLSE_3d, NLSE_radial
+from NLSE import CNLSE, DDGPE, GPE, NLSE, CNLSE_1d
 from NLSE.utils import __BACKEND__
 from scipy.constants import atomic_mass
 
-# Each solver's field, and the run it is put through: (z, delta_z), ten steps.
-FIELDS = {
-    NLSE: (SMALL, SMALL),
-    NLSE_1d: (SMALL,),
-    NLSE_radial: (SMALL,),
-    NLSE_3d: (SMALL, SMALL, SMALL),
-    CNLSE: (2, SMALL, SMALL),
-    CNLSE_1d: (2, SMALL),
-    GPE: (SMALL, SMALL),
-    DDGPE: (2, SMALL, SMALL),
-}
-RUNS = dict.fromkeys(FIELDS, (0.001, 0.0001)) | {GPE: (1e-4, 1e-5), DDGPE: (0.1, 0.01)}
-# Samples of DDGPE's temporal drive: one per asked step (ddgpe.py,
-# _drive_sample), and RUNS[DDGPE] asks for 10, so twice that is to spare.
-DRIVE_SAMPLES = 20
 # Attributes changed after construction, as factors: n2 and GPE's m are
 # arguments, the rest are set only by assignment and so must travel as
 # attributes. One at zero, DDGPE's g2, is set to its factor instead.
@@ -74,27 +61,6 @@ class Relabelled(NLSE):
         self.label = label
 
 
-def run(simu, field):
-    """Return the field a short run of this solver gives.
-
-    Args:
-        simu (NLSE): The solver.
-        field (np.ndarray): The input field.
-
-    Returns:
-        np.ndarray: The output field.
-    """
-    z, delta_z = RUNS[type(simu)]
-    if isinstance(simu, DDGPE):
-        flat = np.ones(field.shape[1:], dtype=field.dtype)
-        pulse = np.ones(DRIVE_SAMPLES, dtype=field.dtype)
-        drive = [(flat, pulse, flat, pulse)]
-        return simu.out_field(
-            field.copy(), z, None, delta_z, verbose=False, callback_args=drive
-        )
-    return simu.out_field(field.copy(), z, delta_z, verbose=False)
-
-
 def changed(value, factor):
     """Return an attribute's new value: scaled, or the factor where it is 0.
 
@@ -121,8 +87,8 @@ def test_from_dict_rebuilds_the_run(cls) -> None:
     rebuilt = cls.from_dict(simu.to_dict())
     assert_same_state(simu, rebuilt)
     assert getattr(rebuilt, "k2", None) == getattr(simu, "k2", None)
-    field = random_field(FIELDS[cls])
-    assert np.array_equal(run(simu, field), run(rebuilt, field))
+    field = random_field(field_shape(simu))
+    assert np.array_equal(ten_steps(simu, field), ten_steps(rebuilt, field))
 
 
 @pytest.mark.parametrize("cls", ARGUMENTS, ids=lambda cls: cls.__name__)
@@ -160,13 +126,13 @@ def test_a_k_off_its_round_trip_rebuilds_the_same_run(cls) -> None:
     name, value = OFF_ROUND_TRIP[cls]
     setattr(simu, name, value)
     parameters = simu.to_dict()
-    field = random_field(FIELDS[cls], dtype=np.complex128)
+    field = random_field(field_shape(simu), dtype=np.complex128)
     without_k = cls.from_dict({n: v for n, v in parameters.items() if n != "k"})
     assert without_k.k != simu.k
-    assert not np.array_equal(run(simu, field), run(without_k, field))
+    assert not np.array_equal(ten_steps(simu, field), ten_steps(without_k, field))
     rebuilt = cls.from_dict(parameters)
     assert rebuilt.k == simu.k
-    assert np.array_equal(run(simu, field), run(rebuilt, field))
+    assert np.array_equal(ten_steps(simu, field), ten_steps(rebuilt, field))
 
 
 @pytest.mark.parametrize("cls", K_ARGUMENTS, ids=lambda cls: cls.__name__)

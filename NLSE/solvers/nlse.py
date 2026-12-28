@@ -8,7 +8,7 @@ import inspect
 import math
 import warnings
 from collections import OrderedDict
-from collections.abc import Callable, Generator, Iterator, Mapping
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
 from functools import cache, partial
 from typing import Any, ClassVar, TypeVar
 
@@ -327,6 +327,8 @@ class NLSE(Propagator, StepSize, ChiRun, RungeKutta4):
     # The physical parameters a batch may give per member, by storage slot: the
     # one list the batch checks and the tests read. CNLSE extends it.
     BATCHABLE_PARAMETERS: ClassVar[tuple] = ("n2", "V", "alpha", "I_sat")
+    # Of those, the ones a callback may set for the steps after it.
+    _CALLBACK_PARAMETERS: ClassVar[tuple] = ()
     # The grid: fixed at construction, a new grid is a new solver.
     NX = GridAttribute()
     NY = GridAttribute()
@@ -2086,13 +2088,12 @@ class NLSE(Propagator, StepSize, ChiRun, RungeKutta4):
         Returns:
             bool: True to spread the medium's constants into ``_medium``.
         """
-        rank = len(self._last_axes)
-        on_grid = any(
-            n > 1
-            for slot in self._MEDIUM_SLOTS
-            for n in np.shape(getattr(self, slot))[-rank:]
-        )
+        on_grid = any(self._on_grid(getattr(self, slot)) for slot in self._MEDIUM_SLOTS)
         return on_grid and not self._backend.broadcasts_parameters_natively
+
+    def _on_grid(self, value: Any) -> bool:
+        """Whether a parameter varies over the grid, not only from member to member."""
+        return any(n > 1 for n in np.shape(value)[-len(self._last_axes) :])
 
     @property
     def _grid_shape(self) -> tuple:
@@ -2387,11 +2388,31 @@ class NLSE(Propagator, StepSize, ChiRun, RungeKutta4):
             # The kernels take one simulation's scalar value per launch, so a
             # batched parameter is picked apart on the host and never reaches
             # the device as an array.
+            self._bring_to_host(
+                p for p in self.BATCHABLE_PARAMETERS if p not in self._gpu_array_attrs
+            )
             return
         for attr in self._gpu_param_attrs:
             val = getattr(self, attr)
             if isinstance(val, np.ndarray):
                 self._send_to_device(attr, val, val)
+
+    def _bring_to_host(self, attrs: Iterable[str]) -> None:
+        """Replace the parameters a run reads on the host by NumPy arrays.
+
+        Before the steps, and after the callbacks. One that varies over the grid
+        stays where it is: the kernels read it on the device.
+
+        Args:
+            attrs (iterable of str): The attributes looked at.
+        """
+        for attr in attrs:
+            value = getattr(self, attr)
+            on_host = (
+                value is None or np.isscalar(value) or isinstance(value, np.ndarray)
+            )
+            if not on_host and not self._on_grid(value):
+                setattr(self, attr, self._backend.to_numpy(value))
 
     def _send_to_device(self, attr: str, host: np.ndarray, sent: np.ndarray) -> None:
         """Replace an attribute by a device copy, remembering its host array.

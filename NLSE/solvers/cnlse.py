@@ -76,6 +76,7 @@ class CNLSE(NLSE):
         "I_sat2",
         "omega",
     )
+    _CALLBACK_PARAMETERS: ClassVar[tuple] = ("omega",)
     _gpu_param_attrs = (*NLSE._gpu_param_attrs, "n22", "n12", "n21")
     # The second component's potential; None until a run scales it.
     _V2_scaled: Any = None

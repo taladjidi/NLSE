@@ -46,6 +46,11 @@
   batch: the CPU kernels spread the propagator over the field, as numpy does.
 - `CNLSE_1d` refusing a batched parameter names the shape it takes, `(count, 1, 1)`,
   not `CNLSE`'s `(count, 1, 1, 1)`, which it refuses too.
+- **One value a member may be given as a device array on every backend.** A
+  batch whose `n2`, `alpha`, `Isat` or another physical parameter was an OpenCL
+  or CuPy array raised at the first step, on every solver, and `DDGPE`'s
+  `gamma_in` on MLX too. The run now reads such a parameter once, before the
+  steps, and leaves it as a NumPy array.
 
 ## 6.1.0 — 2026-12-24
 
