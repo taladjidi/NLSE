@@ -843,6 +843,7 @@ RTX 3050 and Ryzen 3 4100 (4 cores), ms per step on a log scale: upstream hatche
 
 </details>
 
+Strang costs this fork what Lie does (the touching half steps merge) and
 upstream up to 1.9x. On the box the CUDA gap is now the smallest, 2.2-3.3x
 against 3.1-4.5x for the x86 CPU: the CuPy step takes 1.07, 1.17 and 1.21 of
 what it took on 2026-12-01 (Lie; 0.254, 1.09 and 5.66 ms against 0.237, 0.935
