@@ -589,6 +589,13 @@ def test_each_fault_in_a_figure_is_named(two_panels, fault, named):
     assert any(named in line for line in found), found
 
 
+def test_a_refused_figure_is_closed(two_panels):
+    """A page that breaks a rule does not fail the pages built after it."""
+    with pytest.raises(ValueError, match=r"page\.py, block at line 3"):
+        FIGURE_RULES.checked_scraper(("code", "", 3), {"src_file": "page.py"}, {})
+    assert not plt.get_fignums()
+
+
 @pytest.mark.parametrize(
     "label",
     [
