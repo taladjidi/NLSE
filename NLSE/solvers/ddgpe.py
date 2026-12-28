@@ -271,12 +271,12 @@ class DDGPE(CNLSE):
     # n22, which no DDGPE step reads, is not one.
     _MEDIUM_SLOTS = (*(s for s in CNLSE._MEDIUM_SLOTS if s != "n22"), "g2")
     _COMPONENT_TWINS: ClassVar[dict] = {**CNLSE._COMPONENT_TWINS, "n2": "g2"}
-    # Host values, one per member at most: the step's coefficients come from them.
     BATCHABLE_PARAMETERS: ClassVar[tuple] = (
         *CNLSE.BATCHABLE_PARAMETERS,
         "gamma_in",
         "gamma_r",
         "g_r",
+        "g2",
     )
     _run_state_attrs = (*CNLSE._run_state_attrs, "_reservoir_coefficients")
     # The reservoir density in 1/µm^2, None for none: on the backend during a
@@ -284,6 +284,14 @@ class DDGPE(CNLSE):
     reservoir: Any = None
     # A run's reservoir coefficients by sub-step, as the kernels take them.
     _reservoir_coefficients: OrderedDict | None = None
+    # The reservoir's coefficients and the polariton operator come from these.
+    _SET_UP_PARAMETERS: ClassVar[tuple] = (
+        *CNLSE._SET_UP_PARAMETERS,
+        "gamma_in",
+        "gamma_r",
+        "g_r",
+        "omega_pump",
+    )
     # omega_pump is worked out from the arguments once, so it travels as set.
     _attribute_parameters = (*CNLSE._attribute_parameters, "g2", "omega_pump")
 
@@ -435,10 +443,12 @@ class DDGPE(CNLSE):
                 "assign detuning between runs"
             )
         self._detuning = value
+        # On the host, in double precision, whatever the arrays' shape.
+        self._bring_to_host(("_detuning", "omega"), grids=True)
         omega_lp = (self.omega_exc + self.omega_cav) / 2 - 0.5 * np.sqrt(
             (self.omega_exc - self.omega_cav) ** 2 + self.omega**2
         )
-        self.omega_pump = omega_lp + value
+        self.omega_pump = omega_lp + self._detuning
 
     def seed(self, seed: int | None = None) -> None:
         """Seed the noise add_noise draws, and restart its sequence.
@@ -511,9 +521,11 @@ class DDGPE(CNLSE):
         area = NOISE_AREA_FACTOR * (simu.delta_X * simu.delta_Y)
         scales = np.empty((*lead, FIELD_COMPONENTS))
         for component, gamma in ((0, simu.gamma), (1, simu.gamma2)):
-            # np.asarray: MLX holds a per-member gamma on the device during a run.
-            # The conversion into the reservoir is each component's loss too.
-            rate = simu._per_component(np.asarray(gamma) + simu.gamma_in)
+            # The conversion into the reservoir is each component's loss too. Either
+            # may be a device array: MLX's in a run, or one a callback set.
+            rate = simu._per_component(
+                simu._as_host_array(gamma) + simu._as_host_array(simu.gamma_in)
+            )
             deviation = noise * np.sqrt(rate / area) * increment
             # One value, or one per member: (B, 1, 1) without its component axis.
             scales[..., component] = np.broadcast_to(
@@ -682,7 +694,7 @@ class DDGPE(CNLSE):
             self.NY,
             float(self.omega_exc),
             float(self.omega_cav),
-            *np.ravel(self.omega_pump).tolist(),
+            *self._as_host_array(self.omega_pump).ravel().tolist(),
             float(self.k_z),
         )
 
@@ -696,7 +708,7 @@ class DDGPE(CNLSE):
         K2 = self.Kxx**2 + self.Kyy**2
         cavity = self.omega_cav * np.sqrt(1 + K2 / self.k_z**2)
         exciton = np.full_like(cavity, self.omega_exc)
-        return np.array([exciton, cavity]) - self.omega_pump
+        return np.array([exciton, cavity]) - self._as_host_array(self.omega_pump)
 
     def _compute_propagator_rk4(self) -> np.ndarray:
         """Compute the raw DDGPE polariton dispersion operators for RK4."""
@@ -855,10 +867,8 @@ class DDGPE(CNLSE):
             tuple: amplitude, decay, gain, phase_n and phase_i.
         """
         natively = self._backend.broadcasts_parameters_natively
-        members = map(
-            self._per_component,
-            reservoir_coefficients(h, self.gamma_in, self.gamma_r, self.g_r),
-        )
+        rates = map(self._as_host_array, (self.gamma_in, self.gamma_r, self.g_r))
+        members = map(self._per_component, reservoir_coefficients(h, *rates))
         return tuple(
             self._backend.from_numpy(c) if natively and np.ndim(c) else c
             for c in members

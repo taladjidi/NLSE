@@ -26,6 +26,7 @@ class NLSE_3d(NLSE):
     Propagation of pulses of light in nonlinear media.
     """
 
+    _SET_UP_PARAMETERS: ClassVar[tuple] = (*NLSE._SET_UP_PARAMETERS, "energy")
     # An energy rather than a power, a window in m across and s along, and
     # the dispersion.
     UNITS: ClassVar[dict[str, Unit]] = {

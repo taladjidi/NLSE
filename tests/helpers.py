@@ -404,6 +404,42 @@ ARGUMENTS = {
         "backend": "CPU",
     },
 }
+# Each solver's short run, (z, delta_z), ten steps.
+RUNS = dict.fromkeys(ARGUMENTS, (0.001, 0.0001)) | {
+    GPE: (1e-4, 1e-5),
+    DDGPE: (0.1, 0.01),
+}
+# Samples of DDGPE's temporal drive: one per asked step (ddgpe.py,
+# _drive_sample), and RUNS[DDGPE] asks for 10, so twice that is to spare.
+DRIVE_SAMPLES = 20
+
+
+def ten_steps(simu, field, **options):
+    """Return the field a short run of this solver gives.
+
+    Args:
+        simu (NLSE): The solver.
+        field (np.ndarray): The input field.
+        **options: Passed on to `out_field`.
+
+    Returns:
+        np.ndarray: The output field.
+    """
+    z, delta_z = RUNS[type(simu)]
+    if isinstance(simu, DDGPE):
+        flat = np.ones(field.shape[-2:], dtype=field.dtype)
+        pulse = np.ones(DRIVE_SAMPLES, dtype=field.dtype)
+        drive = [(flat, pulse, flat, pulse)]
+        return simu.out_field(
+            field.copy(),
+            z,
+            None,
+            delta_z,
+            verbose=False,
+            callback_args=drive,
+            **options,
+        )
+    return simu.out_field(field.copy(), z, delta_z, verbose=False, **options)
 
 
 def public_state(simu):

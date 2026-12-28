@@ -8,7 +8,7 @@ import inspect
 import math
 import warnings
 from collections import OrderedDict
-from collections.abc import Callable, Generator, Iterator, Mapping
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
 from functools import cache, partial
 from typing import Any, ClassVar, TypeVar
 
@@ -327,6 +327,8 @@ class NLSE(Propagator, StepSize, ChiRun, RungeKutta4):
     # The physical parameters a batch may give per member, by storage slot: the
     # one list the batch checks and the tests read. CNLSE extends it.
     BATCHABLE_PARAMETERS: ClassVar[tuple] = ("n2", "V", "alpha", "I_sat")
+    # Read on the host alone, as a run is set up: brought there whatever their shape.
+    _SET_UP_PARAMETERS: ClassVar[tuple] = ("power",)
     # The grid: fixed at construction, a new grid is a new solver.
     NX = GridAttribute()
     NY = GridAttribute()
@@ -556,8 +558,7 @@ class NLSE(Propagator, StepSize, ChiRun, RungeKutta4):
     @backend.setter
     def backend(self, value: str) -> None:
         """Set the backend, dropping the arrays the previous one built."""
-        self._backend = get_backend(value)
-        self._forget_device_state()
+        self._move_to(get_backend(value))
 
     def to_numpy(self, array: Any) -> np.ndarray:
         """Return a copy of an array of the solver's backend as a NumPy array.
@@ -916,6 +917,7 @@ class NLSE(Propagator, StepSize, ChiRun, RungeKutta4):
         require_member(splitting, Splitting)
         require_member(method, Method)
         self._check_field(E_in)
+        self._bring_members_to_host()
         field_dtype = self._field_dtype(E_in)
         self._check_precision_support(field_dtype)
         return field_dtype
@@ -1412,7 +1414,23 @@ class NLSE(Propagator, StepSize, ChiRun, RungeKutta4):
             f"yourself and silence this.",
             stacklevel=3,
         )
-        self._backend = replacement
+        self._move_to(replacement)
+
+    def _move_to(self, backend: Backend) -> None:
+        """Run on another backend from now on, with nothing of the last one's kept.
+
+        Args:
+            backend (Backend): The new backend.
+        """
+        self._bring_to_host(
+            (
+                *self.BATCHABLE_PARAMETERS,
+                *self._potential_attrs,
+                *self._SET_UP_PARAMETERS,
+            ),
+            grids=True,
+        )
+        self._backend = backend
         self._forget_device_state()
 
     def _warn_about_splitting(
@@ -2086,13 +2104,12 @@ class NLSE(Propagator, StepSize, ChiRun, RungeKutta4):
         Returns:
             bool: True to spread the medium's constants into ``_medium``.
         """
-        rank = len(self._last_axes)
-        on_grid = any(
-            n > 1
-            for slot in self._MEDIUM_SLOTS
-            for n in np.shape(getattr(self, slot))[-rank:]
-        )
+        on_grid = any(self._on_grid(getattr(self, slot)) for slot in self._MEDIUM_SLOTS)
         return on_grid and not self._backend.broadcasts_parameters_natively
+
+    def _on_grid(self, value: Any) -> bool:
+        """Whether a parameter varies over the grid, not only from member to member."""
+        return any(n > 1 for n in np.shape(value)[-len(self._last_axes) :])
 
     @property
     def _grid_shape(self) -> tuple:
@@ -2393,6 +2410,30 @@ class NLSE(Propagator, StepSize, ChiRun, RungeKutta4):
             if isinstance(val, np.ndarray):
                 self._send_to_device(attr, val, val)
 
+    def _bring_members_to_host(self) -> None:
+        """Replace each parameter of one value a member by a NumPy array.
+
+        A run reads them on the host, first as it is checked. A map over the grid
+        stays where it is: the kernels read it on the device.
+        """
+        self._bring_to_host(self.BATCHABLE_PARAMETERS)
+        self._bring_to_host(self._SET_UP_PARAMETERS, grids=True)
+
+    def _bring_to_host(self, attrs: Iterable[str], *, grids: bool = False) -> None:
+        """Replace the attributes that hold a device array by NumPy arrays.
+
+        Args:
+            attrs (iterable of str): The attributes looked at.
+            grids (bool): Also those that vary over the grid.
+        """
+        for attr in attrs:
+            value = getattr(self, attr)
+            on_host = (
+                value is None or np.isscalar(value) or isinstance(value, np.ndarray)
+            )
+            if not on_host and (grids or not self._on_grid(value)):
+                setattr(self, attr, self._backend.to_numpy(value))
+
     def _send_to_device(self, attr: str, host: np.ndarray, sent: np.ndarray) -> None:
         """Replace an attribute by a device copy, remembering its host array.
 
@@ -2426,6 +2467,7 @@ class NLSE(Propagator, StepSize, ChiRun, RungeKutta4):
                 # come back a 0-d array, which the next run would take for a batch.
                 if not np.isscalar(val):
                     setattr(self, attr, self._host_value(attr, val))
+        self._bring_members_to_host()  # what a callback set, too
         self._sent_arrays.clear()
 
     def _host_value(self, attr: str, value: Any) -> Any:
