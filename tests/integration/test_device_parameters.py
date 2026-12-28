@@ -36,6 +36,7 @@ RUNS_AS = {
 SPREAD = (0.5, 1.5)  # the members' values, over the solver's own
 FEED = 0.1  # 1/ps, DDGPE's conversion into the reservoir where nothing else is lost
 SEED = 0
+NOISE = 0.1  # DDGPE's noise, over its vacuum amplitude
 
 pytestmark = [
     # omega_pump spread over the members shortens DDGPE's step.
@@ -181,10 +182,13 @@ class SetOmega:
 
     def __init__(self, omega):
         self.omega = omega
+        self.seen = None
 
     def __call__(self, simu, A, z, i):
         if i == 0:
             simu.omega = self.omega
+        else:
+            self.seen = simu.omega
 
 
 @pytest.mark.parametrize("cls", [CNLSE, CNLSE_1d], ids=lambda cls: cls.__name__)
@@ -200,6 +204,9 @@ def test_a_callback_may_set_omega_to_a_device_array(backend, cls) -> None:
         out = ten_steps(simu, random_field((MEMBERS, *grid)), callback=set_omega)
         fields.append(as_numpy(simu, out))
     np.testing.assert_array_equal(fields[1], fields[0])
+    # MLX steps from the device array; the others read it on the host, once a step.
+    on_device = not isinstance(set_omega.seen, np.ndarray)
+    assert on_device == simu._backend.broadcasts_parameters_natively
 
 
 def test_an_excitation_may_set_omega_to_a_device_array(backend) -> None:
@@ -213,5 +220,46 @@ def test_an_excitation_may_set_omega_to_a_device_array(backend) -> None:
         omega = given(simu, omega, on_device)
         field = random_field((MEMBERS, *grid))
         out = simu.out_field(field, z, SetOmega(omega), delta_z)
+        fields.append(as_numpy(simu, out))
+    np.testing.assert_array_equal(fields[1], fields[0])
+
+
+class SetRate:
+    """A callback setting a rate after the first step, and asking for a step."""
+
+    def __init__(self, name, value, delta_z):
+        self.name, self.value, self.delta_z = name, value, delta_z
+
+    def __call__(self, simu, A, z, i):
+        if i == 0:
+            setattr(simu, self.name, self.value)
+        return self.delta_z
+
+
+def no_drive(simu, A, t, i):
+    """Excite nothing."""
+
+
+@pytest.mark.parametrize("cut", [1, 2], ids=["step kept", "step halved"])
+@pytest.mark.parametrize("name", ["gamma", "gamma2", "gamma_in"])
+def test_a_callback_may_set_a_rate_to_a_device_array(backend, name, cut) -> None:
+    """The noise reads it at each step, the reservoir's step where its length changes."""
+    z, delta_z = RUNS[DDGPE]
+    fields = []
+    for on_device in (False, True):
+        simu = DDGPE(**{**ARGUMENTS[DDGPE], "backend": backend})
+        simu.seed(SEED)
+        grid = field_shape(simu)
+        rates = spread(simu.gamma, (MEMBERS, *(1,) * len(grid)))
+        set_rate = SetRate(name, given(simu, rates, on_device), delta_z / cut)
+        out = simu.out_field(
+            random_field((MEMBERS, *grid)),
+            z,
+            no_drive,
+            delta_z,
+            callback=[set_rate, DDGPE.add_noise],
+            callback_args=[(), (), (NOISE,)],
+            verbose=False,
+        )
         fields.append(as_numpy(simu, out))
     np.testing.assert_array_equal(fields[1], fields[0])

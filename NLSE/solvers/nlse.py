@@ -2436,6 +2436,14 @@ class NLSE(Propagator, StepSize, ChiRun, RungeKutta4):
             if not on_host and (grids or not self._on_grid(value)):
                 setattr(self, attr, self._backend.to_numpy(value))
 
+    def _bring_callback_set_to_host(self) -> None:
+        """Bring back what a callback may have set, where the kernels read numbers.
+
+        A backend that broadcasts parameters steps from the device array itself.
+        """
+        if not self._backend.broadcasts_parameters_natively:
+            self._bring_to_host(self._CALLBACK_PARAMETERS)
+
     def _send_to_device(self, attr: str, host: np.ndarray, sent: np.ndarray) -> None:
         """Replace an attribute by a device copy, remembering its host array.
 

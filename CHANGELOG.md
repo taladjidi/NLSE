@@ -50,10 +50,12 @@
   batch whose `n2`, `alpha`, `Isat` or another physical parameter was an OpenCL
   or CuPy array raised at the first step, on every solver, and `DDGPE`'s
   `gamma_in` on MLX too; so did `power`, `power2`, `energy` and the drive's
-  frequency. The run now reads such a parameter once, before the steps, and
-  leaves it as a NumPy array. Assigning `simu.backend`, or a `complex128` run
-  that leaves a backend without double precision, keeps the device arrays given
-  before it, maps included.
+  frequency. The run now reads such a parameter before the steps and leaves it
+  as a NumPy array. A callback may set `omega`, or `DDGPE`'s `gamma`, `gamma2`
+  and `gamma_in`, to a device array too; setting `omega` to one at every step
+  copies it to the host at every step, except on MLX. Assigning `simu.backend`,
+  or a `complex128` run that leaves a backend without double precision, keeps
+  the device arrays given before it, maps included.
 
 ## 6.1.0 — 2026-12-24
 

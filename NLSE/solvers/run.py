@@ -602,7 +602,7 @@ class Propagation:
         try:
             at = self._z_sum + self._z_lost + ahead
             excitation(solver, self._steps.state[0], at, self._calls, *args)
-            solver._bring_to_host(solver._CALLBACK_PARAMETERS)
+            solver._bring_callback_set_to_host()
         finally:
             solver._current_delta_z = in_force
 
@@ -620,7 +620,7 @@ class Propagation:
         # and noise integrate over it.
         solver._current_delta_z = taken
         requested = self._ask_callbacks()
-        solver._bring_to_host(solver._CALLBACK_PARAMETERS)
+        solver._bring_callback_set_to_host()
         self._calls += 1
         if requested is not None and abs(requested) != abs(self._delta_z):
             self._delta_z = solver._adopt_step(

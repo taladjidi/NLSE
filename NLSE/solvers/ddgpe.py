@@ -521,9 +521,11 @@ class DDGPE(CNLSE):
         area = NOISE_AREA_FACTOR * (simu.delta_X * simu.delta_Y)
         scales = np.empty((*lead, FIELD_COMPONENTS))
         for component, gamma in ((0, simu.gamma), (1, simu.gamma2)):
-            # np.asarray: MLX holds a per-member gamma on the device during a run.
-            # The conversion into the reservoir is each component's loss too.
-            rate = simu._per_component(np.asarray(gamma) + simu.gamma_in)
+            # The conversion into the reservoir is each component's loss too. Either
+            # may be a device array: MLX's in a run, or one a callback set.
+            rate = simu._per_component(
+                simu._as_host_array(gamma) + simu._as_host_array(simu.gamma_in)
+            )
             deviation = noise * np.sqrt(rate / area) * increment
             # One value, or one per member: (B, 1, 1) without its component axis.
             scales[..., component] = np.broadcast_to(
@@ -865,10 +867,8 @@ class DDGPE(CNLSE):
             tuple: amplitude, decay, gain, phase_n and phase_i.
         """
         natively = self._backend.broadcasts_parameters_natively
-        members = map(
-            self._per_component,
-            reservoir_coefficients(h, self.gamma_in, self.gamma_r, self.g_r),
-        )
+        rates = map(self._as_host_array, (self.gamma_in, self.gamma_r, self.g_r))
+        members = map(self._per_component, reservoir_coefficients(h, *rates))
         return tuple(
             self._backend.from_numpy(c) if natively and np.ndim(c) else c
             for c in members
