@@ -207,14 +207,24 @@ def checked_scraper(block, block_vars, gallery_conf, **kwargs):
     Raises:
         ValueError: Naming the example, its line and every rule broken.
     """
+    try:
+        broken = [
+            line
+            for number in plt.get_fignums()
+            for line in problems(plt.figure(number))
+        ]
+        if broken:
+            where = f"{Path(block_vars['src_file']).name}, block at line {block[2]}"
+            raise ValueError(
+                "\n".join([f"{where} breaks Nature's figure rules:", *broken])
+            )
+    except Exception:
+        # Left open, the figures would fail every later page too.
+        plt.close("all")
+        raise
+    # Here, as the tests import this module without the docs group.
     from sphinx_gallery.scrapers import matplotlib_scraper
 
-    broken = [
-        line for number in plt.get_fignums() for line in problems(plt.figure(number))
-    ]
-    if broken:
-        where = f"{Path(block_vars['src_file']).name}, block at line {block[2]}"
-        raise ValueError("\n".join([f"{where} breaks Nature's figure rules:", *broken]))
     return matplotlib_scraper(block, block_vars, gallery_conf, **kwargs)
 
 

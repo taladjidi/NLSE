@@ -14,10 +14,11 @@ L = 1e-3
 WAIST = 2.23e-3
 WINDOW = 4 * WAIST
 STEPS_IN_L = 4.25  # four whole steps and a quarter of one, cut at L
-# Tolerances of the strictness test: the loose one leaves the step at the solver's
-# ceiling, as does every tolerance above 1e-6 (measured); only 1e-8 lowers it.
+# Tolerances of the strictness test: under the loose one the step grows
+# fourfold before the run ends, under the tight one twofold (measured). At 1e-7
+# complex64's round-off sets the error, and 1e-8 crawls through 57 000 steps.
 LOOSE_TOLERANCE = 1e-3
-TIGHT_TOLERANCE = 1e-8
+TIGHT_TOLERANCE = 3e-7
 KEEP = (1.0, 1.0)  # bounds under which the controller returns the step it scaled
 TRIAL_STEPS = 3
 TRIAL_RTOL = 1e-5  # complex64 round-off of a few steps, against the largest modulus
@@ -56,7 +57,7 @@ def adaptive(tolerance, update_every=10, min_step=None):
 
 
 def test_a_tighter_tolerance_takes_a_smaller_step():
-    """The knob has to shrink the step: 1e-8 does, 1e-6 and above sit at the ceiling."""
+    """The knob has to hold the step down: 3e-7 stops at half the step 1e-3 reaches."""
     _, loose = adaptive(LOOSE_TOLERANCE)
     _, tight = adaptive(TIGHT_TOLERANCE)
     assert max(tight) < max(loose), (
