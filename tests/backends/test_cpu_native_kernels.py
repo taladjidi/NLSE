@@ -1462,7 +1462,7 @@ def test_each_status_raises_with_its_reason(status):
 HEADER = Path(__file__).parents[2] / "native" / "cpu" / "include" / "nlse_cpu.h"
 STATUS_DEFINE = re.compile(
     r"#define NLSE_CPU_"
-    r"(OK|NO_THREADS|BAD_ARGUMENT|TRANSFORM_FAILED|NO_MEMORY) \(?(-?\d+)\)?"
+    r"(OK|NO_THREADS|BAD_ARGUMENT|TRANSFORM_FAILED|NO_MEMORY|HALF_RUN) \(?(-?\d+)\)?"
 )
 
 
@@ -1477,6 +1477,7 @@ def test_the_status_constants_are_the_headers():
         "BAD_ARGUMENT": cpu.CPU_BAD_ARGUMENT,
         "TRANSFORM_FAILED": cpu.CPU_TRANSFORM_FAILED,
         "NO_MEMORY": cpu.CPU_NO_MEMORY,
+        "HALF_RUN": cpu.CPU_HALF_RUN,
     }
 
 
