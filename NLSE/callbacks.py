@@ -44,10 +44,12 @@ ALKALICHI_INSTALL = (
 SLAB_MIDDLE = 0.5
 # chi_map's methods NonlocalChi asks for where alkalichi built them (its
 # nonlocal_chi.SLAB_LIBRARIES), the first one built: the plane slab solve on
-# the Metal GPU, else on the CUDA GPU.
+# the Metal GPU, else on the CUDA GPU. On a radius the CUDA one alone: the CPU
+# library beats Metal there (docs/optimization-log.md).
 METAL_METHOD = "metal"
 CUDA_METHOD = "cuda"
 GPU_METHODS = (METAL_METHOD, CUDA_METHOD)
+RADIAL_GPU_METHODS = (CUDA_METHOD,)
 # chi_map's CPU solves: its library where alkalichi built it, else its JAX
 # GMRES. Named, as chi_map's own default may be a GPU solve.
 NATIVE_METHOD = "native"
@@ -367,10 +369,11 @@ class NonlocalChi:
     f = 1 while the beam is lit at the window's edge. What f saves and costs:
     docs/how-to/nonlocal-chi.md, "Solve chi on a coarser grid".
 
-    The solve is alkalichi's Metal one (``method="metal"``) wherever alkalichi
-    built it, else its CUDA one (``method="cuda"``) wherever built, and its CPU
-    one elsewhere: the library (``method="native"``), or the JAX solve where
-    that is not built. A medium whose collisions redraw v_z
+    The solve is alkalichi's Metal one (``method="metal"``) on a plane wherever
+    alkalichi built it, else its CUDA one (``method="cuda"``) wherever built,
+    else its CPU one: the library (``method="native"``), or the JAX solve where
+    that is not built. On a radius Metal is skipped, as the library is faster
+    there. A medium whose collisions redraw v_z
     (``Transport.axial_redistribution``) takes the JAX solve, the only one that
     has it. Under a CUPY solver the one-beam CUDA solve reads the intensity and
     writes chi on the device: nothing crosses.
@@ -460,7 +463,9 @@ class NonlocalChi:
         # None where it has none, or once one failed: the CPU solve's turn.
         # A redrawn v_z is the JAX solve's alone.
         redrawn = medium.transport.axial_redistribution
-        built = (m for m in GPU_METHODS if alkalichi.SLAB_LIBRARIES[m].available())
+        on_plane = len(medium.grid.window_shape()) == PLANE_AXES
+        methods = GPU_METHODS if on_plane else RADIAL_GPU_METHODS
+        built = (m for m in methods if alkalichi.SLAB_LIBRARIES[m].available())
         self._method = None if redrawn else next(built, None)
         has_native = alkalichi.SLAB_LIBRARIES[NATIVE_METHOD].available()
         self._cpu_method = NATIVE_METHOD if has_native and not redrawn else JAX_METHOD

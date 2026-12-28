@@ -657,6 +657,14 @@ def test_the_first_solve_is_chi_map_of_the_normalized_field_on_x_y(medium, monke
     assert np.abs(V - 1j * medium.chi_zero.imag).max() > 0  # a nonlinear chi
 
 
+def build_only(monkeypatch, metal, cuda, native):
+    """Make alkalichi report only the flagged slab libraries as built."""
+    names = (*GPU_METHODS, NATIVE_METHOD)
+    for name, built in zip(names, (metal, cuda, native), strict=True):
+        library = nonlocal_chi.SLAB_LIBRARIES[name]
+        monkeypatch.setattr(library, "available", lambda built=built: built)
+
+
 @pytest.mark.parametrize(
     ("metal", "cuda", "native", "method"),
     [
@@ -671,15 +679,33 @@ def test_the_solve_is_the_first_gpu_one_alkalichi_has(
     medium, monkeypatch, metal, cuda, native, method
 ):
     """chi_map gets "metal", else "cuda", else "native"; "jax" if none is built."""
-    names = (*GPU_METHODS, NATIVE_METHOD)
-    for name, built in zip(names, (metal, cuda, native), strict=True):
-        library = nonlocal_chi.SLAB_LIBRARIES[name]
-        monkeypatch.setattr(library, "available", lambda built=built: built)
+    build_only(monkeypatch, metal, cuda, native)
     recorder = Recorder(absorber_chi_map)
     monkeypatch.setattr(nonlocal_chi, "chi_map", recorder)
     simu = solver()
     field = beam(simu.XX, simu.YY, STRONG_PEAK, np.complex64)
     first_slab(simu, NonlocalChi(medium, SLAB_LENGTH), field)
+    assert recorder.methods and set(recorder.methods) == {method}
+
+
+@pytest.mark.parametrize(
+    ("metal", "cuda", "native", "method"),
+    [
+        (True, True, True, "cuda"),
+        (True, False, True, "native"),
+        (False, True, True, "cuda"),
+        (False, False, True, "native"),
+        (True, False, False, "jax"),
+    ],
+)
+def test_a_radial_solve_skips_metal(table, monkeypatch, metal, cuda, native, method):
+    """On a radius chi_map gets "cuda", else "native", else "jax"; never "metal"."""
+    build_only(monkeypatch, metal, cuda, native)
+    recorder = Recorder(absorber_chi_map)
+    monkeypatch.setattr(nonlocal_chi, "chi_map", recorder)
+    simu = radial_solver()
+    field = radial_beam(simu, STRONG_PEAK, np.complex64)
+    first_slab(simu, NonlocalChi(radial_medium(table), SLAB_LENGTH), field)
     assert recorder.methods and set(recorder.methods) == {method}
 
 

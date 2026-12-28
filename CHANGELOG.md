@@ -27,6 +27,8 @@
   (`2a3f7bd`). At 5 W and 150 °C chi moves by less than 4e-6 (relative L2), and 2.5 cm
   on 2048 radii goes from 15.5 to 5.5 s, 5 mm on a 512² plane from 19.2 to 8.8 s
   (M3 Max). Rebuild a `TrappedTable` pickled before it.
+- **On an Apple GPU `NonlocalChi` solves a radial medium with alkalichi's CPU
+  library, not Metal**: 1.2 to 2.1 times faster a slab from 512 to 4096 nodes.
 
 ### Fixed
 
