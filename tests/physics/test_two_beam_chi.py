@@ -15,8 +15,8 @@ import numpy as np
 import pytest
 from helpers import (
     as_numpy,
+    device_chi_mark,
     elliptic_profile,
-    has_device_chi,
     relative_l2,
     watch_crossings,
 )
@@ -49,10 +49,7 @@ SLAB_LENGTH = 1e-3  # m
 RADIAL_REACH = 0.03  # m; past the 1-inch cell by alkalichi's RADIAL_WALL_MARGIN
 LINES = ("D2", "D1")
 # Where the device tests run: a CUPY solver and alkalichi's CUDA solve.
-needs_device_chi = pytest.mark.skipif(
-    not has_device_chi(nonlocal_chi),
-    reason="needs CuPy and alkalichi's CUDA solve",
-)
+needs_device_chi = device_chi_mark(nonlocal_chi.SLAB_LIBRARIES["cuda"])
 
 # Closed forms: plane waves, so that nothing diffracts and the lagged
 # midpoint is exact while each line's chi stays uniform along z.
@@ -73,7 +70,8 @@ BEER_RTOL = {np.complex64: 1e-5, np.complex128: 1e-12}
 CELL_RADIUS = 0.45 * WINDOW  # m
 BATCH_RTOL = 1e-10  # each batch member against its single run, complex128
 # A CUPY march on the CUDA solve against one on the CPU solve, complex64, relative
-# L2: measured 1.3e-7 on both lines over 4 slabs (RTX 3050, alkalichi 4ce4573).
+# L2: measured 1.3e-7 on both lines over 4 slabs, twice the test's (RTX 3050,
+# alkalichi 4ce4573).
 CUDA_MARCH_RTOL = 1e-6
 NORMALIZE_RTOL = 1e-10  # a rescaled field, normalized, against the original
 NORMALIZE_SCALE = 2  # a power of 2, so that the rescaling is exact: 3 leaves 2e-8

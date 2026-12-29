@@ -374,9 +374,9 @@ class NonlocalChi:
     that is not built. On a radius Metal is skipped, as the library is faster
     there. A medium whose collisions redraw v_z
     (``Transport.axial_redistribution``) takes the JAX solve, the only one that
-    has it. Under a CUPY solver the CUDA solve writes chi on the device and NLSE
-    takes nothing through the host; alkalichi copies each intensity there, to sum
-    it.
+    has it. Under a CUPY solver NLSE takes nothing through the host for the CUDA
+    solve on a plane, which writes an untrapped medium's chi on the device;
+    alkalichi copies each intensity to the host, to sum or average it.
 
     A beam brighter than the top node of alkalichi's pumping table reads chi at
     that node (alkalichi clamps the intensity): the first such solve of a run
@@ -847,9 +847,9 @@ class NonlocalChi:
 
         On a coarse medium, chi_map solves on its window and reads chi out at
         the solver's pixels. Under a CUPY solver chi is set on the device, and
-        the intensity stays there for the CUDA solve; elsewhere both are on
-        the host. A member whose power is under ``DARK_SHARE`` of its own at the run's
-        start is not solved: its chi is chi(0).
+        the CUDA solve is given the intensity there; elsewhere both are on the
+        host. A member whose power is under ``DARK_SHARE`` of its own at the
+        run's start is not solved: its chi is chi(0).
 
         Args:
             simu (NLSE): The solver.

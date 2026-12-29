@@ -19,8 +19,8 @@ from helpers import (
     METAL_LAUNCH_ATOL,
     Ahead,
     as_numpy,
+    device_chi_mark,
     elliptic_profile,
-    has_device_chi,
     skip_without_double,
     watch_crossings,
 )
@@ -204,10 +204,7 @@ COARSE_OUT_RTOL = 2e-2
 MIXED_SOLVE_RTOL = 1e-6
 needs_cupy = pytest.mark.skipif("CUPY" not in AVAILABLE_BACKENDS, reason="needs CuPy")
 # Where the device tests run: a CUPY solver and alkalichi's CUDA solve.
-DEVICE_CHI = has_device_chi(nonlocal_chi)
-needs_device_chi = pytest.mark.skipif(
-    not DEVICE_CHI, reason="needs CuPy and alkalichi's CUDA solve"
-)
+needs_device_chi = device_chi_mark(nonlocal_chi.SLAB_LIBRARIES["cuda"])
 # A CUPY march on the CUDA solve against one on the CPU solve, complex64: the
 # output's relative L2, measured 1.39e-5 and 1.40e-5 (RTX 3050, alkalichi
 # b2038e3, whose SOLVE_TOLERANCE note gives a warm march's chi 1.3e-5-2.1e-5).
@@ -1122,7 +1119,7 @@ def test_the_run_takes_the_step_its_first_middle_was_carried_at(medium, monkeypa
 def test_no_field_leaves_the_device(medium, backend, monkeypatch):
     """A field on the device stays there: the intensity crosses, real.
 
-    Under a CUPY solver on the CUDA solve, the intensity stays there too.
+    Under a CUPY solver on the CUDA solve, NLSE does not take the intensity either.
     """
     simu = solver(backend)
     field = simu._on_backend(beam(simu.XX, simu.YY, STRONG_PEAK, np.complex64))
@@ -1142,7 +1139,7 @@ def record_medium(set_medium, media, V):
 
 
 @needs_device_chi
-def test_the_cuda_solve_sets_chi_with_nothing_crossing(medium, monkeypatch):
+def test_the_cuda_solve_sets_chi_on_the_device(medium, monkeypatch):
     """Under a CUPY solver, chi_map reads the intensity and set_medium chi on the device.
 
     NLSE takes nothing through the host inside _set_chi: no to_numpy, no

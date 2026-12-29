@@ -152,7 +152,7 @@ def as_numpy(simu, array):
 
 
 class Crossings:
-    """Every host-device crossing made inside NonlocalChi._set_chi, by name."""
+    """Every host-device crossing NLSE makes inside NonlocalChi._set_chi, by name."""
 
     def __init__(self, set_chi):
         self.set_chi = set_chi
@@ -201,10 +201,11 @@ def watch_crossings(monkeypatch, backend, adapter):
     return crossings
 
 
-def has_device_chi(nonlocal_chi):
-    """Return whether a CUPY solver and alkalichi's CUDA solve are both here."""
-    return (
-        "CUPY" in AVAILABLE_BACKENDS and nonlocal_chi.SLAB_LIBRARIES["cuda"].available()
+def device_chi_mark(cuda_library):
+    """Return the mark of a test for a CUPY solver with alkalichi's CUDA solve."""
+    return pytest.mark.skipif(
+        "CUPY" not in AVAILABLE_BACKENDS or not cuda_library.available(),
+        reason="needs CuPy and alkalichi's CUDA solve",
     )
 
 

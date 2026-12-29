@@ -2238,9 +2238,9 @@ intensity and reads chi out on the device; given a device intensity
 (`__cuda_array_interface__`: float64, C-contiguous, `[ix, iy]`) it returns
 chi as a device array. `NonlocalChi` asks for it where alkalichi built it and
 not Metal (`SLAB_LIBRARIES["cuda"].available()`), whatever the solver's
-backend. Under a CUPY solver `_set_chi` keeps everything on the device: the
-intensity in, `cupy.asarray` of chi out, the wall's mask and `set_medium`
-(`test_the_cuda_solve_sets_chi_with_nothing_crossing` fails on any
+backend. Under a CUPY solver NLSE keeps everything in `_set_chi` on the
+device: the intensity in, `cupy.asarray` of chi out, the wall's mask and `set_medium`
+(`test_the_cuda_solve_sets_chi_on_the_device` fails on any
 `to_numpy`, `cupy.asnumpy` or host `from_numpy` inside it). Chi still crosses
 once a slab outside it: the solver's step caps read each new V on the host
 (`_potential_magnitude`, `_potential_absorption` in `solvers/step_size.py`)
