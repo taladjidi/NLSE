@@ -374,8 +374,9 @@ class NonlocalChi:
     that is not built. On a radius Metal is skipped, as the library is faster
     there. A medium whose collisions redraw v_z
     (``Transport.axial_redistribution``) takes the JAX solve, the only one that
-    has it. Under a CUPY solver the one-beam CUDA solve reads the intensity and
-    writes chi on the device: nothing crosses.
+    has it. Under a CUPY solver the CUDA solve writes chi on the device and NLSE
+    takes nothing through the host; alkalichi copies each intensity there, to sum
+    it.
 
     A beam brighter than the top node of alkalichi's pumping table reads chi at
     that node (alkalichi clamps the intensity): the first such solve of a run
@@ -405,8 +406,8 @@ class NonlocalChi:
     (alkalichi's ``chi_maps(..., undersampling=f)``). ``restriction`` says what
     the coarse solve takes of the intensities, their value at those points or
     their average about them. Under a device
-    solver the intensities come down and both chi go up once a slab; under
-    CUPY the rest of the slab's work, V and V2 included, stays on the device.
+    solver the intensities come down and both chi go up once a slab, but for
+    the CUDA solve under CUPY (above).
 
     Args:
         medium (NonlocalMedium or TwoBeamMedium): alkalichi's medium, built on

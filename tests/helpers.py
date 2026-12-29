@@ -179,12 +179,14 @@ class Crossings:
         return crossing(*args, **kwargs)
 
 
-def watch_crossings(monkeypatch, simu, adapter):
-    """Return the Crossings of adapter's _set_chi under a CUPY simu."""
+def watch_crossings(monkeypatch, backend, adapter):
+    """Return the Crossings of adapter's _set_chi: what NLSE takes through the host.
+
+    alkalichi's own copies (cuda.host_copy) are not seen.
+    """
     cupy = pytest.importorskip("cupy")
     crossings = Crossings(adapter._set_chi)
     monkeypatch.setattr(adapter, "_set_chi", crossings)
-    backend = simu._backend
     monkeypatch.setattr(
         backend, "to_numpy", crossings.watch("to_numpy", backend.to_numpy)
     )
@@ -197,6 +199,13 @@ def watch_crossings(monkeypatch, simu, adapter):
     )
     monkeypatch.setattr(cupy, "asnumpy", crossings.watch("asnumpy", cupy.asnumpy))
     return crossings
+
+
+def has_device_chi(nonlocal_chi):
+    """Return whether a CUPY solver and alkalichi's CUDA solve are both here."""
+    return (
+        "CUPY" in AVAILABLE_BACKENDS and nonlocal_chi.SLAB_LIBRARIES["cuda"].available()
+    )
 
 
 def relative_error(got, expected):

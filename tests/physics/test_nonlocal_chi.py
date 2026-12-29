@@ -20,6 +20,7 @@ from helpers import (
     Ahead,
     as_numpy,
     elliptic_profile,
+    has_device_chi,
     skip_without_double,
     watch_crossings,
 )
@@ -203,9 +204,7 @@ COARSE_OUT_RTOL = 2e-2
 MIXED_SOLVE_RTOL = 1e-6
 needs_cupy = pytest.mark.skipif("CUPY" not in AVAILABLE_BACKENDS, reason="needs CuPy")
 # Where the device tests run: a CUPY solver and alkalichi's CUDA solve.
-DEVICE_CHI = (
-    "CUPY" in AVAILABLE_BACKENDS and nonlocal_chi.SLAB_LIBRARIES["cuda"].available()
-)
+DEVICE_CHI = has_device_chi(nonlocal_chi)
 needs_device_chi = pytest.mark.skipif(
     not DEVICE_CHI, reason="needs CuPy and alkalichi's CUDA solve"
 )
@@ -1146,15 +1145,15 @@ def record_medium(set_medium, media, V):
 def test_the_cuda_solve_sets_chi_with_nothing_crossing(medium, monkeypatch):
     """Under a CUPY solver, chi_map reads the intensity and set_medium chi on the device.
 
-    Nothing crosses inside _set_chi: no to_numpy, no from_numpy of a host
-    array, no cupy.asnumpy.
+    NLSE takes nothing through the host inside _set_chi: no to_numpy, no
+    from_numpy of a host array, no cupy.asnumpy.
     """
     cupy = pytest.importorskip("cupy")
     recorder = Recorder(nonlocal_chi.chi_map)
     monkeypatch.setattr(nonlocal_chi, "chi_map", recorder)
     simu = solver("CUPY")
     adapter = NonlocalChi(medium, SLAB_LENGTH)
-    crossings = watch_crossings(monkeypatch, simu, adapter)
+    crossings = watch_crossings(monkeypatch, simu._backend, adapter)
     media = []
     monkeypatch.setattr(
         simu, "set_medium", partial(record_medium, simu.set_medium, media)

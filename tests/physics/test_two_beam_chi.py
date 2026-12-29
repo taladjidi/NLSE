@@ -14,9 +14,10 @@ from functools import partial
 import numpy as np
 import pytest
 from helpers import (
-    AVAILABLE_BACKENDS,
     as_numpy,
     elliptic_profile,
+    has_device_chi,
+    relative_l2,
     watch_crossings,
 )
 from NLSE import CNLSE, DDGPE, NLSE, CNLSE_1d, NonlocalChi
@@ -49,8 +50,7 @@ RADIAL_REACH = 0.03  # m; past the 1-inch cell by alkalichi's RADIAL_WALL_MARGIN
 LINES = ("D2", "D1")
 # Where the device tests run: a CUPY solver and alkalichi's CUDA solve.
 needs_device_chi = pytest.mark.skipif(
-    "CUPY" not in AVAILABLE_BACKENDS
-    or not nonlocal_chi.SLAB_LIBRARIES["cuda"].available(),
+    not has_device_chi(nonlocal_chi),
     reason="needs CuPy and alkalichi's CUDA solve",
 )
 
@@ -72,6 +72,8 @@ BEER_RTOL = {np.complex64: 1e-5, np.complex128: 1e-12}
 # corners lie 0.707 window from the centre, the radius is 0.45 of it.
 CELL_RADIUS = 0.45 * WINDOW  # m
 BATCH_RTOL = 1e-10  # each batch member against its single run, complex128
+# A CUPY march on the CUDA solve against one on the CPU solve, complex64, relative L2.
+CUDA_MARCH_RTOL = 5e-5
 NORMALIZE_RTOL = 1e-10  # a rescaled field, normalized, against the original
 NORMALIZE_SCALE = 2  # a power of 2, so that the rescaling is exact: 3 leaves 2e-8
 NORMALIZE_VISIBLE_RTOL = 1e-3  # normalize=True must differ from False by more
@@ -178,6 +180,18 @@ def gaussian(simu, power, waist):
     """Return a Gaussian beam of power W and 1/e^2 intensity radius waist m, in V/m."""
     peak = 2 * power / (math.pi * waist**2)
     return amplitude(peak) * np.exp(-(simu.XX**2 + simu.YY**2) / waist**2)
+
+
+def elliptic_beams(simu):
+    """Return the fluid and the defect as two ellipses off centre, complex128."""
+    return np.stack(
+        [
+            amplitude(peak) * elliptic_profile(simu.XX, simu.YY, centre, waists)
+            for peak, centre, waists in zip(
+                (FLUID_INTENSITY, DEFECT_INTENSITY), ELLIPSE_CENTRES, ELLIPSE_WAISTS
+            )
+        ]
+    )
 
 
 def run(simu, adapter, field, distance=LENGTH, **kwargs):
@@ -625,12 +639,12 @@ def test_cupy_sets_two_beams_chi_on_the_device(table, medium, monkeypatch):
 
 
 @needs_device_chi
-def test_the_cuda_solve_sets_both_chi_with_nothing_crossing(table, medium, monkeypatch):
-    """Under a CUPY solver neither line's chi, nor an intensity, passes the host."""
+def test_the_cuda_solve_sets_both_chi_on_the_device(table, medium, monkeypatch):
+    """Under a CUPY solver NLSE takes neither chi nor an intensity through the host."""
     cupy = pytest.importorskip("cupy")
     simu = solver(table, "CUPY")
     adapter = NonlocalChi(medium, SLAB_LENGTH)
-    crossings = watch_crossings(monkeypatch, simu, adapter)
+    crossings = watch_crossings(monkeypatch, simu._backend, adapter)
     media = []
     monkeypatch.setattr(
         simu, "set_medium", partial(record_media, simu.set_medium, media)
@@ -642,6 +656,28 @@ def test_the_cuda_solve_sets_both_chi_with_nothing_crossing(table, medium, monke
     assert set_media
     assert all(isinstance(V, cupy.ndarray) for pair in set_media for V in pair)
     assert crossings.names == []
+
+
+@needs_device_chi
+def test_a_cupy_march_of_two_beams_on_the_cuda_solve_is_the_cpu_solves(
+    table, monkeypatch
+):
+    """Two ellipses off centre, CUPY: each line's output is the CPU solve's.
+
+    A line swapped with the other, or an axis with the other, shows.
+    """
+    simu = solver(table, "CUPY")
+    medium = medium_on(simu, table, cell_radius=CELL_RADIUS)
+    field = elliptic_beams(simu).astype(np.complex64)
+    on_gpu = NonlocalChi(medium, SLAB_LENGTH)
+    got = run(simu, on_gpu, field)
+    assert on_gpu._method == "cuda"
+    monkeypatch.setattr(nonlocal_chi.SLAB_LIBRARIES["cuda"], "available", lambda: False)
+    on_cpu = NonlocalChi(medium, SLAB_LENGTH)
+    want = run(simu, on_cpu, field)
+    assert on_cpu._method is None
+    for line, ours, theirs in zip(LINES, got, want):
+        assert relative_l2(ours, theirs) < CUDA_MARCH_RTOL, line
 
 
 @pytest.mark.parametrize(
@@ -771,14 +807,7 @@ def test_v_and_v2_are_chi_maps_of_the_transposed_intensities(
     simu = solver(table, NX=nx, NY=ny, window=window)
     medium = medium_on(simu, table, cell_radius=CELL_RADIUS)
     adapter = NonlocalChi(medium, SLAB_LENGTH, undersampling=undersampling)
-    field = np.stack(
-        [
-            amplitude(peak) * elliptic_profile(simu.XX, simu.YY, centre, waists)
-            for peak, centre, waists in zip(
-                (FLUID_INTENSITY, DEFECT_INTENSITY), ELLIPSE_CENTRES, ELLIPSE_WAISTS
-            )
-        ]
-    ).astype(dtype)
+    field = elliptic_beams(simu).astype(dtype)
     run(simu, adapter, field, STEP)
     adapter._method, adapter._states = None, [None]  # the CPU solve, cold
     adapter._set_chi(simu, field)
