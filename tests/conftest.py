@@ -5,7 +5,10 @@ import os
 
 import pytest
 from helpers import AVAILABLE_BACKENDS
-from NLSE.backends import cpu_wisdom
+from NLSE.backends import cpu_wisdom, fused_axis
+
+if "MLX" in AVAILABLE_BACKENDS:
+    from NLSE.backends import mlx_backend
 
 # Name of each test's cache directory, kept out of its tmp_path.
 CACHE_NAME = "nlse_cache"
@@ -50,6 +53,33 @@ def own_wisdom(private_cache):
 def unblocked_cpu_step(monkeypatch):
     """Keep the CPU step unblocked, so that no test measures a grid by accident."""
     monkeypatch.setenv("NLSE_CPU_BLOCKING", "0")
+
+
+def forget_native_failures():
+    """Return whether NLSE warned that a native step failed, and let it warn again."""
+    failed = bool(fused_axis._WARNED)
+    fused_axis._WARNED.clear()
+    if "MLX" in AVAILABLE_BACKENDS:
+        failed = failed or mlx_backend._warned_native_failure
+        mlx_backend._warned_native_failure = False
+    return failed
+
+
+@pytest.fixture(autouse=True)
+def native_steps_hold(request):
+    """Fail a test in which a native step failed, but for one marked native_failure.
+
+    The library steps instead and the field is right, so nothing else shows it.
+    NLSE's flags are read and not its warning, which a test may ignore. What a
+    wider fixture left counts for the first test that uses it.
+    """
+    failed_before = forget_native_failures()
+    yield
+    failed = forget_native_failures() or failed_before
+    expected = request.node.get_closest_marker("native_failure") is not None
+    assert expected or not failed, (
+        "a native step failed and the library stepped instead: the warning says why"
+    )
 
 
 @pytest.fixture(params=AVAILABLE_BACKENDS)

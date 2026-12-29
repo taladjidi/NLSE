@@ -566,6 +566,7 @@ def refuse_build(passes, name, defines, *, attempts):
     raise RuntimeError(f"no build of {name}")
 
 
+@pytest.mark.native_failure
 @pytest.mark.parametrize("kind", ["a pair", "a polariton"])
 def test_a_pass_that_does_not_build_is_asked_once(kind, gpu, monkeypatch):
     """The runs then go to the FFT path, warned about once."""
@@ -582,7 +583,6 @@ def test_a_pass_that_does_not_build_is_asked_once(kind, gpu, monkeypatch):
         monkeypatch.setattr(gpu, "_fused_axis", type(gpu._fused_axis)(gpu))
     refusing = functools.partialmethod(refuse_build, attempts=attempts)
     monkeypatch.setattr(passes, "_build", refusing)
-    monkeypatch.setattr(fused_axis, "_WARNED", set())
     seg = on_device(gpu, lossy_segment(kind, Splitting.LIE))
     with pytest.warns(UserWarning, match="fused-axis passes failed"):
         assert run_segment(gpu, seg) is None

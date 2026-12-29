@@ -56,9 +56,6 @@ BACKENDS = [
 if not BACKENDS:
     pytest.skip("the passes need a GPU", allow_module_level=True)
 
-# Passes that fail hand the run to the library, whose field is right.
-pytestmark = pytest.mark.filterwarnings("error:The fused-axis")
-
 N = 256  # the shortest side of a grid the passes take
 SLOTS, TILE = 8, 2  # points a thread, columns a group: any device takes them
 # (slots, tile) of the passes alone, every slot count the tuner tries

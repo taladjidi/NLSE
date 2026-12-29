@@ -3,6 +3,7 @@
 import functools
 import json
 import math
+import time
 from datetime import datetime, timedelta
 
 import numpy as np
@@ -158,6 +159,13 @@ def test_a_grid_every_candidate_fails_on_is_not_cached(monkeypatch):
     metal_tuning.setting((NY, NX))
     passes = metal_tuning.TUNE_PASSES * len(metal_tuning.COALESCED_BYTES)
     assert len(timed) == 2 * passes
+
+
+def test_a_candidate_takes_less_time_than_the_call_that_times_it():
+    """The seconds are a duration: positive, and part of the whole measurement's."""
+    start = time.perf_counter()
+    seconds = metal_tuning._time_candidate((NY, NX), 1, metal_tuning.UNTUNED)
+    assert 0 < seconds < time.perf_counter() - start
 
 
 def test_a_candidate_whose_buffer_fails_times_as_infinite():

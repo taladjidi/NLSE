@@ -17,7 +17,7 @@ if "CL" not in list_available_backends():
     pytest.skip("the passes need an OpenCL device", allow_module_level=True)
 
 import pyopencl as cl
-from NLSE.backends import fused_axis, pass_tuning
+from NLSE.backends import pass_tuning
 from NLSE.backends.backend import LinearStep, Segment
 from NLSE.backends.opencl import OpenCLBackend, OpenCLFusedAxis
 from NLSE.kernels import cl_fused_axis
@@ -90,7 +90,6 @@ def served(monkeypatch):
     counting = functools.partialmethod(count_opened, opened)
     stub_tuner(monkeypatch)
     monkeypatch.setattr(OpenCLBackend, "open_segment", counting)
-    monkeypatch.setattr(fused_axis, "_WARNED", set())
     return opened
 
 
@@ -413,6 +412,7 @@ def test_two_threads_each_get_their_own_field(served, fast_switching):
     assert served and all(served), "the passes did not step it"
 
 
+@pytest.mark.native_failure
 def test_a_failed_pass_warns_once_and_vkfft_steps(served, monkeypatch):
     """A build that fails hands the run to VkFFT, after one warning a process."""
     device = OpenCLFusedAxis(CL)
@@ -439,6 +439,7 @@ def refuse_choice(kind, device):
     raise cl.RuntimeError("refused")
 
 
+@pytest.mark.native_failure
 @pytest.mark.parametrize(
     ("target", "name", "stand_in", "caller"),
     [
@@ -454,7 +455,6 @@ def test_a_failure_s_warning_points_at_the_solver(
     monkeypatch.setattr(CL, "_fused_axis", OpenCLFusedAxis(CL))
     stub_tuner(monkeypatch)
     monkeypatch.setattr(target, name, stand_in)
-    monkeypatch.setattr(fused_axis, "_WARNED", set())
     simu, field = solver_case("a grid")
     with pytest.warns(UserWarning, match="fused-axis passes failed") as record:
         run(simu, field)

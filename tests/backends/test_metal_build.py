@@ -45,6 +45,14 @@ def test_the_library_names_the_vkfft_it_compiles_in(metal_step):
     assert metal_step.vkfft_version() == VKFFT_1_3_4
 
 
+def test_the_device_is_the_one_mlx_names(metal_step):
+    """An empty name makes every Metal test module skip itself."""
+    mx = pytest.importorskip("mlx.core")
+    if not mx.metal.is_available():
+        pytest.skip("no Metal device")
+    assert metal_step.device_name() == mx.device_info()["device_name"]
+
+
 def test_an_empty_grid_raises(metal_step):
     """The library refuses a grid without points, before it looks for a device."""
     with pytest.raises(RuntimeError, match="grid must be"):

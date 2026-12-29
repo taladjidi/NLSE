@@ -174,6 +174,7 @@ addopts = [
 ]
 markers = [
   "untraced: pytest-testmon cannot trace what the test depends on (a file read as text, code run in a child Python); the push hook runs it every time",
+  "native_failure: the test makes a native step fail on purpose; in any other test one is an error (tests/conftest.py)",
 ]
 
 [tool.ruff]

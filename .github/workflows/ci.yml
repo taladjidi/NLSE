@@ -109,6 +109,10 @@ jobs:
             - name: Install dependencies and build the package
               run: uv sync --locked --extra opencl --group alkalichi
 
+            # Without a device every OpenCL test drops out and the job still passes.
+            - name: Check that OpenCL has a device
+              run: uv run --no-sync python -c "from NLSE.backends import list_available_backends as names; assert 'CL' in names(), names()"
+
             # Coverage only where it is uploaded: tracing slows the other jobs for
             # nothing. sysmon is coverage's fast tracer (Python 3.12 or later).
             - name: Run tests
