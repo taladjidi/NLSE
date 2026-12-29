@@ -327,8 +327,8 @@ developer's machine, with a GPU, and pushed: CI runs no example, as some pages
 take a GitHub runner over 4 h each. sphinx-gallery keeps what it ran in
 `docs/auto_examples/` and runs a script again only when its source changes. That
 directory is not in `main`: it goes to the `gallery` branch, one commit that each
-push replaces, which CI unpacks before its build. After changing an example, and
-before pushing the change:
+push replaces, which CI unpacks before its build. The branch must match `main`:
+after merging a change to an example, and just before pushing `main`:
 
 ```bash
 docs/push_gallery.sh
@@ -339,8 +339,8 @@ first, with the extras the machine uses) and pushes `docs/auto_examples/`.
 The pages show what the machine that built them printed and timed, with the
 paths in a warning cut to the repository. CI fails on a page older than its
 example, and names it; on a pull request it only warns, and whoever merges it
-pushes the pages. A repository with no `gallery` branch gets pages without
-figures.
+pushes the pages, then runs the docs job of `main` again. A repository with no
+`gallery` branch gets pages without figures.
 
 Only a script's own source makes it run again, and CI does not see a change to
 `NLSE/` that breaks an example. Before a release, and after a change to
