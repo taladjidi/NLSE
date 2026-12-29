@@ -1215,6 +1215,7 @@ def refuse_launch(self, params, field):
     raise RuntimeError("libnlse_metal: injected")
 
 
+@pytest.mark.native_failure
 @pytest.mark.parametrize(
     ("target", "name", "replacement"),
     [

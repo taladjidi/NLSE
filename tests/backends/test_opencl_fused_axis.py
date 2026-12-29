@@ -412,6 +412,7 @@ def test_two_threads_each_get_their_own_field(served, fast_switching):
     assert served and all(served), "the passes did not step it"
 
 
+@pytest.mark.native_failure
 def test_a_failed_pass_warns_once_and_vkfft_steps(served, monkeypatch):
     """A build that fails hands the run to VkFFT, after one warning a process."""
     device = OpenCLFusedAxis(CL)
@@ -438,6 +439,7 @@ def refuse_choice(kind, device):
     raise cl.RuntimeError("refused")
 
 
+@pytest.mark.native_failure
 @pytest.mark.parametrize(
     ("target", "name", "stand_in", "caller"),
     [

@@ -55,16 +55,31 @@ def unblocked_cpu_step(monkeypatch):
     monkeypatch.setenv("NLSE_CPU_BLOCKING", "0")
 
 
-@pytest.fixture(autouse=True)
-def unspent_failure_warnings(monkeypatch):
-    """Let every test meet a native step's failure, which NLSE warns of once a process.
-
-    pyproject.toml makes these warnings errors: a test that ignored one would
-    otherwise hide the failure from all that follow.
-    """
-    monkeypatch.setattr(fused_axis, "_WARNED", set())
+def forget_native_failures():
+    """Return whether NLSE warned that a native step failed, and let it warn again."""
+    failed = bool(fused_axis._WARNED)
+    fused_axis._WARNED.clear()
     if "MLX" in AVAILABLE_BACKENDS:
-        monkeypatch.setattr(mlx_backend, "_warned_native_failure", False)
+        failed = failed or mlx_backend._warned_native_failure
+        mlx_backend._warned_native_failure = False
+    return failed
+
+
+@pytest.fixture(autouse=True)
+def native_steps_hold(request):
+    """Fail a test in which a native step failed, but for one marked native_failure.
+
+    The library steps instead and the field is right, so nothing else shows it.
+    NLSE's flags are read and not its warning, which a test may ignore. What a
+    wider fixture left counts for the first test that uses it.
+    """
+    failed_before = forget_native_failures()
+    yield
+    failed = forget_native_failures() or failed_before
+    expected = request.node.get_closest_marker("native_failure") is not None
+    assert expected or not failed, (
+        "a native step failed and the library stepped instead: the warning says why"
+    )
 
 
 @pytest.fixture(params=AVAILABLE_BACKENDS)

@@ -566,6 +566,7 @@ def refuse_build(passes, name, defines, *, attempts):
     raise RuntimeError(f"no build of {name}")
 
 
+@pytest.mark.native_failure
 @pytest.mark.parametrize("kind", ["a pair", "a polariton"])
 def test_a_pass_that_does_not_build_is_asked_once(kind, gpu, monkeypatch):
     """The runs then go to the FFT path, warned about once."""
