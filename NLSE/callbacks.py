@@ -54,9 +54,8 @@ RADIAL_GPU_METHODS = (CUDA_METHOD,)
 # GMRES. Named, as chi_map's own default may be a GPU solve.
 NATIVE_METHOD = "native"
 JAX_METHOD = "jax"
-# The backend whose fields chi_map's "cuda" solve reads and writes on the device:
-# CuPy's arrays carry __cuda_array_interface__ (alkalichi.nonlocal_chi.chi_map).
-# chi_maps reads there and answers on the host.
+# The backend whose fields alkalichi's "cuda" solve reads, and whose chi it writes, on
+# the device: CuPy's arrays carry __cuda_array_interface__.
 DEVICE_CHI_BACKEND = "CUPY"
 # The advice out_field gives on a complex128 Strang run (NLSE._warn_about_splitting),
 # a regex: NonlocalChi's first predictor runs Strang whatever the run takes, so the
@@ -821,9 +820,13 @@ class NonlocalChi:
     def _where_set(self, simu: NLSE, chi: Any) -> Any:
         """Return alkalichi's chi where chi is set: the device or the host."""
         on_device = not isinstance(self._outside, np.ndarray)  # out_field's choice
-        # CuPy's asarray: a view of chi_map's device chi, which it keeps alive;
-        # a host chi (the CPU solve's, or chi_maps') is copied up.
-        return simu._backend.from_numpy(chi) if on_device else np.asarray(chi)
+        if on_device and self._method == CUDA_METHOD:
+            # CuPy's asarray: a view of the CUDA solve's chi, which it keeps alive.
+            return simu._backend.from_numpy(chi)
+        else:
+            # numpy waits for JAX's work: a CUDA jaxlib's array looks on device.
+            host = np.asarray(chi)
+            return simu._backend.from_numpy(host) if on_device else host
 
     def _write_chi(self, simu: NLSE, solved: Any, shift: float, out: Any) -> None:
         """Write alkalichi's chi less shift into out, turned to the solver's axes.
@@ -934,7 +937,7 @@ class NonlocalChi:
         of its own at the run's start, is not solved: both lines take
         chi(0), the linear medium, and the member's slab state is kept.
         Either line lit solves the slab. Under a CUPY solver V and V2 are set
-        on the device; chi_maps' maps come back on the host.
+        on the device, from the CUDA solve's maps there.
 
         Args:
             simu (CNLSE): The solver.
@@ -971,10 +974,9 @@ class NonlocalChi:
                 self._states[n],
             )
             for line_index, line in enumerate(self._lines):
-                # numpy waits for JAX's work: a CUDA jaxlib's array looks on device
                 self._write_chi(
                     simu,
-                    np.asarray(maps[line]),
+                    maps[line],
                     self.medium.chi_zero[line].real,
                     chi[line_index, n],
                 )

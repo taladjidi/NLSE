@@ -21,6 +21,7 @@ from helpers import (
     as_numpy,
     elliptic_profile,
     skip_without_double,
+    watch_crossings,
 )
 from NLSE import (
     GPE,
@@ -1135,34 +1136,6 @@ def test_no_field_leaves_the_device(medium, backend, monkeypatch):
     assert "f" in recorder.kinds or not simu._backend.is_device_backend or on_device
 
 
-class Crossings:
-    """Every host-device crossing made inside NonlocalChi._set_chi, by name."""
-
-    def __init__(self, set_chi):
-        self.set_chi = set_chi
-        self.inside = False
-        self.names = []
-
-    def __call__(self, *args):
-        self.inside = True
-        try:
-            return self.set_chi(*args)
-        finally:
-            self.inside = False
-
-    def watch(self, name, crossing, crosses=lambda *_: True):
-        """Return crossing, recording name inside _set_chi where crosses(its args)."""
-        return partial(self.crossed, name, crossing, crosses)
-
-    def crossed(self, name, crossing, crosses, *args, **kwargs):
-        """Record name if inside _set_chi and crosses(args); return crossing's result."""
-        if self.inside and crosses(*args):
-            self.names.append(name)
-        else:
-            pass  # outside _set_chi, or no crossing: a view of a device array
-        return crossing(*args, **kwargs)
-
-
 def record_medium(set_medium, media, V):
     """Append V to media and set it: a solver's set_medium, recorded."""
     media.append(V)
@@ -1181,20 +1154,7 @@ def test_the_cuda_solve_sets_chi_with_nothing_crossing(medium, monkeypatch):
     monkeypatch.setattr(nonlocal_chi, "chi_map", recorder)
     simu = solver("CUPY")
     adapter = NonlocalChi(medium, SLAB_LENGTH)
-    crossings = Crossings(adapter._set_chi)
-    monkeypatch.setattr(adapter, "_set_chi", crossings)
-    backend = simu._backend
-    monkeypatch.setattr(
-        backend, "to_numpy", crossings.watch("to_numpy", backend.to_numpy)
-    )
-    monkeypatch.setattr(
-        backend,
-        "from_numpy",
-        crossings.watch(
-            "from_numpy", backend.from_numpy, lambda a: isinstance(a, np.ndarray)
-        ),
-    )
-    monkeypatch.setattr(cupy, "asnumpy", crossings.watch("asnumpy", cupy.asnumpy))
+    crossings = watch_crossings(monkeypatch, simu, adapter)
     media = []
     monkeypatch.setattr(
         simu, "set_medium", partial(record_medium, simu.set_medium, media)

@@ -13,7 +13,12 @@ from functools import partial
 
 import numpy as np
 import pytest
-from helpers import as_numpy, elliptic_profile
+from helpers import (
+    AVAILABLE_BACKENDS,
+    as_numpy,
+    elliptic_profile,
+    watch_crossings,
+)
 from NLSE import CNLSE, DDGPE, NLSE, CNLSE_1d, NonlocalChi
 from NLSE.backends import get_backend
 from NLSE.callbacks import GPU_METHODS, JAX_METHOD, NATIVE_METHOD
@@ -42,6 +47,12 @@ STEP = 5e-4  # m
 SLAB_LENGTH = 1e-3  # m
 RADIAL_REACH = 0.03  # m; past the 1-inch cell by alkalichi's RADIAL_WALL_MARGIN
 LINES = ("D2", "D1")
+# Where the device tests run: a CUPY solver and alkalichi's CUDA solve.
+needs_device_chi = pytest.mark.skipif(
+    "CUPY" not in AVAILABLE_BACKENDS
+    or not nonlocal_chi.SLAB_LIBRARIES["cuda"].available(),
+    reason="needs CuPy and alkalichi's CUDA solve",
+)
 
 # Closed forms: plane waves, so that nothing diffracts and the lagged
 # midpoint is exact while each line's chi stays uniform along z.
@@ -611,6 +622,26 @@ def test_cupy_sets_two_beams_chi_on_the_device(table, medium, monkeypatch):
     assert set_media and recorder.intensities
     assert all(isinstance(V, cupy.ndarray) for pair in set_media for V in pair)
     assert all(isinstance(i, cupy.ndarray) for i in recorder.intensities)
+
+
+@needs_device_chi
+def test_the_cuda_solve_sets_both_chi_with_nothing_crossing(table, medium, monkeypatch):
+    """Under a CUPY solver neither line's chi, nor an intensity, passes the host."""
+    cupy = pytest.importorskip("cupy")
+    simu = solver(table, "CUPY")
+    adapter = NonlocalChi(medium, SLAB_LENGTH)
+    crossings = watch_crossings(monkeypatch, simu, adapter)
+    media = []
+    monkeypatch.setattr(
+        simu, "set_medium", partial(record_media, simu.set_medium, media)
+    )
+    field = simu._on_backend(plane_waves(np.complex64))
+    adapter.out_field(simu, field, LENGTH, delta_z=STEP, normalize=False, verbose=False)
+    assert adapter._method == "cuda"
+    set_media = [pair for pair in media if pair[0] is not None]  # None: cleared
+    assert set_media
+    assert all(isinstance(V, cupy.ndarray) for pair in set_media for V in pair)
+    assert crossings.names == []
 
 
 @pytest.mark.parametrize(

@@ -151,6 +151,54 @@ def as_numpy(simu, array):
     return simu._backend.to_numpy(array)
 
 
+class Crossings:
+    """Every host-device crossing made inside NonlocalChi._set_chi, by name."""
+
+    def __init__(self, set_chi):
+        self.set_chi = set_chi
+        self.inside = False
+        self.names = []
+
+    def __call__(self, *args):
+        self.inside = True
+        try:
+            return self.set_chi(*args)
+        finally:
+            self.inside = False
+
+    def watch(self, name, crossing, crosses=lambda *_: True):
+        """Return crossing, recording name inside _set_chi where crosses(its args)."""
+        return functools.partial(self.crossed, name, crossing, crosses)
+
+    def crossed(self, name, crossing, crosses, *args, **kwargs):
+        """Record name if inside _set_chi and crosses(args); return crossing's result."""
+        if self.inside and crosses(*args):
+            self.names.append(name)
+        else:
+            pass  # outside _set_chi, or no crossing: a view of a device array
+        return crossing(*args, **kwargs)
+
+
+def watch_crossings(monkeypatch, simu, adapter):
+    """Return the Crossings of adapter's _set_chi under a CUPY simu."""
+    cupy = pytest.importorskip("cupy")
+    crossings = Crossings(adapter._set_chi)
+    monkeypatch.setattr(adapter, "_set_chi", crossings)
+    backend = simu._backend
+    monkeypatch.setattr(
+        backend, "to_numpy", crossings.watch("to_numpy", backend.to_numpy)
+    )
+    monkeypatch.setattr(
+        backend,
+        "from_numpy",
+        crossings.watch(
+            "from_numpy", backend.from_numpy, lambda a: isinstance(a, np.ndarray)
+        ),
+    )
+    monkeypatch.setattr(cupy, "asnumpy", crossings.watch("asnumpy", cupy.asnumpy))
+    return crossings
+
+
 def relative_error(got, expected):
     """Return ``max |got - expected| / max |expected|``."""
     return float(np.max(np.abs(got - expected)) / np.max(np.abs(expected)))
