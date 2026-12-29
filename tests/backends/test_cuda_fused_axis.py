@@ -1146,7 +1146,6 @@ def test_a_pass_that_fails_to_build_is_built_and_warned_once(tmp_path, monkeypat
     monkeypatch.setenv("NLSE_CACHE_DIR", str(tmp_path))
     monkeypatch.setattr(cupy_fused_axis, "NVRTC_OPTIONS", ("--no-such-option",))
     monkeypatch.setattr(cupy_fused_axis, "_KERNELS", {})
-    monkeypatch.setattr(fused_axis, "_WARNED", set())
     attempts = []
     monkeypatch.setattr(
         cupy_fused_axis.FusedAxisKernels,
@@ -1175,7 +1174,6 @@ def test_a_run_out_of_memory_is_warned_once_and_handed_back(monkeypatch):
     """A pass that cannot allocate leaves the run to cuFFT, the field exact."""
     stub_tuner(monkeypatch)
     monkeypatch.setattr(cupy_fused_axis.FusedAxisKernels, "line_steps", out_of_memory)
-    monkeypatch.setattr(fused_axis, "_WARNED", set())
     field = random_field(N).get()
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
@@ -1222,8 +1220,7 @@ def test_a_late_build_that_fails_is_built_once(late, monkeypatch):
         seg = sweep_segment(random_field(shape), axes, False, **swept_values(shapes))
     else:
         seg = grid_medium_segment("lines", False)[1]
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
+    with pytest.warns(UserWarning, match="fused-axis passes failed"):
         for _ in range(FAILED_RUNS):
             assert run_segment(CUPY, seg) is None
     assert attempts

@@ -582,7 +582,6 @@ def test_a_pass_that_does_not_build_is_asked_once(kind, gpu, monkeypatch):
         monkeypatch.setattr(gpu, "_fused_axis", type(gpu._fused_axis)(gpu))
     refusing = functools.partialmethod(refuse_build, attempts=attempts)
     monkeypatch.setattr(passes, "_build", refusing)
-    monkeypatch.setattr(fused_axis, "_WARNED", set())
     seg = on_device(gpu, lossy_segment(kind, Splitting.LIE))
     with pytest.warns(UserWarning, match="fused-axis passes failed"):
         assert run_segment(gpu, seg) is None

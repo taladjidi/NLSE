@@ -5,7 +5,10 @@ import os
 
 import pytest
 from helpers import AVAILABLE_BACKENDS
-from NLSE.backends import cpu_wisdom
+from NLSE.backends import cpu_wisdom, fused_axis
+
+if "MLX" in AVAILABLE_BACKENDS:
+    from NLSE.backends import mlx_backend
 
 # Name of each test's cache directory, kept out of its tmp_path.
 CACHE_NAME = "nlse_cache"
@@ -50,6 +53,18 @@ def own_wisdom(private_cache):
 def unblocked_cpu_step(monkeypatch):
     """Keep the CPU step unblocked, so that no test measures a grid by accident."""
     monkeypatch.setenv("NLSE_CPU_BLOCKING", "0")
+
+
+@pytest.fixture(autouse=True)
+def unspent_failure_warnings(monkeypatch):
+    """Let every test meet a native step's failure, which NLSE warns of once a process.
+
+    pyproject.toml makes these warnings errors: a test that ignored one would
+    otherwise hide the failure from all that follow.
+    """
+    monkeypatch.setattr(fused_axis, "_WARNED", set())
+    if "MLX" in AVAILABLE_BACKENDS:
+        monkeypatch.setattr(mlx_backend, "_warned_native_failure", False)
 
 
 @pytest.fixture(params=AVAILABLE_BACKENDS)

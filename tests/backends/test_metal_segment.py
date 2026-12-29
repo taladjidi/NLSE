@@ -1228,7 +1228,6 @@ def test_a_native_failure_warns_once_and_mlx_steps(
     runs, monkeypatch, target, name, replacement
 ):
     """The segment steps on MLX from the field as it entered, with one warning."""
-    monkeypatch.setattr(mlx_backend, "_warned_native_failure", False)
     monkeypatch.setattr(target, name, replacement)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
@@ -1755,7 +1754,6 @@ def test_a_failed_pending_run_raises_and_is_dropped(runs, monkeypatch, marked, s
     Raising for every evaluation of the failed output, the stand-in shows it
     dropped: a fresh stepper's runs on the context match a clean one's.
     """
-    monkeypatch.setattr(mlx_backend, "_warned_native_failure", False)
     backend = get_backend("MLX")
     segment, _ = random_segment(backend, 9)
     pair = dataclasses.replace(segment, n_steps=2)

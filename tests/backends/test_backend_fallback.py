@@ -1,7 +1,6 @@
 """Naming a backend is a preference; naming a wrong one is a typo."""
 
 import importlib.util
-import warnings
 
 import numpy as np
 import pytest
@@ -14,7 +13,7 @@ from NLSE.backends import (
     get_backend,
     list_available_backends,
 )
-from NLSE.utils import __CUPY_AVAILABLE__, __MLX_AVAILABLE__, __PYOPENCL_AVAILABLE__
+from NLSE.utils import __PYOPENCL_AVAILABLE__
 
 ALL_NAMES = ("CPU", "CUPY", "CL", "MLX")
 # The ranking's order, as CHANGELOG.md and docs/migration.md give it.
@@ -23,12 +22,12 @@ SPEED_ORDER = ("CUPY", "MLX", "CL", "CPU")
 N = 64
 MISSING = [n for n in ALL_NAMES if n not in list_available_backends()]
 DEVICES = [n for n in list_available_backends() if n != "CPU"]
-# What each device backend needs, seen from outside NLSE.backends: the package
-# and, for OpenCL, a device (NLSE/utils.py), and the transform's package.
+# What each device backend needs, seen from outside NLSE: the package and, for
+# OpenCL, a device (NLSE/utils.py) and the transform's package.
 USABLE = {
-    "CUPY": __CUPY_AVAILABLE__,
+    "CUPY": importlib.util.find_spec("cupy") is not None,
     "CL": __PYOPENCL_AVAILABLE__ and importlib.util.find_spec("pyvkfft") is not None,
-    "MLX": __MLX_AVAILABLE__,
+    "MLX": importlib.util.find_spec("mlx") is not None,
 }
 
 
@@ -116,8 +115,7 @@ def test_a_requirement_is_tried_on_the_backend_named(monkeypatch):
 @pytest.mark.skipif(not MISSING, reason="every backend is installed here")
 def test_a_solver_asking_for_a_missing_backend_still_propagates():
     """The end of the story is a field, not an exception."""
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
+    with pytest.warns(UserWarning, match="backend is not installed"):
         simu = NLSE(
             alpha=0,
             power=1.05,
