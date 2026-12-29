@@ -70,7 +70,7 @@ LOCK_WAIT = 200.0
 _SETTLED: dict = {}
 # Cache files whose lock was waited for in vain in this process.
 _WAITED: set = set()
-# Steps whose family failed for another reason than memory, each warned about once.
+# Failures of the passes warned about in this process, by message.
 _FAILED: set = set()
 
 
@@ -282,21 +282,21 @@ def _measured(kind: StepKind, device: "FusedAxisDevice") -> Choice:
     name = "x".join(map(str, kind.shape)) + kind.scheme.value
     say(f"Tuning the {device.label} passes for {name}, once for this device...")
     steady = SteadyStep(device, kind)
-    steps, failure, short = {}, None, False  # raced against the library's step
+    steps, failures, short = {}, [], False  # raced against the library's step
     for step in families(kind):
         try:
             steps.update(_candidate(step, steady, device))
         except device.errors as e:
-            out_of_memory = isinstance(e, device.out_of_memory)
-            if out_of_memory:
-                say(f"{WINNERS[step]} were not timed ({type(e).__name__}: {e}).")
-                short = True
-            else:
-                _warn_family_failure(step, e)
+            say(f"{WINNERS[step]} were not timed ({type(e).__name__}: {e}).")
             # its frames hold the arrays it was timed on
-            failure = e.with_traceback(None)
-    if failure is not None and not steps:
-        raise failure  # a failure is not a win for the library
+            failures.append((WINNERS[step], e.with_traceback(None)))
+    if failures and not steps:
+        raise failures[-1][1]  # a failure is not a win for the library
+    for passes, error in failures:
+        if isinstance(error, device.out_of_memory):
+            short = True
+        else:
+            _warn_failure(passes, error, device)
     best = _winner(steps, steady, device) if steps else LIBRARY
     if short:
         best = dataclasses.replace(best, raced=False)
@@ -305,15 +305,15 @@ def _measured(kind: StepKind, device: "FusedAxisDevice") -> Choice:
     return best
 
 
-def _warn_family_failure(step: Step, error: Exception) -> None:
-    """Warn, once a process and family, that a step's passes failed while timed."""
-    if step not in _FAILED:
-        _FAILED.add(step)
-        warnings.warn(
-            f"{WINNERS[step]} failed while they were timed "
-            f"({type(error).__name__}: {error}): the others are raced without them.",
-            stacklevel=2,
-        )
+def _warn_failure(passes: str, error: Exception, device: "FusedAxisDevice") -> None:
+    """Warn that passes failed while they were timed, once a process and message."""
+    message = (
+        f"On {device.label}, {passes} failed while they were timed "
+        f"({type(error).__name__}: {error})."
+    )
+    if message not in _FAILED:
+        _FAILED.add(message)
+        warnings.warn(message)
 
 
 def _candidate(
@@ -351,19 +351,23 @@ def _winner(steps: dict, steady: SteadyStep, device: "FusedAxisDevice") -> Choic
     """Return the fastest of the steps where it clearly beats the library's.
 
     The library's plans and buffers come on top of the passes': where the device
-    has no room for them, or fails, the first of the steps, not ``raced``.
+    has no room for them, or no plan, the first of the steps, not ``raced``. Where
+    a step fails in the race, the library's, not ``raced`` either.
 
     Args:
         steps (dict): The ``Body`` of each ``Choice`` raced.
         steady (SteadyStep): The step they take, for the library's.
         device (FusedAxisDevice): Whose steps they are.
     """
-    plans = []
+    plans, raced = [], steps
     try:
         plans = steady.plans()
         raced = {**steps, LIBRARY: steady.on_library(plans[0])}
         times = _best_times(raced, device, FINAL_SECONDS)
     except device.errors as e:
+        if LIBRARY in raced and not isinstance(e, device.out_of_memory):
+            _warn_failure("the steps raced last", e, device)
+            return dataclasses.replace(LIBRARY, raced=False)
         say(f"{device.library}'s step was not timed ({type(e).__name__}: {e}).")
         return dataclasses.replace(next(iter(steps)), raced=False)
     finally:
