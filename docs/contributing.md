@@ -345,7 +345,8 @@ pushes the pages, then runs the docs job of `main` again. A repository with no
 Only a script's own source makes it run again, and CI does not see a change to
 `NLSE/` that breaks an example. Before a release, and after a change to
 `uv.lock`, to a helper or to what the examples use of `NLSE/`, run them all
-(@TIME@ on an M3 Max):
+(about 1 h 20 on an M3 Max, 13 min if `examples/output/` still holds the runs of
+the four longest pages):
 
 ```bash
 docs/push_gallery.sh -D sphinx_gallery_conf.run_stale_examples=True
