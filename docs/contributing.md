@@ -322,13 +322,11 @@ its table outside a `<details>`, and on a chart figure with no chart or no
 `:alt:` line.
 
 The gallery runs every script in `examples/` but its five helpers, `_figures.py`,
-`_fluid_time.py`, `_held_fluid.py`, `_output.py` and `_twa.py`. The whole job takes 1 h 52 min on
-a GitHub runner (the weekly run of 2026-12-07, at `01972ec3`); the examples
-alone take 10 min 40 s on an M3 Max (the `gallery` branch built from `b18a4edb`). sphinx-gallery keeps what it ran
-in `docs/auto_examples/` and runs a script again only when its source changes,
-so a second build runs none, and neither does a change to `NLSE/` or to
-`sphinx_gallery_conf` alone. That directory is not in `main`: it is built on a
-developer's machine and pushed to the `gallery` branch, one commit that each
+`_fluid_time.py`, `_held_fluid.py`, `_output.py` and `_twa.py`. It is built on a
+developer's machine, with a GPU, and pushed: CI runs no example, as some pages
+take a GitHub runner over 4 h each. sphinx-gallery keeps what it ran in
+`docs/auto_examples/` and runs a script again only when its source changes. That
+directory is not in `main`: it goes to the `gallery` branch, one commit that each
 push replaces, which CI unpacks before its build. After changing an example, and
 before pushing the change:
 
@@ -339,26 +337,23 @@ docs/push_gallery.sh
 It builds the site with the environment as installed (`uv sync --group docs`
 first, with the extras the machine uses) and pushes `docs/auto_examples/`.
 The pages show what the machine that built them printed and timed, with the
-paths in a warning cut to the repository. A push made without it still builds:
-the runner runs the examples that changed, again on every push until the
-branch is updated, and a repository with no `gallery` branch runs them all.
+paths in a warning cut to the repository. CI fails on a page older than its
+example, and names it; on a pull request it only warns, and whoever merges it
+pushes the pages. A repository with no `gallery` branch gets pages without
+figures.
 
-Only a script's own source makes it run again. After a change to `uv.lock`, to
-`examples/_output.py`, `examples/_twa.py`, `examples/_fluid_time.py` or
-`examples/_held_fluid.py`, run every
-example (the command below) before the script: the pages otherwise keep what the
-previous environment produced.
-
-A change to `NLSE/` that breaks an example therefore passes CI, and the weekly
-run is the first to fail on it. That run, and one started with **Run
-workflow** on the Actions page, run every example against the current code and
-fail if one raises. They also check the site's external links
-(`sphinx -b linkcheck`), where a broken link warns and does not fail. To run
-every example locally:
+Only a script's own source makes it run again, and CI does not see a change to
+`NLSE/` that breaks an example. Before a release, and after a change to
+`uv.lock`, to a helper or to what the examples use of `NLSE/`, run them all
+(@TIME@ on an M3 Max):
 
 ```bash
-uv run python -m sphinx -b html docs docs/_build/html -W -D sphinx_gallery_conf.run_stale_examples=True
+docs/push_gallery.sh -D sphinx_gallery_conf.run_stale_examples=True
 ```
+
+The weekly CI run, and one started with **Run workflow** on the Actions page,
+also check the site's external links (`sphinx -b linkcheck`), where a broken
+link warns and does not fail.
 
 The page and the images of a deleted or renamed example are removed at the
 next build (`drop_pages_of_deleted_examples` in `docs/conf.py`).

@@ -155,7 +155,8 @@ extensions = [
 
 # The gallery runs the examples and keeps the figures they produced, rather
 # than figures committed months ago. An example runs again when its source
-# changes; CI's weekly run passes run_stale_examples=True to run them all.
+# changes; run_stale_examples=True runs them all. CI passes plot_gallery=0 and
+# runs none: it takes the pages docs/push_gallery.sh pushed.
 sphinx_gallery_conf = {
     "examples_dirs": EXAMPLES_DIR,
     "gallery_dirs": GALLERY_DIR,

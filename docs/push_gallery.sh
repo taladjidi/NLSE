@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Build the site here and push the executed gallery to the `gallery` branch.
-# CI unpacks that branch before its own build (docs job of
-# .github/workflows/ci.yml), so it runs only the examples changed since.
+# CI runs no example: it unpacks that branch before its own build (docs job of
+# .github/workflows/ci.yml) and fails on a page older than its example.
+# Arguments go to Sphinx: `-D sphinx_gallery_conf.run_stale_examples=True` runs
+# every example, not only those changed since the last build.
 # The branch is one commit with no parent, replaced on every push.
 set -euo pipefail
 
@@ -9,7 +11,7 @@ BRANCH=gallery
 GALLERY=docs/auto_examples
 
 cd "$(git rev-parse --show-toplevel)"
-uv run --no-sync python -m sphinx -b html docs docs/_build/html -W --keep-going
+uv run --no-sync python -m sphinx -b html docs docs/_build/html -W --keep-going "$@"
 
 # A warning an example printed names its file by absolute path, a tuning message its
 # cache: keep the part inside the repository, or ~. Finder's .DS_Store is not a page.
