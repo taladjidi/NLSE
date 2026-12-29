@@ -175,6 +175,12 @@ addopts = [
 markers = [
   "untraced: pytest-testmon cannot trace what the test depends on (a file read as text, code run in a child Python); the push hook runs it every time",
 ]
+# A native step that fails warns and the library steps instead, the field right:
+# without these the suite passes on a kernel that does not compile.
+filterwarnings = [
+  "error:libnlse_metal failed",
+  "error:The fused-axis passes failed",
+]
 
 [tool.ruff]
 src = ["NLSE"]
