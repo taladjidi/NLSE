@@ -2418,6 +2418,18 @@ new interleaved): 2048² 38.6 → 11.8 s (32.3 to 42.3 against 11.5 to 12.6), 10
 4.61 → 3.12 s (4.58 to 5.37 against 2.98 to 3.45). The solve is still about four
 fifths of the run.
 
+### Two beams' chi no longer passes the host (2026-12-29)
+
+alkalichi 4ce4573's `chi_maps` answers a device intensity with a device chi, as
+`chi_map` did, and `NonlocalChi` hands it to CuPy as it is. **No gain in time**: the
+solve is over 99 % of the run. Two Gaussian beams, medium on the solver's grid, 5 slabs
+of 1 mm, `complex64`, RTX 3050, whole run, median (lowest to highest), old and new
+interleaved in one process: 512² 7.28 → 7.25 s (7.26 to 7.31 against 7.24 to 7.25, six
+runs a side), 1024² 41.8 → 42.6 s (41.8 to 46.5 against 41.7 to 42.6, three a side).
+Same field to the bit. alkalichi still copies each intensity to the host to sum it, once
+a solve: 0.62 ms at 512², 2.1 at 1024², 14.9 at 2048², against 0.04, 0.07 and 0.23 for
+CuPy's sum on the GPU.
+
 ### A finer readout of chi keeps its transposition (2026-12-22, rejected)
 
 `NonlocalChi` hands alkalichi transposed planes, except on a square grid whose chi is

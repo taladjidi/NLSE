@@ -30,9 +30,6 @@
 - **On an Apple GPU `NonlocalChi` solves a radial medium with alkalichi's CPU
   library, not Metal**: with radiation trapping, 2.5 cm in 0.5 mm slabs goes from 3.5
   to 2.1 s on 1024 nodes, 5.5 to 4.1 s on 2048 and 10.5 to 9.7 s on 4096 (M3 Max).
-- **Two beams' chi stays on the GPU.** Under a CUPY solver with alkalichi's CUDA
-  solve, `NonlocalChi` on a `CNLSE` no longer brings each slab's two maps to the host
-  and back.
 
 ### Fixed
 

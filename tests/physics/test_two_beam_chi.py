@@ -72,8 +72,9 @@ BEER_RTOL = {np.complex64: 1e-5, np.complex128: 1e-12}
 # corners lie 0.707 window from the centre, the radius is 0.45 of it.
 CELL_RADIUS = 0.45 * WINDOW  # m
 BATCH_RTOL = 1e-10  # each batch member against its single run, complex128
-# A CUPY march on the CUDA solve against one on the CPU solve, complex64, relative L2.
-CUDA_MARCH_RTOL = 5e-5
+# A CUPY march on the CUDA solve against one on the CPU solve, complex64, relative
+# L2: measured 1.3e-7 on both lines over 4 slabs (RTX 3050, alkalichi 4ce4573).
+CUDA_MARCH_RTOL = 1e-6
 NORMALIZE_RTOL = 1e-10  # a rescaled field, normalized, against the original
 NORMALIZE_SCALE = 2  # a power of 2, so that the rescaling is exact: 3 leaves 2e-8
 NORMALIZE_VISIBLE_RTOL = 1e-3  # normalize=True must differ from False by more
@@ -670,11 +671,11 @@ def test_a_cupy_march_of_two_beams_on_the_cuda_solve_is_the_cpu_solves(
     medium = medium_on(simu, table, cell_radius=CELL_RADIUS)
     field = elliptic_beams(simu).astype(np.complex64)
     on_gpu = NonlocalChi(medium, SLAB_LENGTH)
-    got = run(simu, on_gpu, field)
+    got = run(simu, on_gpu, field, 2 * SLAB_LENGTH)
     assert on_gpu._method == "cuda"
     monkeypatch.setattr(nonlocal_chi.SLAB_LIBRARIES["cuda"], "available", lambda: False)
     on_cpu = NonlocalChi(medium, SLAB_LENGTH)
-    want = run(simu, on_cpu, field)
+    want = run(simu, on_cpu, field, 2 * SLAB_LENGTH)
     assert on_cpu._method is None
     for line, ours, theirs in zip(LINES, got, want):
         assert relative_l2(ours, theirs) < CUDA_MARCH_RTOL, line
