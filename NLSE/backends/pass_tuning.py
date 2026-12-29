@@ -22,6 +22,7 @@ import functools
 import itertools
 import math
 import os
+import warnings
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -69,6 +70,8 @@ LOCK_WAIT = 200.0
 _SETTLED: dict = {}
 # Cache files whose lock was waited for in vain in this process.
 _WAITED: set = set()
+# Steps whose family failed for another reason than memory, each warned about once.
+_FAILED: set = set()
 
 
 class Step(enum.Enum):
@@ -284,10 +287,14 @@ def _measured(kind: StepKind, device: "FusedAxisDevice") -> Choice:
         try:
             steps.update(_candidate(step, steady, device))
         except device.errors as e:
-            say(f"{WINNERS[step]} were not timed ({type(e).__name__}: {e}).")
+            out_of_memory = isinstance(e, device.out_of_memory)
+            if out_of_memory:
+                say(f"{WINNERS[step]} were not timed ({type(e).__name__}: {e}).")
+                short = True
+            else:
+                _warn_family_failure(step, e)
             # its frames hold the arrays it was timed on
             failure = e.with_traceback(None)
-            short = short or isinstance(e, device.out_of_memory)
     if failure is not None and not steps:
         raise failure  # a failure is not a win for the library
     best = _winner(steps, steady, device) if steps else LIBRARY
@@ -296,6 +303,17 @@ def _measured(kind: StepKind, device: "FusedAxisDevice") -> Choice:
     winner = WINNERS.get(best.step, f"{device.library}'s step")
     say(f"{device.label} step on {name}: {winner}.")
     return best
+
+
+def _warn_family_failure(step: Step, error: Exception) -> None:
+    """Warn, once a process and family, that a step's passes failed while timed."""
+    if step not in _FAILED:
+        _FAILED.add(step)
+        warnings.warn(
+            f"{WINNERS[step]} failed while they were timed "
+            f"({type(error).__name__}: {error}): the others are raced without them.",
+            stacklevel=2,
+        )
 
 
 def _candidate(

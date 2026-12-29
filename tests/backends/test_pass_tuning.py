@@ -9,6 +9,7 @@ import dataclasses
 import functools
 import json
 import types
+import warnings
 
 import numpy as np
 import pytest
@@ -571,6 +572,7 @@ def test_a_shape_the_driver_refuses_is_passed_over(device, monkeypatch):
     assert line.threads <= SMALL_GROUP
 
 
+@pytest.mark.native_failure
 def test_a_tuning_where_every_launch_fails_is_not_the_library_s_win(
     device, monkeypatch
 ):
@@ -737,21 +739,45 @@ def test_the_fastest_step_a_kind_takes_wins(
     assert pass_tuning.choice(kind, device) == best
 
 
-@pytest.mark.parametrize("error", [MemoryError("full"), RuntimeError("no build")])
-@pytest.mark.parametrize("failing", [Step.PASSES, Step.AXES])
-def test_a_family_that_fails_leaves_the_others_in_the_race(
-    failing, error, tmp_path, monkeypatch, capsys
-):
-    """The other wins, and is cached unless memory may be free in the next run."""
+def raced_with_a_failing_family(failing, error, tmp_path, monkeypatch):
+    """Race a per-axis step, one family raising; return the choice and the device."""
     shares = {"fused": 0.5, "axes": 0.5}
     shares["fused" if failing is Step.PASSES else "axes"] = error
     device = StandInDevice(tmp_path / "tuning.json", cost=float)
     stand_in_step(monkeypatch, ["a plan"], **shares)
-    best = pass_tuning.choice(PER_AXIS, device)
+    return pass_tuning.choice(PER_AXIS, device), device
+
+
+@pytest.mark.parametrize("failing", [Step.PASSES, Step.AXES])
+def test_a_family_short_of_memory_leaves_the_others_in_the_race(
+    failing, tmp_path, monkeypatch, capsys
+):
+    """The other wins, uncached: memory may be free in the next run."""
+    best, device = raced_with_a_failing_family(
+        failing, MemoryError("full"), tmp_path, monkeypatch
+    )
     other = Step.AXES if failing is Step.PASSES else Step.PASSES
     assert best.step is other
-    assert device.tuning_path().exists() == isinstance(error, RuntimeError)
+    assert not device.tuning_path().exists()
     assert f"{pass_tuning.WINNERS[failing]} were not timed" in capsys.readouterr().out
+    assert not pass_tuning._FAILED
+
+
+@pytest.mark.native_failure
+@pytest.mark.parametrize("failing", [Step.PASSES, Step.AXES])
+def test_a_family_that_fails_is_warned_about_once(failing, tmp_path, monkeypatch):
+    """The other wins and is cached; a second kind's failure is not warned again."""
+    with pytest.warns(UserWarning, match="failed while they were timed"):
+        best, device = raced_with_a_failing_family(
+            failing, RuntimeError("no build"), tmp_path, monkeypatch
+        )
+    other = Step.AXES if failing is Step.PASSES else Step.PASSES
+    assert best.step is other
+    assert device.tuning_path().exists()
+    assert pass_tuning._FAILED == {failing}
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        pass_tuning.choice(dataclasses.replace(PER_AXIS, shape=(2 * N, 2 * N)), device)
 
 
 def test_an_entry_of_passes_a_kind_is_not_in_is_measured_again(tmp_path, monkeypatch):

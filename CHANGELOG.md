@@ -17,6 +17,8 @@
 
 ### Changed
 
+- A pass family that fails while the tuner times it is now warned about, not only
+  printed; out of memory stays a message.
 - **`plot=True` figures follow the style in force.** Their width is a multiple of
   `figure.figsize` (13.2 or 9.8 in by default, 15 or 10 before), units are in
   parentheses, and the Fourier panel is drawn in `inferno`, not a rainbow map.
