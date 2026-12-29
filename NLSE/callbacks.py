@@ -821,13 +821,11 @@ class NonlocalChi:
     def _where_set(self, simu: NLSE, chi: Any) -> Any:
         """Return alkalichi's chi where chi is set: the device or the host."""
         on_device = not isinstance(self._outside, np.ndarray)  # out_field's choice
-        if on_device and self._method == CUDA_METHOD:
-            # CuPy's asarray: a view of the CUDA solve's chi, which it keeps alive.
-            return simu._backend.from_numpy(chi)
-        else:
+        if self._method is None or not on_device:
             # numpy waits for JAX's work: a CUDA jaxlib's array looks on device.
-            host = np.asarray(chi)
-            return simu._backend.from_numpy(host) if on_device else host
+            chi = np.asarray(chi)
+        # CuPy's asarray: a view of the CUDA solve's chi, which it keeps alive.
+        return simu._backend.from_numpy(chi) if on_device else chi
 
     def _write_chi(self, simu: NLSE, solved: Any, shift: float, out: Any) -> None:
         """Write alkalichi's chi less shift into out, turned to the solver's axes.
