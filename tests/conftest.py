@@ -5,7 +5,7 @@ import os
 
 import pytest
 from helpers import AVAILABLE_BACKENDS
-from NLSE.backends import cpu_wisdom, fused_axis
+from NLSE.backends import cpu_wisdom, fused_axis, pass_tuning
 
 if "MLX" in AVAILABLE_BACKENDS:
     from NLSE.backends import mlx_backend
@@ -57,8 +57,9 @@ def unblocked_cpu_step(monkeypatch):
 
 def forget_native_failures():
     """Return whether NLSE warned that a native step failed, and let it warn again."""
-    failed = bool(fused_axis._WARNED)
+    failed = bool(fused_axis._WARNED or pass_tuning._FAILED)
     fused_axis._WARNED.clear()
+    pass_tuning._FAILED.clear()
     if "MLX" in AVAILABLE_BACKENDS:
         failed = failed or mlx_backend._warned_native_failure
         mlx_backend._warned_native_failure = False
@@ -78,7 +79,7 @@ def native_steps_hold(request):
     failed = forget_native_failures() or failed_before
     expected = request.node.get_closest_marker("native_failure") is not None
     assert expected or not failed, (
-        "a native step failed and the library stepped instead: the warning says why"
+        "a native step failed or the tuner dropped its family: the warning says why"
     )
 
 

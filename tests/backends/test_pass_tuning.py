@@ -9,9 +9,11 @@ import dataclasses
 import functools
 import json
 import types
+import warnings
 
 import numpy as np
 import pytest
+from conftest import forget_native_failures
 from helpers import LINE_SOLVERS, WINDOW, fixed_choice, make, note_launches
 from NLSE import (
     CNLSE,
@@ -50,6 +52,7 @@ SECONDS = 0.1  # s, what a stand-in timing is asked to last
 CALL_SECONDS = 1e-3  # s, a stand-in step's
 CHEAPEST_SLOTS, CHEAPEST_TILE = 4, 2  # of cost_of_shape
 TILE_COST = 0.5  # a column off the cheapest tile, over a point off its slots
+WINNING_SHARE = 0.5  # of the library's time, a family's that wins
 # What is stepped, a grid's field, and a batch of lines.
 GRID = StepKind((N, N), 2)
 BATCH_OF_LINES = StepKind((LINES, N), 1)
@@ -578,6 +581,7 @@ def test_a_tuning_where_every_launch_fails_is_not_the_library_s_win(
     monkeypatch.setattr(type(device.built(PASS)), "_launch", refuse_launch)
     with pytest.raises(RuntimeError, match="OUT_OF_RESOURCES"):
         pass_tuning.choice(GRID, device)
+    assert not pass_tuning._FAILED
     assert not device.tuning_path().exists()
     monkeypatch.setattr(pass_tuning, "_measured", forbid)
     assert pass_tuning.choice(GRID, device) == LIBRARY
@@ -737,21 +741,102 @@ def test_the_fastest_step_a_kind_takes_wins(
     assert pass_tuning.choice(kind, device) == best
 
 
-@pytest.mark.parametrize("error", [MemoryError("full"), RuntimeError("no build")])
-@pytest.mark.parametrize("failing", [Step.PASSES, Step.AXES])
-def test_a_family_that_fails_leaves_the_others_in_the_race(
-    failing, error, tmp_path, monkeypatch, capsys
-):
-    """The other wins, and is cached unless memory may be free in the next run."""
-    shares = {"fused": 0.5, "axes": 0.5}
+def raced_with_a_failing_family(failing, error, tmp_path, monkeypatch):
+    """Race a per-axis step, one family raising; return the choice and the device."""
+    shares = {"fused": WINNING_SHARE, "axes": WINNING_SHARE}
     shares["fused" if failing is Step.PASSES else "axes"] = error
     device = StandInDevice(tmp_path / "tuning.json", cost=float)
     stand_in_step(monkeypatch, ["a plan"], **shares)
-    best = pass_tuning.choice(PER_AXIS, device)
+    return pass_tuning.choice(PER_AXIS, device), device
+
+
+@pytest.mark.parametrize("failing", [Step.PASSES, Step.AXES])
+def test_a_family_short_of_memory_leaves_the_others_in_the_race(
+    failing, tmp_path, monkeypatch, capsys
+):
+    """The other wins, uncached: memory may be free in the next run."""
+    best, device = raced_with_a_failing_family(
+        failing, MemoryError("full"), tmp_path, monkeypatch
+    )
     other = Step.AXES if failing is Step.PASSES else Step.PASSES
     assert best.step is other
-    assert device.tuning_path().exists() == isinstance(error, RuntimeError)
+    assert not device.tuning_path().exists()
     assert f"{pass_tuning.WINNERS[failing]} were not timed" in capsys.readouterr().out
+    assert not pass_tuning._FAILED
+
+
+@pytest.mark.native_failure
+@pytest.mark.parametrize("failing", [Step.PASSES, Step.AXES])
+def test_a_family_that_fails_is_warned_about_once(failing, tmp_path, monkeypatch):
+    """The other wins and is cached.
+
+    The same failure is not warned about again, another is.
+    """
+    with pytest.warns(UserWarning, match="failed while they were timed"):
+        best, device = raced_with_a_failing_family(
+            failing, RuntimeError("no build"), tmp_path, monkeypatch
+        )
+    other = Step.AXES if failing is Step.PASSES else Step.PASSES
+    assert best.step is other
+    assert device.tuning_path().exists()
+    assert len(pass_tuning._FAILED) == 1
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        pass_tuning.choice(dataclasses.replace(PER_AXIS, shape=(2 * N, 2 * N)), device)
+    pass_tuning._SETTLED.clear()
+    (tmp_path / "other").mkdir()
+    with pytest.warns(UserWarning, match="no launch"):
+        raced_with_a_failing_family(
+            failing, RuntimeError("no launch"), tmp_path / "other", monkeypatch
+        )
+
+
+def fail_last_race(error, best_times, steps, device, seconds):
+    """Raise in the race against the library's step, time any other."""
+    if LIBRARY in steps:
+        raise error
+    return best_times(steps, device, seconds)
+
+
+def raced_with_a_failing_last_race(error, tmp_path, monkeypatch):
+    """Race a grid's step, the last race raising; return the choice and the device."""
+    device = StandInDevice(tmp_path / "tuning.json", cost=float)
+    stand_in_step(monkeypatch, ["a plan"], WINNING_SHARE)
+    failing = functools.partial(fail_last_race, error, pass_tuning._best_times)
+    monkeypatch.setattr(pass_tuning, "_best_times", failing)
+    return pass_tuning.choice(GRID, device), device
+
+
+def test_a_last_race_short_of_memory_leaves_the_passes(tmp_path, monkeypatch):
+    """Uncached and unwarned: memory may be free in the next run."""
+    best, device = raced_with_a_failing_last_race(
+        MemoryError("full"), tmp_path, monkeypatch
+    )
+    assert best.step is Step.PASSES and not best.raced
+    assert not pass_tuning._FAILED
+    assert not device.tuning_path().exists()
+    assert device.released == [["a plan"]]
+
+
+@pytest.mark.native_failure
+def test_a_last_race_that_fails_is_not_blamed_on_the_library(tmp_path, monkeypatch):
+    """The library steps, uncached, and the failure is warned about."""
+    with pytest.warns(UserWarning, match="the steps raced last failed"):
+        best, device = raced_with_a_failing_last_race(
+            RuntimeError("lost"), tmp_path, monkeypatch
+        )
+    assert best.step is Step.LIBRARY and not best.raced
+    assert not device.tuning_path().exists()
+    assert device.released == [["a plan"]]
+
+
+@pytest.mark.native_failure
+def test_a_failure_of_the_passes_is_seen_once_by_the_fixture():
+    """What the autouse fixture reads is emptied as it reads it."""
+    pass_tuning._FAILED.add("a failure")
+    assert forget_native_failures()
+    assert not pass_tuning._FAILED
+    assert not forget_native_failures()
 
 
 def test_an_entry_of_passes_a_kind_is_not_in_is_measured_again(tmp_path, monkeypatch):
