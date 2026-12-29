@@ -8,7 +8,7 @@ on:
         # A release tag runs everything once more, on the commit it names.
         tags: ["*.*.*"]
     pull_request:
-    # Weekly, and on demand, the docs job executes every example again.
+    # Weekly, and on demand, the docs job checks the site's external links.
     schedule:
         - cron: "17 4 * * 1"
     workflow_dispatch:
@@ -136,26 +136,16 @@ jobs:
             - name: Set up uv and Python
               uses: ./.github/actions/setup-uv
 
-            # The vortex precession example is an animation, and the gallery
-            # writes it as an mp4 through ffmpeg -- a hundredth the size of the
-            # base64 frame-by-frame alternative. Installed rather than assumed:
-            # without it the build fails under -W. Liberation Sans stands in for
-            # Arial, which Ubuntu does not have: without either, wider letters run
-            # out of the figures.
-            - name: Install ffmpeg and the figures' font
-              run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-liberation
-
             - uses: ./.github/actions/fftw-cache
 
-            # With the package, native library included: the gallery runs the
-            # examples, which import it.
+            # With the package, native library included: autodoc imports it.
             - name: Install dependencies
               run: uv sync --locked --no-default-groups --group docs
 
-            # The gallery pages docs/push_gallery.sh built and pushed to the
-            # gallery branch: sphinx-gallery runs only the examples whose source
-            # changed since (md5). Without the branch (a fork) it runs them all;
-            # ls-remote exits 2 for that, and any other failure fails the step.
+            # The gallery pages docs/push_gallery.sh built and pushed to the gallery
+            # branch: no example runs here. Without the branch (a fork) the pages show
+            # their code alone; ls-remote exits 2 for that, and any other failure fails
+            # the step.
             - name: Unpack the executed gallery
               run: |
                   set -o pipefail
@@ -168,25 +158,41 @@ jobs:
                           git archive FETCH_HEAD | tar -x -C docs/auto_examples
                           ;;
                       2)
-                          echo "::notice title=No gallery branch::every example runs in this build"
+                          echo "::warning title=No gallery branch::the pages have no figures; docs/push_gallery.sh makes the branch"
                           ;;
                       *)
                           exit "$found"
                           ;;
                   esac
 
+            # An example changed since its page was built would ship without its
+            # figures. A pull request only warns: its author may not be able to push
+            # the branch.
+            - name: Check every page is built from its example
+              env:
+                  LEVEL: ${{ github.event_name == 'pull_request' && 'warning' || 'error' }}
+              run: |
+                  [ -d docs/auto_examples ] || exit 0
+                  stale=""
+                  for example in examples/[!_]*.py; do
+                      built="docs/auto_examples/$(basename "$example").md5"
+                      if [ "$(cat "$built" 2> /dev/null)" != "$(md5sum < "$example" | cut -d ' ' -f 1)" ]; then
+                          stale="$stale $example"
+                      fi
+                  done
+                  if [ -n "$stale" ]; then
+                      echo "::$LEVEL title=Gallery pages out of date::run docs/push_gallery.sh, for$stale"
+                      [ "$LEVEL" = warning ]
+                  fi
+
             # -W turns warnings into errors: a broken cross-reference or a page
             # missing from a toctree fails the build rather than shipping.
-            # sphinx-gallery fails the build on an example that raises; the two it
-            # never executes are excluded by ignore_pattern in docs/conf.py.
+            # plot_gallery=0: sphinx-gallery executes nothing and keeps the pages
+            # unpacked above.
             # Before reading a page, docs/conf.py draws the tables' bar charts,
             # which are not committed (docs/make_table_charts.py).
             - name: Build the site
-              env:
-                  # True on the weekly and manual runs: every example executes, which
-                  # proves they all still run against the current code.
-                  RERUN_ALL: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'True' || 'False' }}
-              run: uv run --no-sync python -m sphinx -b html docs docs/_build/html -W --keep-going -D sphinx_gallery_conf.run_stale_examples=$RERUN_ALL
+              run: uv run --no-sync python -m sphinx -b html docs docs/_build/html -W --keep-going -D plot_gallery=0
 
             # A broken internal link is caught above; a link to a file in the
             # repository is not, and the examples gallery had one for months.
@@ -199,7 +205,7 @@ jobs:
               if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
               run: |
                   status=0
-                  uv run --no-sync python -m sphinx -b linkcheck docs docs/_build/linkcheck || status=$?
+                  uv run --no-sync python -m sphinx -b linkcheck docs docs/_build/linkcheck -D plot_gallery=0 || status=$?
                   if [ "$status" -eq 1 ]; then
                       echo "::warning title=Links did not resolve::listed in this step's log"
                       cat docs/_build/linkcheck/output.txt
