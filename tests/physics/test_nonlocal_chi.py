@@ -19,8 +19,10 @@ from helpers import (
     METAL_LAUNCH_ATOL,
     Ahead,
     as_numpy,
+    device_chi_mark,
     elliptic_profile,
     skip_without_double,
+    watch_crossings,
 )
 from NLSE import (
     GPE,
@@ -202,12 +204,7 @@ COARSE_OUT_RTOL = 2e-2
 MIXED_SOLVE_RTOL = 1e-6
 needs_cupy = pytest.mark.skipif("CUPY" not in AVAILABLE_BACKENDS, reason="needs CuPy")
 # Where the device tests run: a CUPY solver and alkalichi's CUDA solve.
-DEVICE_CHI = (
-    "CUPY" in AVAILABLE_BACKENDS and nonlocal_chi.SLAB_LIBRARIES["cuda"].available()
-)
-needs_device_chi = pytest.mark.skipif(
-    not DEVICE_CHI, reason="needs CuPy and alkalichi's CUDA solve"
-)
+needs_device_chi = device_chi_mark(nonlocal_chi.SLAB_LIBRARIES["cuda"])
 # A CUPY march on the CUDA solve against one on the CPU solve, complex64: the
 # output's relative L2, measured 1.39e-5 and 1.40e-5 (RTX 3050, alkalichi
 # b2038e3, whose SOLVE_TOLERANCE note gives a warm march's chi 1.3e-5-2.1e-5).
@@ -1122,7 +1119,7 @@ def test_the_run_takes_the_step_its_first_middle_was_carried_at(medium, monkeypa
 def test_no_field_leaves_the_device(medium, backend, monkeypatch):
     """A field on the device stays there: the intensity crosses, real.
 
-    Under a CUPY solver on the CUDA solve, the intensity stays there too.
+    Under a CUPY solver on the CUDA solve, NLSE does not take the intensity either.
     """
     simu = solver(backend)
     field = simu._on_backend(beam(simu.XX, simu.YY, STRONG_PEAK, np.complex64))
@@ -1135,34 +1132,6 @@ def test_no_field_leaves_the_device(medium, backend, monkeypatch):
     assert "f" in recorder.kinds or not simu._backend.is_device_backend or on_device
 
 
-class Crossings:
-    """Every host-device crossing made inside NonlocalChi._set_chi, by name."""
-
-    def __init__(self, set_chi):
-        self.set_chi = set_chi
-        self.inside = False
-        self.names = []
-
-    def __call__(self, *args):
-        self.inside = True
-        try:
-            return self.set_chi(*args)
-        finally:
-            self.inside = False
-
-    def watch(self, name, crossing, crosses=lambda *_: True):
-        """Return crossing, recording name inside _set_chi where crosses(its args)."""
-        return partial(self.crossed, name, crossing, crosses)
-
-    def crossed(self, name, crossing, crosses, *args, **kwargs):
-        """Record name if inside _set_chi and crosses(args); return crossing's result."""
-        if self.inside and crosses(*args):
-            self.names.append(name)
-        else:
-            pass  # outside _set_chi, or no crossing: a view of a device array
-        return crossing(*args, **kwargs)
-
-
 def record_medium(set_medium, media, V):
     """Append V to media and set it: a solver's set_medium, recorded."""
     media.append(V)
@@ -1170,31 +1139,18 @@ def record_medium(set_medium, media, V):
 
 
 @needs_device_chi
-def test_the_cuda_solve_sets_chi_with_nothing_crossing(medium, monkeypatch):
+def test_the_cuda_solve_sets_chi_on_the_device(medium, monkeypatch):
     """Under a CUPY solver, chi_map reads the intensity and set_medium chi on the device.
 
-    Nothing crosses inside _set_chi: no to_numpy, no from_numpy of a host
-    array, no cupy.asnumpy.
+    NLSE takes nothing through the host inside _set_chi: no to_numpy, no
+    from_numpy of a host array, no cupy.asnumpy.
     """
     cupy = pytest.importorskip("cupy")
     recorder = Recorder(nonlocal_chi.chi_map)
     monkeypatch.setattr(nonlocal_chi, "chi_map", recorder)
     simu = solver("CUPY")
     adapter = NonlocalChi(medium, SLAB_LENGTH)
-    crossings = Crossings(adapter._set_chi)
-    monkeypatch.setattr(adapter, "_set_chi", crossings)
-    backend = simu._backend
-    monkeypatch.setattr(
-        backend, "to_numpy", crossings.watch("to_numpy", backend.to_numpy)
-    )
-    monkeypatch.setattr(
-        backend,
-        "from_numpy",
-        crossings.watch(
-            "from_numpy", backend.from_numpy, lambda a: isinstance(a, np.ndarray)
-        ),
-    )
-    monkeypatch.setattr(cupy, "asnumpy", crossings.watch("asnumpy", cupy.asnumpy))
+    crossings = watch_crossings(monkeypatch, simu._backend, adapter)
     media = []
     monkeypatch.setattr(
         simu, "set_medium", partial(record_medium, simu.set_medium, media)

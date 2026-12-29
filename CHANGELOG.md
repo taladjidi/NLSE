@@ -23,10 +23,10 @@
 - **The gallery's figures follow Nature's rules**, checked at the build
   (`docs/figure_rules.py`).
 - **A `NonlocalChi` march in a vapour with radiation trapping is 2.2 to 2.8 times
-  shorter on an Apple GPU, 6.7 to 9.4 on CUDA**, with the alkalichi `uv.lock` pins
-  (`2a3f7bd`). At 5 W and 150 °C chi moves by less than 4e-6 (relative L2), and 2.5 cm
-  on 2048 radii goes from 15.5 to 5.5 s, 5 mm on a 512² plane from 19.2 to 8.8 s
-  (M3 Max). Rebuild a `TrappedTable` pickled before it.
+  shorter on an Apple GPU, 6.7 to 9.4 on CUDA**, with alkalichi `2a3f7bd`
+  (`uv.lock` pins the later `4ce4573`). At 5 W and 150 °C chi moves by less than
+  4e-6 (relative L2), and 2.5 cm on 2048 radii goes from 15.5 to 5.5 s, 5 mm on a
+  512² plane from 19.2 to 8.8 s (M3 Max). Rebuild a `TrappedTable` pickled before it.
 - **On an Apple GPU `NonlocalChi` solves a radial medium with alkalichi's CPU
   library, not Metal**: with radiation trapping, 2.5 cm in 0.5 mm slabs goes from 3.5
   to 2.1 s on 1024 nodes, 5.5 to 4.1 s on 2048 and 10.5 to 9.7 s on 4096 (M3 Max).
@@ -34,7 +34,7 @@
 ### Fixed
 
 - **A long `NonlocalChi` march in a cell without a wall no longer turns to NaN
-  in silence.** `uv.lock` pins alkalichi `2a3f7bd` (`15eac4a` in 6.1.0): the
+  in silence.** `uv.lock` pins alkalichi `4ce4573` (`15eac4a` in 6.1.0): the
   total population of a velocity class, which chi divides by, drifted from slab
   to slab. alkalichi now brings it back to 1, and raises where it is lost or
   where the intensity is NaN. The same pin makes two-beam slabs converge that

@@ -357,7 +357,10 @@ one.
   `restriction="averaged"` gives the coarse solve the intensities' average about
   each point in place of their value there. Each slab's solve is
   alkalichi's Metal or CUDA one where built, else the CPU's; the intensities
-  and both $\chi$ cross the host once a slab, on every backend.
+  and both $\chi$ cross the host once a slab. With the CUDA solve under a CUPY
+  solver $\chi$ of an untrapped medium stays on the GPU, and NLSE takes nothing
+  through the host; alkalichi copies the intensities there, to sum or average
+  them.
 - Each member of a batch keeps its own slab state, the next solve's warm
   start, and the potential is batched. The march starts from the first
   middle's state without its history: `chi_map` extrapolates a start through
